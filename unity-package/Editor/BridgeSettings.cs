@@ -72,6 +72,37 @@ namespace AgenLink
             set => EditorPrefs.SetInt("AgenLink.Term.Font", value);
         }
 
+        // ----- Chat view -----
+        public static int ChatHostPid { get => SessionState.GetInt("AgenLink.Chat.Pid", 0); set => SessionState.SetInt("AgenLink.Chat.Pid", value); }
+        public static int ChatHostPort { get => SessionState.GetInt("AgenLink.Chat.Port", 0); set => SessionState.SetInt("AgenLink.Chat.Port", value); }
+        public static string ChatHostToken { get => SessionState.GetString("AgenLink.Chat.Token", ""); set => SessionState.SetString("AgenLink.Chat.Token", value); }
+        public static string ChatModel { get => EditorPrefs.GetString("AgenLink.Chat.Model.claude", "default"); set => EditorPrefs.SetString("AgenLink.Chat.Model.claude", value); }
+        public static string ChatEffort { get => EditorPrefs.GetString("AgenLink.Chat.Effort.claude", ""); set => EditorPrefs.SetString("AgenLink.Chat.Effort.claude", value); }
+
+        /// <summary>"ask" or "auto". Full access is deliberately never remembered.</summary>
+        public static string ChatMode { get => EditorPrefs.GetString("AgenLink.Chat.Mode", "ask"); set => EditorPrefs.SetString("AgenLink.Chat.Mode", value == "auto" ? "auto" : "ask"); }
+
+        /// <summary>The account last signed in, so signing back in can offer it. Stays on this PC.</summary>
+        public static string ChatLastEmail { get => EditorPrefs.GetString("AgenLink.Chat.LastEmail", ""); set => EditorPrefs.SetString("AgenLink.Chat.LastEmail", value); }
+
+        /// <summary>"chat" or "terminal". Decided once, then saved, so it never changes by itself.</summary>
+        public static string MainView
+        {
+            get
+            {
+                string saved = EditorPrefs.GetString("AgenLink.MainView", "");
+                if (saved.Length > 0) return saved;
+                bool usedBefore = EditorPrefs.HasKey("AgenLink.Term.Cli") || EditorPrefs.HasKey("AgenLink.Term.Font") || EditorPrefs.HasKey(PortKey)
+                                  || EditorPrefs.HasKey(McpPathKey) || System.IO.File.Exists(History.SessionLog.PathFor(ConfigBuilder.ProjectRoot()));
+                return MainView = ChooseView(saved, usedBefore);
+            }
+            set => EditorPrefs.SetString("AgenLink.MainView", value);
+        }
+
+        /// <summary>New users start in Chat. Anyone who already uses the terminal keeps it until they switch.</summary>
+        internal static string ChooseView(string saved, bool usedBefore) =>
+            saved == "chat" || saved == "terminal" ? saved : usedBefore ? "terminal" : "chat";
+
         /// <summary>Which CLI the terminal launches: "claude" (default), "antigravity" or "codex".
         /// Validated through CliRegistry.Current. Applied on restart.</summary>
         public static string TerminalCli

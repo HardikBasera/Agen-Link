@@ -1,0 +1,109 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+
+namespace AgenLink.Chat
+{
+    /// <summary>One thing in the conversation: a message, a step, an approval card, and so on.</summary>
+    internal sealed class ChatItem
+    {
+        public JObject Data;
+        public string Id => (string)Data["id"] ?? "";
+        public string Kind => (string)Data["kind"] ?? "";
+        public string Str(string key) => (string)Data[key] ?? "";
+        public int Int(string key) => (int?)Data[key] ?? 0;
+        public IEnumerable<JObject> List(string key) => (Data[key] as JArray)?.OfType<JObject>() ?? Enumerable.Empty<JObject>();
+    }
+
+    internal sealed class ChatModelInfo
+    {
+        public string Id, Label, Description;
+        public string[] Efforts = Array.Empty<string>();
+    }
+
+    /// <summary>
+    /// What the chat helper says is true right now. The helper owns the conversation; this is a copy that is
+    /// rebuilt from a snapshot after every script recompile, so nothing here needs to be serialized.
+    /// </summary>
+    internal sealed class ChatModel
+    {
+        public readonly List<ChatItem> Items = new List<ChatItem>();
+        public readonly List<ChatModelInfo> Models = new List<ChatModelInfo>();
+        public string Phase = "offline", Error = "", Title = "", Model = "default", Effort = "", Mode = "ask";
+        public string Email = "", Plan = "", LoginUrl = "", Unity = "";
+
+        public bool Busy => Phase == "working" || Phase == "waiting";
+
+        /// <summary>The whole conversation must be redrawn.</summary>
+        public Action Reset;
+        /// <summary>An item is new or different. Streaming text reports through here too.</summary>
+        public Action<ChatItem, bool> ItemChanged;
+        public Action SessionChanged;
+        /// <summary>A message could not be sent: reason, then the original command so the draft can be put back.</summary>
+        public Action<string, JObject> Rejected;
+
+        public void Apply(string json)
+        {
+            JObject e;
+            try { e = JObject.Parse(json); } catch { return; }
+            switch ((string)e["t"])
+            {
+                case "snapshot":
+                    Items.Clear();
+                    foreach (JObject o in (e["items"] as JArray ?? new JArray()).OfType<JObject>()) Items.Add(new ChatItem { Data = o });
+                    ReadSession(e["session"] as JObject);
+                    Reset?.Invoke();
+                    break;
+                case "clear":
+                    Items.Clear();
+                    Reset?.Invoke();
+                    break;
+                case "session":
+                    ReadSession(e["session"] as JObject);
+                    break;
+                case "item":
+                    if (!(e["item"] is JObject data)) return;
+                    ChatItem item = Find((string)data["id"]);
+                    bool isNew = item == null;
+                    if (isNew) Items.Add(item = new ChatItem());
+                    item.Data = data;
+                    ItemChanged?.Invoke(item, isNew);
+                    break;
+                case "delta":
+                    ChatItem text = Find((string)e["id"]);
+                    if (text == null) return;
+                    text.Data["text"] = text.Str("text") + (string)e["text"];
+                    ItemChanged?.Invoke(text, false);
+                    break;
+                case "rejected":
+                    Rejected?.Invoke((string)e["message"], e);
+                    break;
+            }
+        }
+
+        private ChatItem Find(string id)
+        {
+            for (int i = Items.Count - 1; i >= 0; i--) if (Items[i].Id == id) return Items[i]; // newest change most
+            return null;
+        }
+
+        private void ReadSession(JObject s)
+        {
+            if (s == null) return;
+            string S(JToken t) => t == null || t.Type == JTokenType.Null ? "" : (string)t;
+            Phase = S(s["phase"]); Error = S(s["error"]); Title = S(s["title"]); Unity = S(s["unity"]);
+            Model = S(s["model"]); Effort = S(s["effort"]); Mode = S(s["mode"]);
+            Email = S(s["account"]?["email"]); Plan = S(s["account"]?["plan"]);
+            LoginUrl = s["login"] is JObject login ? S(login["url"]) : "";
+            Models.Clear();
+            foreach (JObject m in (s["models"] as JArray ?? new JArray()).OfType<JObject>())
+                Models.Add(new ChatModelInfo
+                {
+                    Id = S(m["id"]), Label = S(m["label"]), Description = S(m["description"]),
+                    Efforts = (m["efforts"] as JArray)?.Select(x => (string)x).ToArray() ?? Array.Empty<string>(),
+                });
+            SessionChanged?.Invoke();
+        }
+    }
+}

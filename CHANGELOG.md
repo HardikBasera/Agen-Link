@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Dependency updates clearing all 27 open advisories in `mcp-server` (1 critical, 6 high, 14 medium,
+  6 low). Direct: **`@modelcontextprotocol/sdk`** 1.30.0 → 1.32.2 and **`zod`** 4.5.4 → 4.6.7, with
+  both manifest floors raised so a fresh install cannot resolve a vulnerable version. Transitive:
+  **proxy-addr** 2.0.7 → 2.0.8 (critical), **body-parser** 2.3.0 → 2.4.0, **cross-spawn** 7.0.6 → 7.1.2,
+  **hono** 4.13.3 → 4.13.23, **@hono/node-server** 2.1.1 → 2.1.11, **ip-address** 10.5.0 → 10.7.6 and
+  **fast-uri** 3.1.7 → 3.1.9. `npm audit` reports 0 vulnerabilities.
+  Actual exposure was low: the MCP server talks to the CLI over **stdio only** and imports nothing but
+  `McpServer`, `StdioServerTransport` and `zod`, so the HTTP transports, Express/Hono stack, bearer-auth
+  and client-side code these advisories concern are never loaded. The `zod` memory-exhaustion fix is the
+  one on a reachable path, and its input comes from the user's own local CLI.
+
 ## [0.4.0] - 2026-09-07
 
 ### Added

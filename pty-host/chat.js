@@ -1,0 +1,43 @@
+// Chat helper: keeps a conversation with the AI alive while Unity recompiles, and serves it to the Chat tab.
+// Same framing, token check and localhost-only listening as the terminal host (index.js).
+const net = require('node:net');
+const { encode, Decoder, T } = require('./protocol');
+const { ChatSession } = require('./chat/session');
+
+const TOKEN = process.env.UBCHAT_TOKEN || '';
+const CONFIG = JSON.parse(process.env.UBCHAT_CONFIG || '{}');
+const PARENT_PID = Number(process.env.UBCHAT_PARENT_PID || 0);
+delete process.env.UBCHAT_TOKEN; // the AI's own commands inherit our environment and have no use for it
+
+let client = null;
+const write = (sock, event) => { try { sock.write(encode(T.CHAT_EVT, Buffer.from(JSON.stringify(event)))); } catch (_) { /* closing */ } };
+const session = new ChatSession(CONFIG, (event) => { if (client) write(client, event); });
+
+const server = net.createServer((sock) => {
+  const dec = new Decoder();
+  let authed = false;
+  sock.on('data', (chunk) => {
+    for (const f of dec.push(chunk)) {
+      if (!authed) {
+        if (f.type !== T.AUTH || !TOKEN || f.payload.toString() !== TOKEN) { sock.destroy(); return; }
+        authed = true;
+        if (client) client.destroy();
+        client = sock;
+        session.flush();
+        write(sock, session.snapshot());
+      } else if (f.type === T.CHAT_CMD) {
+        let command; try { command = JSON.parse(f.payload.toString()); } catch (_) { continue; }
+        Promise.resolve(session.handle(command)).catch((e) => session.set({ error: String(e.message || e) }));
+      }
+    }
+  });
+  sock.on('close', () => { if (client === sock) client = null; });
+  sock.on('error', () => {});
+});
+
+const quit = () => { session.kill(); if (session.login) session.login.cancel(); process.exit(0); };
+server.listen(0, '127.0.0.1', () => {
+  process.stdout.write(`UBCHAT_PORT=${server.address().port}\n`);
+  session.start();
+});
+if (PARENT_PID) setInterval(() => { try { process.kill(PARENT_PID, 0); } catch (_) { quit(); } }, 3000);

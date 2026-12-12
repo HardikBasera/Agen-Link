@@ -33,6 +33,22 @@ namespace AgenLink.Chat
             return b;
         }
 
+        public static void FillAdd(VisualElement menu, Action<System.Collections.Generic.IEnumerable<Func<JObject>>> attach, Action close)
+        {
+            menu.Add(Option("file", "Files or pictures", "You can also paste them or drop them on the chat", false, () =>
+            {
+                close();
+                string path = EditorUtility.OpenFilePanel("Add to your message", "", "");
+                if (path.Length > 0) attach(new Func<JObject>[] { () => ChatAttachments.FromFile(path) });
+            }));
+            menu.Add(Option("camera", "Picture of the Scene view", "So Claude sees what you see", false, () => { close(); attach(new Func<JObject>[] { ChatAttachments.FromSceneView }); }));
+            UnityEngine.Object[] picked = Selection.objects;
+            Button selected = Option("cube", "What's selected in Unity", picked.Length == 0 ? "Nothing is selected" : picked.Length == 1 ? picked[0].name : picked.Length + " things", false,
+                () => { close(); attach(picked.Select(o => (Func<JObject>)(() => ChatAttachments.FromObject(o)))); });
+            selected.SetEnabled(picked.Length > 0);
+            menu.Add(selected);
+        }
+
         public static void FillMode(VisualElement menu, ChatModel model, Action<JObject> send, Action close)
         {
             void Pick(string id)

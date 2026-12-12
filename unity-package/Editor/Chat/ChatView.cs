@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
@@ -16,7 +17,7 @@ namespace AgenLink.Chat
         private readonly ChatModel _model = new ChatModel();
         private readonly ChatThread _thread;
         private readonly ChatComposer _composer;
-        private readonly VisualElement _head, _setup, _pop;
+        private readonly VisualElement _head, _setup, _pop, _drop;
         private readonly Label _title, _unity;
         private readonly Button _account;
         private ChatClient _client;
@@ -38,8 +39,17 @@ namespace AgenLink.Chat
             Add(_setup = Box("setup"));
             Add(_thread = new ChatThread(_model, Send, text => _composer.SetDraft(text)));
             Add(_composer = new ChatComposer(_model, Send,
+                at => Open(at, false, m => ChatMenus.FillAdd(m, _composer.Attach, Close)),
                 at => Open(at, false, m => ChatMenus.FillMode(m, _model, Send, Close)),
                 at => Open(at, false, FillModel)));
+            Add(_drop = Box("drop", Text("Drop to add to your message", "drop-text")));
+            _drop.pickingMode = PickingMode.Ignore;
+            Show(_drop, false);
+            RegisterCallback<DragUpdatedEvent>(_ => { bool ok = _model.Phase == "ready" || _model.Busy; DragAndDrop.visualMode = ok ? DragAndDropVisualMode.Copy : DragAndDropVisualMode.Rejected; Show(_drop, ok); });
+            RegisterCallback<DragLeaveEvent>(e => { if (e.target == this) Show(_drop, false); });
+            RegisterCallback<DragExitedEvent>(_ => Show(_drop, false));
+            RegisterCallback<DragPerformEvent>(_ => { Show(_drop, false); if (_model.Phase != "ready" && !_model.Busy) return; DragAndDrop.AcceptDrag(); Dropped(DragAndDrop.objectReferences, DragAndDrop.paths); });
+            ChatAttachments.DeleteOld();
             Add(_pop = Box("pop-back"));
             _pop.style.display = DisplayStyle.None;
             _pop.RegisterCallback<PointerDownEvent>(e => { if (e.target == _pop) Close(); });
@@ -155,6 +165,13 @@ namespace AgenLink.Chat
             }
             else col.Add(Box("buttons", Button(null, "Sign in", "btn primary", () => SignIn("", false))));
             col.Add(Box("buttons", Button(null, "Use an API account instead", "btn quiet", () => SignIn("", true))));
+        }
+
+        /// <summary>Assets arrive as both an object and a path, so paths are only used when there are no objects.</summary>
+        internal void Dropped(UnityEngine.Object[] objects, string[] paths)
+        {
+            if (objects != null && objects.Length > 0) _composer.Attach(objects.Where(o => o != null).Select(o => (Func<JObject>)(() => ChatAttachments.FromObject(o))));
+            else if (paths != null) _composer.Attach(paths.Select(p => (Func<JObject>)(() => ChatAttachments.FromFile(p))));
         }
 
         // ---- menus ----

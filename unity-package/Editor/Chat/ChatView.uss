@@ -119,6 +119,10 @@ Label { padding: 0; margin: 0; }
 .tile-x { margin-left: 6px; }
 .tile-x > .icon { width: 11px; height: 11px; margin-right: 0; }
 
+.pill.icon-only > .icon { margin-right: 0; }
+.drop { position: absolute; left: 8px; right: 8px; top: 8px; bottom: 8px; border-width: 2px; border-color: var(--accent); border-radius: 10px; background-color: rgba(0, 0, 0, 0.55); align-items: center; justify-content: center; }
+.drop-text { font-size: 16px; color: #ffffff; -unity-font-style: bold; }
+
 /* Menus */
 .pop-back { position: absolute; left: 0; right: 0; top: 0; bottom: 0; }
 .pop { position: absolute; background-color: var(--pop); border-width: 1px; border-color: var(--line); border-radius: 12px; padding: 7px; }

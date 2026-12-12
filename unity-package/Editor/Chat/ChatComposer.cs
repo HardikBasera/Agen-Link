@@ -14,6 +14,8 @@ namespace AgenLink.Chat
     {
         private const string DraftKey = "AgenLink.Chat.Draft"; // survives script recompiles, not an Editor restart
 
+        private const string AttachKey = "AgenLink.Chat.Attachments";
+
         public readonly List<JObject> Attachments = new List<JObject>();
         private readonly ChatModel _model;
         private readonly Action<JObject> _send;
@@ -23,8 +25,9 @@ namespace AgenLink.Chat
         private readonly VisualElement _tiles, _note;
         private string _modeIcon;
         private bool _swallowNewline;
+        private double _lastPaste;
 
-        public ChatComposer(ChatModel model, Action<JObject> send, Action<VisualElement> openMode, Action<VisualElement> openModel)
+        public ChatComposer(ChatModel model, Action<JObject> send, Action<VisualElement> openAdd, Action<VisualElement> openMode, Action<VisualElement> openModel)
         {
             _model = model; _send = send;
             AddToClassList("dock");
@@ -44,13 +47,20 @@ namespace AgenLink.Chat
             _placeholder.pickingMode = PickingMode.Ignore;
             box.Add(Box("input-wrap", _field, _placeholder));
 
+            // Ctrl+V reaches a text field as a key, as a command, or as both, depending on the Unity version.
+            _field.RegisterCallback<ValidateCommandEvent>(e => { if (e.commandName == "Paste" && WindowsClipboard.HasAttachment()) e.StopImmediatePropagation(); }, TrickleDown.TrickleDown);
+            _field.RegisterCallback<ExecuteCommandEvent>(e => { if (e.commandName == "Paste" && WindowsClipboard.HasAttachment()) { e.StopImmediatePropagation(); Paste(); } }, TrickleDown.TrickleDown);
+            try { Attachments.AddRange(JArray.Parse(SessionState.GetString(AttachKey, "[]")).OfType<JObject>()); } catch { /* start empty */ }
+
+            Button add = null;
+            add = Button("plus", null, "pill icon-only", () => openAdd(add), "Add files, pictures or Unity objects");
             _mode = Button("hand", "", "pill", () => openMode(_mode));
             _modeText = _mode.Q<Label>();
             _modelButton = Button(null, "", "pill", () => openModel(_modelButton), "Model and effort");
             _modelText = _modelButton.Q<Label>();
             _modelButton.Add(_effortText = Text("", "effort"));
             _go = Button("up", null, "go", Go);
-            box.Add(Box("bar", _mode, Box("space"), _modelButton, _go));
+            box.Add(Box("bar", add, _mode, Box("space"), _modelButton, _go));
             Refresh();
         }
 
@@ -67,6 +77,30 @@ namespace AgenLink.Chat
             if (_field.value.Length == 0) _field.value = (string)command["text"] ?? "";
             if (Attachments.Count == 0) Attachments.AddRange((command["attachments"] as JArray ?? new JArray()).OfType<JObject>());
             Note(reason);
+        }
+
+        /// <summary>Adds what it can and explains the first thing it couldn't.</summary>
+        public void Attach(IEnumerable<Func<JObject>> makers)
+        {
+            string problem = null;
+            foreach (Func<JObject> make in makers)
+            {
+                if (Attachments.Count >= ChatAttachments.MaxCount) { problem = problem ?? "You can add up to " + ChatAttachments.MaxCount + " attachments to a message."; break; }
+                try { Attachments.Add(make()); }
+                catch (Exception e) { problem = problem ?? e.Message; }
+            }
+            Note(problem);
+            FocusInput();
+        }
+
+        public void Paste()
+        {
+            if (EditorApplication.timeSinceStartup - _lastPaste < 0.3) return; // the same Ctrl+V arriving twice
+            _lastPaste = EditorApplication.timeSinceStartup;
+            WindowsClipboard.Read(out List<string> files, out byte[] png);
+            if (files.Count > 0) Attach(files.Select(f => (Func<JObject>)(() => ChatAttachments.FromFile(f))));
+            else if (png != null) Attach(new Func<JObject>[] { () => ChatAttachments.FromPicture(png, "Pasted picture.png") });
+            else Note("That couldn't be pasted. Save it as a file, then drop it here.");
         }
 
         public void Note(string text)
@@ -97,6 +131,7 @@ namespace AgenLink.Chat
             _go.tooltip = busy ? "Stop" : "Send";
             _go.SetEnabled(busy || (has && _model.Phase == "ready"));
 
+            SessionState.SetString(AttachKey, new JArray(Attachments.Select(a => a.DeepClone())).ToString(Newtonsoft.Json.Formatting.None));
             _tiles.Clear();
             foreach (JObject a in Attachments)
             {
@@ -120,6 +155,7 @@ namespace AgenLink.Chat
 
         private void OnKey(KeyDownEvent e)
         {
+            if (e.keyCode == KeyCode.V && e.actionKey && !e.altKey && WindowsClipboard.HasAttachment()) { Swallow(e); Paste(); return; }
             // Unity sends Enter twice: once as a key and once as the character it types. Both must be caught.
             bool key = e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter, newline = e.character == '\n' || e.character == '\r';
             if (key && !e.shiftKey && Input.compositionString.Length == 0)

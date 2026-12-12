@@ -1,3 +1,4 @@
+using System.IO;
 using System.Linq;
 using NUnit.Framework;
 using AgenLink.Chat;
@@ -74,6 +75,74 @@ namespace AgenLink.Chat.Tests
             Assert.AreEqual("2 * 3 * 4", ChatMarkdown.Rich("2 * 3 * 4"));
             Assert.AreEqual("<color=#D9A441>a*b*c</color>", ChatMarkdown.Rich("`a*b*c`"));
             Assert.AreEqual("List<noparse><</noparse>int>", ChatMarkdown.Rich("List<int>"));
+        }
+
+        private static string TempFile(string name, byte[] data)
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "agenlink-chat-tests");
+            Directory.CreateDirectory(dir);
+            string p = Path.Combine(dir, name);
+            File.WriteAllBytes(p, data);
+            return p;
+        }
+
+        private static string Full(Newtonsoft.Json.Linq.JObject a) => Path.Combine(ConfigBuilder.ProjectRoot(), (string)a["path"]);
+
+        [Test]
+        public void Attach_OutsideFileIsCopied_OriginalUntouched()
+        {
+            string src = TempFile("notes.txt", new byte[] { 65, 66 });
+            var a = ChatAttachments.FromFile(src);
+            try
+            {
+                Assert.AreEqual("file", (string)a["kind"]);
+                StringAssert.StartsWith("AgenLink~/attachments/", (string)a["path"]);
+                Assert.AreEqual("AB", File.ReadAllText(Full(a)));
+                Assert.IsTrue(File.Exists(src));
+            }
+            finally { File.Delete(Full(a)); File.Delete(src); }
+        }
+
+        [Test]
+        public void Attach_TooBigMissingOrFolder_SaysWhy()
+        {
+            string big = TempFile("big.bin", new byte[0]);
+            using (FileStream f = File.OpenWrite(big)) f.SetLength(ChatAttachments.MaxBytes + 1);
+            StringAssert.Contains("20 MB", Assert.Throws<IOException>(() => ChatAttachments.FromFile(big)).Message);
+            File.Delete(big);
+            StringAssert.Contains("couldn't be found", Assert.Throws<IOException>(() => ChatAttachments.FromFile(big)).Message);
+            StringAssert.Contains("folder", Assert.Throws<IOException>(() => ChatAttachments.FromFile(Path.GetTempPath())).Message);
+        }
+
+        [Test]
+        public void Attach_WordDocument_BecomesText_AndABrokenOneSaysSo()
+        {
+            var ms = new MemoryStream();
+            using (var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, true))
+            using (var w = new StreamWriter(zip.CreateEntry("word/document.xml").Open()))
+                w.Write("<w:document xmlns:w='x'><w:body><w:p><w:r><w:t>Hello </w:t></w:r><w:r><w:t>there</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p></w:body></w:document>");
+            string good = TempFile("a.docx", ms.ToArray()), bad = TempFile("b.docx", new byte[] { 1, 2, 3 });
+            Assert.AreEqual("Hello there\nTwo", ChatAttachments.DocxText(good));
+            StringAssert.Contains("Word document", Assert.Throws<IOException>(() => ChatAttachments.DocxText(bad)).Message);
+            File.Delete(good); File.Delete(bad);
+        }
+
+        [Test]
+        public void Clipboard_Bitmap_BecomesPng_RightWayUp()
+        {
+            // 1 wide, 2 high, 24 bit, bottom row first: blue below, red above
+            var dib = new byte[48];
+            dib[0] = 40; dib[4] = 1; dib[8] = 2; dib[12] = 1; dib[14] = 24;
+            dib[40] = 255; dib[46] = 255;
+            var tex = new UnityEngine.Texture2D(2, 2);
+            UnityEngine.ImageConversion.LoadImage(tex, WindowsClipboard.DibToPng(dib));
+            Assert.AreEqual((1, 2), (tex.width, tex.height));
+            Assert.AreEqual(255, ((UnityEngine.Color32)tex.GetPixel(0, 0)).b);
+            Assert.AreEqual(255, ((UnityEngine.Color32)tex.GetPixel(0, 1)).r);
+            UnityEngine.Object.DestroyImmediate(tex);
+            Assert.IsNull(WindowsClipboard.DibToPng(new byte[10]));
+            dib[5] = 100; // claims to be far wider than its data
+            Assert.IsNull(WindowsClipboard.DibToPng(dib));
         }
 
         [TestCase("", false, "chat")]

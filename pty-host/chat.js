@@ -3,6 +3,8 @@
 const net = require('node:net');
 const { encode, Decoder, T } = require('./protocol');
 const { ChatSession } = require('./chat/session');
+const { CodexSession } = require('./chat/codex');
+const { AntigravitySession } = require('./chat/antigravity');
 
 const TOKEN = process.env.UBCHAT_TOKEN || '';
 const CONFIG = JSON.parse(process.env.UBCHAT_CONFIG || '{}');
@@ -11,7 +13,8 @@ delete process.env.UBCHAT_TOKEN; // the AI's own commands inherit our environmen
 
 let client = null;
 const write = (sock, event) => { try { sock.write(encode(T.CHAT_EVT, Buffer.from(JSON.stringify(event)))); } catch (_) { /* closing */ } };
-const session = new ChatSession(CONFIG, (event) => { if (client) write(client, event); });
+const Session = { codex: CodexSession, antigravity: AntigravitySession }[CONFIG.cli] || ChatSession;
+const session = new Session(CONFIG, (event) => { if (client) write(client, event); });
 
 const server = net.createServer((sock) => {
   const dec = new Decoder();

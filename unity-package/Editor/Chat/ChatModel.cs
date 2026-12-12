@@ -33,6 +33,19 @@ namespace AgenLink.Chat
         public string Phase = "offline", Error = "", Title = "", Model = "default", Effort = "", Mode = "ask";
         public string Email = "", Plan = "", LoginUrl = "", Unity = "";
 
+        /// <summary>What to call the AI. The helper says which one it is running; before that, the one chosen.</summary>
+        public string Ai => Cli.CliRegistry.Find(CliId)?.ChatName ?? "Claude";
+        public string CliId { get => _cli.Length > 0 ? _cli : BridgeSettings.ChatCli; private set => _cli = value; }
+        private string _cli = "";
+
+        /// <summary>Another AI was picked: forget the old one's conversation, account and models.</summary>
+        public void Clear()
+        {
+            Items.Clear(); Models.Clear();
+            _cli = Error = Title = Email = Plan = LoginUrl = Unity = "";
+            Reset?.Invoke();
+        }
+
         public bool Busy => Phase == "working" || Phase == "waiting";
 
         /// <summary>The whole conversation must be redrawn.</summary>
@@ -93,6 +106,7 @@ namespace AgenLink.Chat
             if (s == null) return;
             string S(JToken t) => t == null || t.Type == JTokenType.Null ? "" : (string)t;
             Phase = S(s["phase"]); Error = S(s["error"]); Title = S(s["title"]); Unity = S(s["unity"]);
+            CliId = S(s["cli"]);
             Model = S(s["model"]); Effort = S(s["effort"]); Mode = S(s["mode"]);
             Email = S(s["account"]?["email"]); Plan = S(s["account"]?["plan"]);
             LoginUrl = s["login"] is JObject login ? S(login["url"]) : "";

@@ -67,6 +67,33 @@ namespace AgenLink.Cli
         }
 
         /// <summary>
+        /// The chat keeps Antigravity's settings in a folder of its own and hands it the Unity connection directly, so
+        /// unlike the Terminal it neither changes nor depends on the shared ~/.gemini files (see pty-host/chat/antigravity.js).
+        /// </summary>
+        public override JObject BuildChatConfig()
+        {
+            var config = new JObject
+            {
+                ["prompt"] = ChatPrompt,
+                ["home"] = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgenLink", "antigravity"),
+            };
+            string server = ConfigBuilder.ResolveMcpServerPath();
+            if (server != null)
+                config["mcp"] = new JObject
+                {
+                    ["command"] = "node",
+                    ["args"] = new JArray(server.Replace("\\", "/")),
+                    ["env"] = new JObject
+                    {
+                        ["AGEN_LINK_PORT"] = BridgeSettings.Port.ToString(),
+                        ["AGEN_LINK_PROJECT_ROOT"] = ConfigBuilder.ProjectRoot().Replace("\\", "/"),
+                        ["AGEN_LINK_CLI"] = Id,
+                    },
+                };
+            return config;
+        }
+
+        /// <summary>
         /// Primary source: agy's own ~/.gemini/antigravity-cli/history.jsonl, which records every USER
         /// prompt with {display, timestamp, workspace, conversationId} — readable, project-scoped, and
         /// grouped into real conversations (the AI's replies live in agy's binary store and stay

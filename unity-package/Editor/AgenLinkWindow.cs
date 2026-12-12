@@ -578,7 +578,7 @@ namespace AgenLink
             EditorGUILayout.LabelField("View", EditorStyles.boldLabel);
             int view = GUILayout.SelectionGrid(ChatChosen ? 0 : 1, new[] { "Chat: simple, best if you're new to AI tools", "Terminal: the full command line, with every feature" }, 1, EditorStyles.radioButton);
             if (view != (ChatChosen ? 0 : 1)) BridgeSettings.MainView = view == 0 ? "chat" : "terminal";
-            EditorGUILayout.LabelField("You can switch back at any time. Chat works with Claude for now.", EditorStyles.miniLabel);
+            EditorGUILayout.LabelField("You can switch back at any time. Pick Claude, ChatGPT or Antigravity in the chat's model menu.", EditorStyles.miniLabel);
 
             EditorGUILayout.Space(8);
             EditorGUILayout.LabelField("Terminal", EditorStyles.boldLabel);

@@ -14,6 +14,10 @@ function collect(tool, input, resultText) {
     if (file) out.files.push({ path: file, verb: isNew ? 'Created' : 'Changed' });
     return out;
   }
+  if (tool === 'Patch') {
+    for (const c of input.changes || []) out.files.push({ path: c.to || c.path, verb: { add: 'Created', delete: 'Removed' }[c.kind] || (c.to ? 'Moved' : 'Changed') });
+    return out;
+  }
   const mine = ours(tool);
   if (!mine) return out;
   const r = parse(resultText);

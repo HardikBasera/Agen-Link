@@ -20,7 +20,7 @@ you lose no features and you work the same way you already do outside Unity.
 Agen-Link only adds a live link to your open Editor on top.
 
 The Agen-Link window has these tabs:
-  Chat      -> a simple message box for Claude (shares the first tab with Terminal)
+  Chat      -> a simple message box for your AI (shares the first tab with Terminal)
   Terminal  -> the embedded AI CLI - Claude, Antigravity, or Codex (the main surface)
   Analysis  -> one-click scene + asset optimization audit, with safe auto-fixes
   History   -> browse your past AI conversations for this project
@@ -206,11 +206,11 @@ NOTE - "Add package from git URL..." does NOT work for Agen-Link.
 ============================================================
  STEP 4 - USE IT (Chat or Terminal)
 ============================================================
-The first tab is Chat on a new install. It works with Claude: sign in if it
-asks, type what you want in plain words, and press Enter. Nothing else to learn.
-Prefer the full command line, or use Antigravity or Codex? Choose Terminal in
-the "Settings" tab, under View, and follow the steps below. You can switch back
-at any time.
+The first tab is Chat on a new install. It works with Claude, ChatGPT
+(the Codex CLI) and Antigravity: pick one in the model menu under the message
+box, sign in if it asks, type what you want in plain words, and press Enter.
+Prefer the full command line? Choose Terminal in the "Settings" tab, under View,
+and follow the steps below. You can switch back at any time.
 
 1. Top menu:  Window  ->  Agen-Link
    (Settings tab: pick the CLI - Claude, Antigravity, or Codex. Default is Claude.)

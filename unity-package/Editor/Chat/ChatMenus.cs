@@ -33,7 +33,7 @@ namespace AgenLink.Chat
             return b;
         }
 
-        public static void FillAdd(VisualElement menu, Action<System.Collections.Generic.IEnumerable<Func<JObject>>> attach, Action close)
+        public static void FillAdd(VisualElement menu, string ai, Action<System.Collections.Generic.IEnumerable<Func<JObject>>> attach, Action close)
         {
             menu.Add(Option("file", "Files or pictures", "You can also paste them or drop them on the chat", false, () =>
             {
@@ -41,7 +41,7 @@ namespace AgenLink.Chat
                 string path = EditorUtility.OpenFilePanel("Add to your message", "", "");
                 if (path.Length > 0) attach(new Func<JObject>[] { () => ChatAttachments.FromFile(path) });
             }));
-            menu.Add(Option("camera", "Picture of the Scene view", "So Claude sees what you see", false, () => { close(); attach(new Func<JObject>[] { ChatAttachments.FromSceneView }); }));
+            menu.Add(Option("camera", "Picture of the Scene view", "So " + ai + " sees what you see", false, () => { close(); attach(new Func<JObject>[] { ChatAttachments.FromSceneView }); }));
             UnityEngine.Object[] picked = Selection.objects;
             Button selected = Option("cube", "What's selected in Unity", picked.Length == 0 ? "Nothing is selected" : picked.Length == 1 ? picked[0].name : picked.Length + " things", false,
                 () => { close(); attach(picked.Select(o => (Func<JObject>)(() => ChatAttachments.FromObject(o)))); });
@@ -57,22 +57,36 @@ namespace AgenLink.Chat
                 send(new JObject { ["t"] = "setMode", ["mode"] = id });
                 close();
             }
-            menu.Add(Text("When should Claude check with you?", "menu-head"));
+            menu.Add(Text("When should " + model.Ai + " check with you?", "menu-head"));
             foreach (ModeInfo m in Modes)
                 menu.Add(Option(m.Icon, m.Name, m.Hint, model.Mode == m.Id, () =>
                 {
                     if (m.Id != "full" || EditorPrefs.GetBool(ConfirmedKey, false)) { Pick(m.Id); return; }
                     menu.Clear();
                     menu.Add(Text("Turn on full access?", "card-title"));
-                    menu.Add(Text("Claude will be able to change or delete any file on your computer and run commands without asking. It turns off again when you restart Unity.", "card-detail wrap"));
+                    menu.Add(Text(model.Ai + " will be able to change or delete any file on your computer and run commands without asking. It turns off again when you restart Unity.", "card-detail wrap"));
                     menu.Add(Box("buttons", Button(null, "Turn on", "btn", () => { EditorPrefs.SetBool(ConfirmedKey, true); Pick("full"); }), Button(null, "Cancel", "btn primary", close)));
                 }, m.Id == "full" ? "full" : ""));
+        }
+
+        /// <summary>The three AIs. Picking another starts a new chat, because a conversation can't move between them.</summary>
+        public static void FillAi(VisualElement menu, ChatModel model, Action<string> pick)
+        {
+            VisualElement row = Box("ai-row");
+            foreach (string id in new[] { "claude", "codex", "antigravity" })
+            {
+                Button b = Button(null, Cli.CliRegistry.Find(id).ChatName, id == model.CliId ? "btn ai on" : "btn ai", () => pick(id));
+                b.SetEnabled(id == model.CliId || !model.Busy);
+                row.Add(b);
+            }
+            menu.Add(row);
+            menu.Add(Text(model.Busy ? "Stop the reply to switch AI" : "Switching AI starts a new chat", "hint ai-hint"));
         }
 
         public static void FillModel(VisualElement menu, ChatModel model, Action<JObject> send, Action refill)
         {
             ChatModelInfo current = model.Models.FirstOrDefault(m => m.Id == model.Model);
-            if (model.Models.Count == 0) { menu.Add(Text("Models appear once Claude is connected.", "card-detail wrap")); return; }
+            if (model.Models.Count == 0) { menu.Add(Text("Models appear once " + model.Ai + " is connected.", "card-detail wrap")); return; }
             if (current != null && current.Efforts.Length > 1)
             {
                 string[] efforts = current.Efforts;
@@ -103,15 +117,15 @@ namespace AgenLink.Chat
 
         public static void FillAccount(VisualElement menu, ChatModel model, Action<JObject> send, Action close)
         {
-            menu.Add(Text(model.Email.Length > 0 ? model.Email : "Signed in", "account-mail wrap"));
-            if (model.Plan.Length > 0) menu.Add(Text("Claude " + EffortName(model.Plan) + " plan", "hint account-plan"));
+            menu.Add(Text(model.Email.Length > 0 ? model.Email : model.CliId == "antigravity" ? "Signed in with Google" : "Signed in", "account-mail wrap"));
+            if (model.Plan.Length > 0) menu.Add(Text(model.CliId == "antigravity" ? model.Plan : model.Ai + " " + EffortName(model.Plan) + " plan", "hint account-plan"));
             Button change = Option("person", "Switch account", model.Busy ? "Stop the reply first" : "Sign in with a different account. Starts a new chat", false, () => { send(new JObject { ["t"] = "signIn" }); close(); });
             change.SetEnabled(!model.Busy);
             menu.Add(change);
-            menu.Add(Option("right", "Sign out", "Also signs out Claude in the terminal", false, () =>
+            menu.Add(Option("right", "Sign out", Cli.CliRegistry.Find(model.CliId)?.SignOutNote ?? "", false, () =>
             {
                 menu.Clear();
-                menu.Add(Text("Sign out of Claude?", "card-title"));
+                menu.Add(Text("Sign out of " + model.Ai + "?", "card-title"));
                 menu.Add(Text("This chat will close. Your scene and files stay as they are.", "card-detail wrap"));
                 menu.Add(Box("buttons", Button(null, "Sign out", "btn", () => { send(new JObject { ["t"] = "signOut" }); close(); }), Button(null, "Cancel", "btn primary", close)));
             }));

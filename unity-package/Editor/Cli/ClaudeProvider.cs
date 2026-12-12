@@ -16,6 +16,7 @@ namespace AgenLink.Cli
     {
         public override string Id => "claude";
         public override string DisplayName => "Claude";
+        public override string ChatName => "Claude";
         public override string SettingsHeading => "Claude CLI";
         public override string ExeFileName => "claude.exe";
         public override string AutoDetectHint =>

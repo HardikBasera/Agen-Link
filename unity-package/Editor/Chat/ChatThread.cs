@@ -215,7 +215,7 @@ namespace AgenLink.Chat
             if (status != "open") { row.Add(Text((status == "allowed" ? "You allowed: " : "Not allowed: ") + title, "hint")); return; }
             string detail = i.Str("detail");
             row.Add(Text(i.Str("title"), "card-title wrap"));
-            row.Add(Selectable(detail.Length > 0 && char.IsLower(detail[0]) ? "Claude " + detail : detail, "card-detail wrap"));
+            row.Add(Selectable(detail.Length > 0 && char.IsLower(detail[0]) ? _model.Ai + " " + detail : detail, "card-detail wrap"));
             string code = i.Str("code");
             // A command is the whole point of the question, so it is never hidden behind a click.
             bool show = _showCode.Contains(i.Id) || (code.Length > 0 && code.IndexOf('\n') < 0);
@@ -354,7 +354,7 @@ namespace AgenLink.Chat
         {
             Label title = Text("What do you want to make?", "empty-title wrap");
             _col.Add(title);
-            _col.Add(Text("Describe it in your own words. Claude can see your open scene.", "empty-sub wrap"));
+            _col.Add(Text("Describe it in your own words. " + _model.Ai + " can see your open scene.", "empty-sub wrap"));
             foreach ((string icon, string text) in new[]
                      {
                          ("cube", "Build a cannon that knocks over a tower of blocks"), ("eye", "Explain what's in this scene"),

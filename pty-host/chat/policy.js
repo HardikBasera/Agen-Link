@@ -67,11 +67,28 @@ function describeWrite(tool, input, cwd) {
   };
 }
 
+const pathsOf = (input) => (input.changes || []).flatMap((c) => [c.path, c.to]).filter(Boolean).map(String);
+function describePatch(input, cwd) {
+  const list = input.changes || [], paths = pathsOf(input);
+  if (!paths.length) return { key: '', title: 'Change files?', detail: "wants to change files, but didn't say which.", code: '' };
+  const out = paths.filter((p) => !inside(cwd, p));
+  const rel = (p) => (inside(cwd, p) ? path.relative(real(cwd), real(path.resolve(cwd, p))).replace(/\\/g, '/') : path.resolve(cwd, p));
+  const verb = (c) => (c.kind === 'delete' ? 'Delete' : c.kind === 'add' ? 'Create' : 'Change');
+  const deletes = list.some((c) => c.kind === 'delete');
+  return {
+    key: !out.length && !deletes && !paths.some((p) => /(^|\/)\./.test(rel(p))) ? 'files' : 'file:' + paths.map((p) => path.resolve(cwd, p).toLowerCase()).join('|') + (deletes ? ':delete' : ''),
+    title: list.length === 1 ? `${verb(list[0])} ${path.basename(paths[0])}?` : `Change ${list.length} files?`,
+    detail: out.length ? `wants to write outside your project: ${path.resolve(cwd, out[0])}` : list.length === 1 ? `wants to ${verb(list[0]).toLowerCase()} ${rel(paths[0])}.` : `wants to change ${list.length} files in your project.`,
+    code: clip(list.length === 1 ? list[0].diff : list.map((c) => `${verb(c)} ${rel(c.path)}\n${c.diff || ''}`).join('\n\n')),
+  };
+}
+
 // Details starting with a lower-case verb are shown after the assistant's name ("Claude wants to ...").
 function describe(tool, input, cwd) {
   const mine = ours(tool);
   const targets = Array.isArray(input.targets) ? input.targets.map(String) : [];
   if (WRITERS.has(tool)) return describeWrite(tool, input, cwd);
+  if (tool === 'Patch') return describePatch(input, cwd);
   if (READERS.has(tool)) {
     const p = input.file_path || input.path || 'another folder';
     return { key: 'read:' + p, title: 'Look outside your project?', detail: `wants to look at ${p}.`, code: '' };
@@ -120,12 +137,22 @@ function safe(tool, input, cwd) {
     && inside(path.join(cwd, 'Assets'), path.resolve(cwd, input.path)) && !fs.existsSync(path.resolve(cwd, input.path));
 }
 
+/**
+ * "Approve for me" for a CLI that leaves the judging to us: ordinary edits inside the project, scene edits Unity can
+ * undo, and commands that only look. Everything else still asks.
+ */
+function routine(tool, input, cwd) {
+  if (tool === 'Patch') return describePatch(input, cwd).key === 'files';
+  if (tool === 'Bash') return input.looksOnly === true;
+  return ours(tool) === 'agen_delete_gameobjects' || tool === 'WebSearch';
+}
+
 /** @returns {{allow:boolean,key:string,title:string,detail:string,code:string}} */
-function decide(tool, input, { mode, cwd, allowed }) {
+function decide(tool, input, { mode, cwd, allowed, judge }) {
   input = input || {};
   if (mode === 'full' || safe(tool, input, cwd)) return { allow: true, key: '', title: '', detail: '', code: '' };
   const d = describe(tool, input, cwd);
-  return { allow: allowed.has(d.key), ...d };
+  return { allow: (!!d.key && allowed.has(d.key)) || (!!judge && mode === 'auto' && routine(tool, input, cwd)), ...d };
 }
 
 module.exports = { decide, ours, inside, SERVER, GOES_AHEAD };

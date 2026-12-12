@@ -107,6 +107,7 @@ namespace AgenLink.Chat
                 else if (m.Groups[2].Success) sb.Append("<b>").Append(Rich(m.Groups[2].Value)).Append("</b>");
                 else if (m.Groups[3].Success) sb.Append("<b>").Append(Rich(m.Groups[3].Value)).Append("</b>");
                 else if (m.Groups[4].Success) sb.Append("<i>").Append(Rich(m.Groups[4].Value)).Append("</i>");
+                else if (!m.Groups[6].Value.StartsWith("http", System.StringComparison.OrdinalIgnoreCase)) sb.Append("<b>").Append(Escape(m.Groups[5].Value)).Append("</b>"); // a file on this PC: its address is only noise
                 else sb.Append("<u>").Append(Escape(m.Groups[5].Value)).Append("</u> (").Append(Escape(m.Groups[6].Value)).Append(')');
             }
             return sb.Append(Escape((s ?? "").Substring(at))).ToString();

@@ -73,6 +73,8 @@ namespace AgenLink.Chat.Tests
         {
             Assert.AreEqual("<b>bold</b> and <i>it</i>", ChatMarkdown.Rich("**bold** and *it*"));
             Assert.AreEqual("2 * 3 * 4", ChatMarkdown.Rich("2 * 3 * 4"));
+            Assert.AreEqual("<b>A.mat</b>", ChatMarkdown.Rich("[A.mat](file:///D:/x/A.mat)"));
+            StringAssert.Contains("https://example.test", ChatMarkdown.Rich("[here](https://example.test)")); // a web address stays visible
             Assert.AreEqual("<color=#D9A441>a*b*c</color>", ChatMarkdown.Rich("`a*b*c`"));
             Assert.AreEqual("List<noparse><</noparse>int>", ChatMarkdown.Rich("List<int>"));
         }
@@ -196,5 +198,37 @@ namespace AgenLink.Chat.Tests
         [TestCase("terminal", false, "terminal")]
         public void DefaultView_NewUsersGetChat_ExistingUsersKeepTerminal(string saved, bool usedBefore, string expected) =>
             Assert.AreEqual(expected, BridgeSettings.ChooseView(saved, usedBefore));
+
+        [TestCase("claude", "Claude")]
+        [TestCase("codex", "ChatGPT")]
+        [TestCase("antigravity", "Antigravity")]
+        public void Model_NamesTheAiTheHelperIsRunning(string cli, string name)
+        {
+            var m = new ChatModel();
+            m.Apply("{\"t\":\"session\",\"session\":{\"phase\":\"ready\",\"cli\":\"" + cli + "\"}}");
+            Assert.AreEqual(name, m.Ai);
+        }
+
+        [Test]
+        public void Model_Clear_ForgetsThePreviousAi()
+        {
+            ChatModel m = Loaded();
+            bool redrawn = false;
+            m.Reset = () => redrawn = true;
+            m.Clear();
+            Assert.IsTrue(redrawn);
+            Assert.AreEqual(0, m.Items.Count + m.Models.Count);
+            Assert.AreEqual("", m.Email + m.Plan);
+        }
+
+        [Test]
+        public void Antigravity_ChatConfig_UsesItsOwnFolderAndThisProject()
+        {
+            var config = AgenLink.Cli.CliRegistry.Find("antigravity").BuildChatConfig();
+            StringAssert.Contains("AgenLink", (string)config["home"]);
+            StringAssert.DoesNotContain(".gemini", (string)config["home"]);
+            Assert.AreEqual(BridgeSettings.Port.ToString(), (string)config["mcp"]["env"]["AGEN_LINK_PORT"]);
+            Assert.AreEqual("antigravity", (string)config["mcp"]["env"]["AGEN_LINK_CLI"]);
+        }
     }
 }

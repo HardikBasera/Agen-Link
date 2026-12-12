@@ -39,7 +39,7 @@ namespace AgenLink.Chat
             Add(_setup = Box("setup"));
             Add(_thread = new ChatThread(_model, Send, text => _composer.SetDraft(text)));
             Add(_composer = new ChatComposer(_model, Send,
-                at => Open(at, false, m => ChatMenus.FillAdd(m, _composer.Attach, Close)),
+                at => Open(at, false, m => ChatMenus.FillAdd(m, _model.Ai, _composer.Attach, Close)),
                 at => Open(at, false, m => ChatMenus.FillMode(m, _model, Send, Close)),
                 at => Open(at, false, FillModel)));
             Add(_drop = Box("drop", Text("Drop to add to your message", "drop-text")));
@@ -59,6 +59,8 @@ namespace AgenLink.Chat
             _model.ItemChanged = (item, isNew) =>
             {
                 if (isNew && item.Kind == "user") ChatUndo.Begin(item.Id);
+                // Claude keeps transcripts that History reads; for the others, History gets a line of our own.
+                if (isNew && item.Kind == "user" && _model.Items.Count == 1 && _model.CliId != "claude") History.SessionLog.Append(ConfigBuilder.ProjectRoot(), _model.CliId);
                 if (isNew && item.Kind == "turn") ChatUndo.End();
                 _thread.Changed(item, isNew);
             };
@@ -78,7 +80,7 @@ namespace AgenLink.Chat
             {
                 _model.Phase = "starting";
                 Refresh();
-                if (!ChatHostLauncher.Start(CliRegistry.Find("claude"), out string error)) { Fail(error); return; }
+                if (!ChatHostLauncher.Start(CliRegistry.Find(BridgeSettings.ChatCli), out string error)) { Fail(error); return; }
             }
             _client = new ChatClient { OnEvent = _model.Apply, OnDisconnected = () => Fail("The chat helper stopped.") };
             if (!_client.Connect(BridgeSettings.ChatHostPort, BridgeSettings.ChatHostToken, out string why)) { ChatHostLauncher.Stop(); Fail(why); }
@@ -105,10 +107,30 @@ namespace AgenLink.Chat
             EnsureStarted();
         }
 
+        /// <summary>Starts a new chat with another AI. The helper runs one at a time, so the old one is let go.</summary>
+        internal void SwitchAi(string id)
+        {
+            Close();
+            if (id == _model.CliId) return;
+            _client?.Disconnect();
+            ChatHostLauncher.Stop();
+            BridgeSettings.ChatCli = id;
+            _model.Phase = "starting";
+            _model.Clear();
+            _started = false;
+            EnsureStarted();
+        }
+
+        private Button OtherAi()
+        {
+            Button b = null;
+            return b = Button(null, "Use a different AI", "btn quiet", () => Open(b, true, m => ChatMenus.FillAi(m, _model, SwitchAi)));
+        }
+
         private void Refresh()
         {
             string phase = _model.Phase;
-            if (_model.Email.Length > 0 && BridgeSettings.ChatLastEmail != _model.Email) BridgeSettings.ChatLastEmail = _model.Email;
+            if (_model.CliId == "claude" && _model.Email.Length > 0 && BridgeSettings.ChatLastEmail != _model.Email) BridgeSettings.ChatLastEmail = _model.Email;
             bool talking = phase == "ready" || _model.Busy, hasChat = _model.Items.Count > 0;
             // A problem in the middle of a conversation sits above the message box and leaves the conversation readable.
             bool setup = !talking && !(hasChat && (phase == "error" || phase == "offline" || phase == "starting"));
@@ -130,15 +152,15 @@ namespace AgenLink.Chat
 
         private void DrawSetup()
         {
-            string state = _model.Phase + "|" + _model.Error + "|" + _model.LoginUrl;
+            string state = _model.CliId + "|" + _model.Phase + "|" + _model.Error + "|" + _model.LoginUrl;
             if (_setupShown == state) return; // redrawing would wipe a half-typed code
             _setupShown = state;
             _setup.Clear();
             if (_setup.ClassListContains("inline") || _model.Phase == "offline" || _model.Phase == "error" || _model.Phase == "starting")
             {
-                if (_model.Phase == "starting") { _setup.Add(Text("Connecting to Claude", "card-detail")); return; }
+                if (_model.Phase == "starting") { _setup.Add(Text("Connecting to " + _model.Ai, "card-detail")); return; }
                 _setup.Add(Text(_model.Error.Length > 0 ? _model.Error : "The chat isn't running.", "card-detail wrap"));
-                _setup.Add(Box("buttons", Button(null, "Restart", "btn primary", Retry)));
+                _setup.Add(Box("buttons", Button(null, "Restart", "btn primary", Retry), OtherAi()));
                 return;
             }
             VisualElement col = Box("setup-col");
@@ -146,22 +168,23 @@ namespace AgenLink.Chat
             if (_model.Phase == "signingIn")
             {
                 col.Add(Text("Finish signing in", "empty-title wrap"));
-                col.Add(Text("Your browser should be open. Sign in there, then come back. If it picks the wrong account, sign out at claude.ai first.", "empty-sub wrap"));
+                col.Add(Text("Your browser should be open. Sign in there, then come back." + (_model.CliId == "claude" ? " If it picks the wrong account, sign out at claude.ai first." : ""), "empty-sub wrap"));
                 string url = _model.LoginUrl;
+                bool claude = _model.CliId == "claude";
                 if (url.Length > 0)
                 {
-                    col.Add(Text("Browser didn't open, or it gave you a code?", "card-detail wrap"));
+                    col.Add(Text(claude ? "Browser didn't open, or it gave you a code?" : "Browser didn't open?", "card-detail wrap"));
                     var code = new TextField { isPasswordField = true, tooltip = "Code from the browser" };
                     code.AddToClassList("code-field");
                     col.Add(Box("buttons", Button(null, "Open the page", "btn", () => Application.OpenURL(url)), Button("copy", "Copy link", "btn", () => EditorGUIUtility.systemCopyBuffer = url)));
-                    col.Add(Box("buttons", code, Button(null, "Use code", "btn", () => { if (code.value.Trim().Length > 0) Send(new JObject { ["t"] = "signInCode", ["code"] = code.value.Trim() }); })));
+                    if (claude) col.Add(Box("buttons", code, Button(null, "Use code", "btn", () => { if (code.value.Trim().Length > 0) Send(new JObject { ["t"] = "signInCode", ["code"] = code.value.Trim() }); })));
                 }
                 col.Add(Box("buttons", Button(null, "Cancel", "btn quiet", () => Send(new JObject { ["t"] = "cancelSignIn" }))));
                 return;
             }
             void SignIn(string email, bool api) => Send(new JObject { ["t"] = "signIn", ["email"] = email, ["console"] = api });
-            string last = BridgeSettings.ChatLastEmail;
-            col.Add(Text("Sign in to Claude", "empty-title wrap"));
+            string last = _model.CliId == "claude" ? BridgeSettings.ChatLastEmail : ""; // only Claude's sign-in can be told which account
+            col.Add(Text("Sign in to " + _model.Ai, "empty-title wrap"));
             col.Add(Text("Your browser will open. Agen-Link never sees your password.", "empty-sub wrap"));
             if (_model.Error.Length > 0) col.Add(Text(_model.Error, "bad wrap setup-error"));
             if (last.Length > 0)
@@ -170,7 +193,8 @@ namespace AgenLink.Chat
                 col.Add(Box("buttons", Button(null, "Use a different account", "btn", () => SignIn("", false))));
             }
             else col.Add(Box("buttons", Button(null, "Sign in", "btn primary", () => SignIn("", false))));
-            col.Add(Box("buttons", Button(null, "Use an API account instead", "btn quiet", () => SignIn("", true))));
+            if (_model.CliId == "claude") col.Add(Box("buttons", Button(null, "Use an API account instead", "btn quiet", () => SignIn("", true))));
+            col.Add(Box("buttons", OtherAi()));
         }
 
         /// <summary>Assets arrive as both an object and a path, so paths are only used when there are no objects.</summary>
@@ -181,7 +205,11 @@ namespace AgenLink.Chat
         }
 
         // ---- menus ----
-        private void FillModel(VisualElement menu) => ChatMenus.FillModel(menu, _model, Send, Close);
+        private void FillModel(VisualElement menu)
+        {
+            ChatMenus.FillAi(menu, _model, SwitchAi);
+            ChatMenus.FillModel(menu, _model, Send, Close);
+        }
 
         private void Open(VisualElement at, bool below, Action<VisualElement> fill)
         {

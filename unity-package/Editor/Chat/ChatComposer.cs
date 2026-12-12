@@ -113,7 +113,7 @@ namespace AgenLink.Chat
         public void Refresh()
         {
             bool busy = _model.Busy, has = _field.value.Trim().Length > 0 || Attachments.Count > 0;
-            _placeholder.text = busy ? "Claude is working" : "Describe what you want to make or fix";
+            _placeholder.text = busy ? _model.Ai + " is working" : "Describe what you want to make or fix";
             _placeholder.style.display = _field.value.Length == 0 ? DisplayStyle.Flex : DisplayStyle.None;
 
             ChatMenus.ModeInfo mode = ChatMenus.Modes.First(m => m.Id == _model.Mode || m.Id == "ask" && _model.Mode != "auto" && _model.Mode != "full");
@@ -123,7 +123,7 @@ namespace AgenLink.Chat
             if (_modeIcon != mode.Icon) { _mode.RemoveAt(0); _mode.Insert(0, Icon(_modeIcon = mode.Icon)); }
 
             ChatModelInfo current = _model.Models.FirstOrDefault(m => m.Id == _model.Model);
-            _modelText.text = current == null ? "Claude" : ChatMenus.ShortName(current.Label);
+            _modelText.text = current == null ? _model.Ai : ChatMenus.ShortName(current.Label);
             _effortText.text = current != null && current.Efforts.Contains(_model.Effort) ? ChatMenus.EffortName(_model.Effort) : "";
 
             _go.Clear();

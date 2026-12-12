@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **Chat view.** A beginner-friendly alternative to the Terminal, for Claude: streamed replies, approval cards in
+- **Chat view.** A beginner-friendly alternative to the Terminal, for Claude, ChatGPT (Codex) and Antigravity: streamed replies, approval cards in
   plain English, model and effort, account switching, a "What changed" card, and attachments by paste, drop or menu
   (pictures, PDFs, Word documents, other files, Unity objects). New installs start in Chat; existing users keep the
   Terminal and can switch in **Settings ▸ View**. The conversation lives in a small local helper

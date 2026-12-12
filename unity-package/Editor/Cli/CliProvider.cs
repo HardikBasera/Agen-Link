@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
 using AgenLink.History;
@@ -44,6 +45,21 @@ namespace AgenLink.Cli
 
         /// <summary>Wire this CLI's Unity bridge and return its argv. Never throws.</summary>
         public abstract List<string> BuildArgs();
+
+        /// <summary>What the Chat tab calls it: the name people know, which is not always the CLI's.</summary>
+        public virtual string ChatName => DisplayName;
+
+        /// <summary>Where else signing out takes effect, because the sign-in is shared.</summary>
+        public virtual string SignOutNote => "Also signs out " + DisplayName + " in the terminal";
+
+        /// <summary>For Codex and Antigravity in the Chat tab, where every command or piece of code stops to ask.</summary>
+        public const string ChatPrompt = SystemPrompt +
+            " The user is in a simple chat window and may be new to Unity. Every use of agen_execute_code, agen_execute_menu_item or a shell " +
+            "command interrupts them with a question, so use those only when no other tool can do the job, and do not run code or " +
+            "take screenshots just to double-check a simple edit. Keep replies short and in plain words.";
+
+        /// <summary>What the chat helper needs to start this CLI, besides the path, folder, model and mode.</summary>
+        public virtual JObject BuildChatConfig() => new JObject { ["args"] = new JArray(BuildArgs().ToArray()) };
 
         /// <summary>Conversations for the History tab. Never throws; returns empty on failure.</summary>
         public abstract List<Conversation> LoadHistory(string projectRoot);

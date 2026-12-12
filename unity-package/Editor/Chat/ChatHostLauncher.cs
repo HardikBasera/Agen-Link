@@ -42,15 +42,15 @@ namespace AgenLink.Chat
             JObject config;
             try
             {
-                config = new JObject
-                {
-                    ["exe"] = cli.ResolveExe(),
-                    ["args"] = new JArray(cli.BuildArgs().ToArray()),
-                    ["cwd"] = root,
-                    ["model"] = BridgeSettings.ChatModel,
-                    ["effort"] = BridgeSettings.ChatEffort,
-                    ["mode"] = BridgeSettings.ChatMode,
-                };
+                string exe = cli.ResolveExe(); // first: it explains what to install
+                config = cli.BuildChatConfig();
+                config["cli"] = cli.Id;
+                config["name"] = cli.ChatName;
+                config["exe"] = exe;
+                config["cwd"] = root;
+                config["model"] = BridgeSettings.ChatModel;
+                config["effort"] = BridgeSettings.ChatEffort;
+                config["mode"] = BridgeSettings.ChatMode;
             }
             catch (Exception e) { error = e.Message; return false; }
 

@@ -7,7 +7,11 @@ Last reviewed: 2026-12-13.
 
 ## Chat
 
-- **Claude only.** Antigravity and Codex still use the Terminal.
+- **ChatGPT and Antigravity chats aren't saved in History.** It lists when you chatted, but not what was said.
+- **Antigravity in Chat doesn't load your own Antigravity skills, plugins or MCP servers.** It gets a separate settings
+  folder so that it asks before changing files and always talks to the project you have open. Use the Terminal for them.
+- **PDFs go to ChatGPT as a file to open,** not as pages it can see. Claude and Antigravity read them directly.
+- **One Agen-Link window at a time.** A second one takes the chat over from the first.
 - **Pictures can't be dragged from a web page.** Unity isn't given the file. Copy the picture and paste it instead.
 - **Undo covers scene edits only.** Files stay as they are, and undo is off for replies that ran code or a menu
   command, because Unity can't reliably take those back.

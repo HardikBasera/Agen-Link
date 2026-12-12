@@ -71,6 +71,11 @@ function describe(tool, input) {
     case 'Read': return { key: 'Read ' + file, text: fixed(`Reading ${file}`, `Read ${file}`) };
     case 'Write': return { key: 'Write ' + file, text: fixed(`Writing ${file}`, `Wrote ${file}`) };
     case 'Edit': case 'MultiEdit': case 'NotebookEdit': return { key: 'Edit ' + file, text: fixed(`Changing ${file}`, `Changed ${file}`) };
+    case 'Patch': {
+      const list = input.changes || [], one = list.length === 1 ? path.win32.basename(String(list[0].path)) : '';
+      const [doing, did] = one && list[0].kind === 'add' ? ['Writing', 'Wrote'] : one && list[0].kind === 'delete' ? ['Deleting', 'Deleted'] : ['Changing', 'Changed'];
+      return { key: 'Patch ' + (one || list.length), text: fixed(`${doing} ${one || 'files'}`, `${did} ${one || list.length + ' files'}`) };
+    }
     case 'Glob': case 'Grep': case 'LS': return { key: 'search', text: fixed('Searching your project', 'Searched your project') };
     case 'Bash': case 'PowerShell': return { key: 'command', text: counted('Running', 'Ran', 'a command', 'commands') };
     case 'WebSearch': return { key: 'web', text: fixed('Searching the web', 'Searched the web') };

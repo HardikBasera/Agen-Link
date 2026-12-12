@@ -1,4 +1,5 @@
-// One conversation with the Claude CLI. Keeps everything as a list of items so that Unity can disconnect
+// One conversation with an AI. This class is the shared part plus the Claude CLI; codex.js and antigravity.js
+// replace only how the CLI is spoken to. Keeps everything as a list of items so that Unity can disconnect
 // (every script recompile does that) and redraw the chat exactly as it was.
 const { spawn, spawnSync } = require('node:child_process');
 const { StringDecoder } = require('node:string_decoder');
@@ -12,10 +13,11 @@ const STOP_TIMEOUT = 6000;
 const REPLY_TIMEOUT = 60000;
 const NO = 'The user did not allow this. Do not try another way around it; ask them what they would like instead.';
 
-function friendly(text) {
+function friendly(text, ai = 'Claude') {
   text = String(text || '').trim();
+  if (text.startsWith('{')) try { const o = JSON.parse(text); text = String((o.error || {}).message || o.message || text); } catch (_) { /* not JSON after all */ }
   if (/not logged in|\/login|authenticat|unauthorized|oauth token|\b401\b/i.test(text)) return { signedOut: true, text: 'You need to sign in again.' };
-  if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|fetch failed|unable to connect|connection error/i.test(text)) return { text: "Claude can't be reached. Check your internet connection, then try again." };
+  if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|fetch failed|unable to connect|connection error/i.test(text)) return { text: ai + " can't be reached. Check your internet connection, then try again." };
   return { text: text || 'Something went wrong. Try sending that again.' }; // limits already say when they reset
 }
 
@@ -30,10 +32,12 @@ class ChatSession {
   constructor(cfg, emit) {
     this.cfg = cfg;
     this.out = emit;
+    this.ai = cfg.name || 'Claude';
     this.items = [];
     this.allowed = new Set();
     this.nextId = 1;
     this.session = {
+      cli: cfg.cli || 'claude', name: this.ai,
       phase: 'starting', error: '', title: '', account: { email: '', plan: '', method: '' }, models: [],
       model: cfg.model || 'default', effort: cfg.effort || '', mode: cfg.mode === 'auto' ? 'auto' : 'ask', login: null, unity: '',
     };
@@ -80,6 +84,19 @@ class ChatSession {
     if (s.model && s.model !== 'default') args.push('--model', s.model);
     if (s.effort) args.push('--effort', s.effort);
     if (resume) args.push('--resume', resume);
+    const child = this.spawnCli(args);
+    const init = await this.control({ subtype: 'initialize' });
+    if (this.child !== child) return;
+    if (init.subtype === 'error') return this.noAnswer();
+    const models = ((init.response || {}).models || []).filter((m) => !m.overflow)
+      .map((m) => ({ id: m.value, label: m.displayName, description: m.description || '', efforts: m.supportedEffortLevels || [] }));
+    if (models.length) this.set({ models });
+    await this.applyMode();
+    if (this.child === child) this.set({ phase: 'ready' });
+  }
+  noAnswer() { this.kill(); this.set({ phase: 'error', error: `${this.ai} didn't answer. Restart to try again.` }); }
+  /** Starts the CLI and feeds each JSON line it prints to onMessage. */
+  spawnCli(args) {
     this.resetRun();
     const child = (this.child = spawn(this.cfg.exe, args, { cwd: this.cfg.cwd, windowsHide: true }));
     const dec = new StringDecoder('utf8');
@@ -93,31 +110,24 @@ class ChatSession {
         let m; try { m = JSON.parse(line); } catch (_) { continue; } // not for us
         if (this.child !== child || !m || typeof m !== 'object') continue;
         try { this.onMessage(m); } catch (_) { // one odd message must not end the conversation, nor leave the CLI waiting
-          if (m.type === 'control_request') this.write({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { behavior: 'deny', message: 'Agen-Link could not read this request.' } } });
+          this.refuse(m);
         }
       }
     });
     const gone = (why) => {
       if (this.child !== child) return;
-      const f = friendly(why || err), stopped = this.stopping;
+      const f = friendly(why || (this.quietErrors ? '' : err), this.ai), stopped = this.stopping;
       this.child = null;
       this.closeAsks();
-      this.endTurn(stopped ? 'stopped' : 'error', f.signedOut ? f.text : stopped ? 'Stopped.' : 'Claude stopped before it finished.');
+      this.endTurn(stopped ? 'stopped' : 'error', f.signedOut ? f.text : stopped ? 'Stopped.' : `${this.ai} stopped before it finished.`);
       this.resetRun();
-      this.set(f.signedOut ? { phase: 'signedOut' } : { phase: 'error', error: why ? "Claude couldn't be started. Check its path in Settings." : 'Claude stopped unexpectedly. Restart to carry on from here.' });
+      this.set(f.signedOut ? { phase: 'signedOut' } : { phase: 'error', error: why ? `${this.ai} couldn't be started. Check its path in Settings.` : `${this.ai} stopped unexpectedly. Restart to carry on from here.` });
     };
     child.on('error', (e) => gone(e.message));
     child.on('close', () => gone(''));
-
-    const init = await this.control({ subtype: 'initialize' });
-    if (this.child !== child) return;
-    if (init.subtype === 'error') { this.kill(); return this.set({ phase: 'error', error: 'Claude didn\'t answer. Restart to try again.' }); }
-    const models = ((init.response || {}).models || []).filter((m) => !m.overflow)
-      .map((m) => ({ id: m.value, label: m.displayName, description: m.description || '', efforts: m.supportedEffortLevels || [] }));
-    if (models.length) this.set({ models });
-    await this.applyMode();
-    if (this.child === child) this.set({ phase: 'ready' });
+    return child;
   }
+  refuse(m) { if (m.type === 'control_request') this.write({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { behavior: 'deny', message: 'Agen-Link could not read this request.' } } }); }
   kill() { const c = this.child; this.run = null; this.closeAsks(); this.child = null; if (c) { try { c.stdin.end(); } catch (_) { /* gone */ } killTree(c); } clearTimeout(this.stopTimer); }
   write(o) { if (this.child) this.child.stdin.write(JSON.stringify(o) + '\n'); }
   control(request) {
@@ -184,22 +194,25 @@ class ChatSession {
   }
   onResults(content) {
     for (const c of Array.isArray(content) ? content : []) {
-      const t = c.type === 'tool_result' && this.tools.get(c.tool_use_id);
-      if (!t) continue;
-      this.tools.delete(c.tool_use_id);
-      t.step.running--;
-      if (c.is_error) t.step.failed++;
-      else if (this.turn) {
-        const text = typeof c.content === 'string' ? c.content : (c.content || []).filter((x) => x.type === 'text').map((x) => x.text).join('\n');
-        changes.merge(this.turn.changes, changes.collect(t.tool, t.input, text));
-      }
-      this.showStep(t.step, t.text);
+      if (c.type === 'tool_result') this.finishStep(c.tool_use_id, c.is_error, typeof c.content === 'string' ? c.content : (c.content || []).filter((x) => x.type === 'text').map((x) => x.text).join('\n'));
     }
+  }
+  finishStep(id, failed, text) {
+    const t = this.tools.get(id);
+    if (!t) return;
+    this.tools.delete(id);
+    t.step.running--;
+    if (failed) t.step.failed++;
+    else if (this.turn) changes.merge(this.turn.changes, changes.collect(t.tool, t.input, text));
+    this.showStep(t.step, t.text);
   }
   onResult(m) {
     if (this.stopping) return this.finishStop();
     if (!m.is_error) { this.endTurn('ok', ''); return this.set({ phase: 'ready' }); }
-    const f = friendly(m.result || (m.errors || []).join('\n'));
+    this.failTurn(m.result || (m.errors || []).join('\n'));
+  }
+  failTurn(why) {
+    const f = friendly(why, this.ai);
     this.endTurn('error', f.text);
     this.set({ phase: f.signedOut ? 'signedOut' : 'ready' });
   }
@@ -220,17 +233,20 @@ class ChatSession {
     if (q.subtype !== 'can_use_tool') return this.write({ type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: 'Not supported by Agen-Link' } });
     const yes = (input) => this.write({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { behavior: 'allow', updatedInput: input } } });
     const no = (message) => this.write({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { behavior: 'deny', message } } });
-    const input = q.input || {};
+    this.askFor(q.tool_name, q.input || {}, yes, no, m.request_id);
+  }
+  /** Goes ahead, or shows a card and waits. yes(input) and no(message) answer the CLI. */
+  askFor(tool, input, yes, no, request) {
     let item, key = '';
-    if (q.tool_name === 'AskUserQuestion') item = { kind: 'question', questions: input.questions || [], status: 'open' };
+    if (tool === 'AskUserQuestion') item = { kind: 'question', questions: input.questions || [], status: 'open' };
     else {
-      const d = decide(q.tool_name, input, { mode: this.session.mode, cwd: this.cfg.cwd, allowed: this.allowed });
+      const d = decide(tool, input, { mode: this.session.mode, cwd: this.cfg.cwd, allowed: this.allowed, judge: this.judge });
       if (d.allow) return yes(input);
       key = d.key;
       item = { kind: 'ask', title: d.title, detail: d.detail, code: d.code, status: 'open' };
     }
     this.put(item);
-    this.open.set(item.id, { item, yes, no, key, input, request: m.request_id });
+    this.open.set(item.id, { item, yes, no, key, input, request });
     this.set({ phase: 'waiting' });
   }
   settle(id, status, act) {
@@ -258,8 +274,8 @@ class ChatSession {
           for (const [id, b] of [...this.open]) if (b.key === a.key && b.key) this.settle(id, 'allowed', (x) => x.yes(x.input));
         });
       case 'reply': return this.settle(c.id, 'allowed', (a) => { a.item.answers = c.answers; this.put(a.item); a.yes({ ...a.input, answers: c.answers }); });
-      case 'setModel': this.set({ model: c.model }); return void this.control({ subtype: 'set_model', model: c.model });
-      case 'setEffort': this.set({ effort: c.effort }); return void this.control({ subtype: 'apply_flag_settings', settings: { effortLevel: c.effort } });
+      case 'setModel': this.set({ model: c.model }); return this.pushModel(c.model);
+      case 'setEffort': this.set({ effort: c.effort }); return this.pushEffort(c.effort);
       case 'setMode':
         if (!['ask', 'auto', 'full'].includes(c.mode)) return undefined;
         this.set({ mode: c.mode });
@@ -273,30 +289,33 @@ class ChatSession {
         return this.start(this.sid);
       case 'signIn': return this.signIn(c);
       case 'signInCode': return void (this.login && this.login.code(c.code));
-      case 'cancelSignIn': if (this.login) this.login.cancel(); this.login = null; return this.set({ login: null, phase: this.child ? 'ready' : 'signedOut' });
+      case 'cancelSignIn': if (this.login) this.login.cancel(); this.login = null; return this.set({ login: null, phase: this.child && this.signedIn !== false ? 'ready' : 'signedOut' });
       case 'signOut': return this.signOut();
       default: return undefined; // from a newer Unity package
     }
   }
   send(c) {
-    if (this.session.phase !== 'ready') return this.out({ t: 'rejected', text: c.text, attachments: c.attachments || [], message: 'Claude isn\'t ready yet.' });
+    if (this.session.phase !== 'ready') return this.out({ t: 'rejected', text: c.text, attachments: c.attachments || [], message: `${this.ai} isn't ready yet.` });
     let content;
     try {
-      content = toContent(c.text, c.attachments, { cwd: this.cfg.cwd });
+      content = toContent(c.text, c.attachments, { cwd: this.cfg.cwd, pdf: this.readsPdf });
       if (c.news) content.push({ type: 'text', text: `[From Agen-Link] ${c.news}` }); // e.g. the last changes were undone
     }
     catch (e) { return this.out({ t: 'rejected', text: c.text, attachments: c.attachments || [], message: e.message }); }
     const user = this.put({ kind: 'user', text: c.text || '', attachments: (c.attachments || []).map(({ name, kind, path }) => ({ name, kind, path })) });
     this.turn = { user: user.id, at: Date.now(), changes: { objects: [], files: [] } };
     this.set({ phase: 'working', error: '', title: this.session.title || (c.text || (c.attachments[0] || {}).name || 'New chat').slice(0, 80) });
-    this.write({ type: 'user', message: { role: 'user', content } });
-    return undefined;
+    return this.deliver(content);
   }
+  deliver(content) { this.write({ type: 'user', message: { role: 'user', content } }); }
+  pushModel(model) { this.control({ subtype: 'set_model', model }); }
+  pushEffort(effortLevel) { this.control({ subtype: 'apply_flag_settings', settings: { effortLevel } }); }
+  interrupt() { this.control({ subtype: 'interrupt' }); }
   stop() {
     if (!this.turn || this.stopping) return;
     this.stopping = true;
     this.closeAsks();
-    this.control({ subtype: 'interrupt' });
+    this.interrupt();
     // A CLI that ignores the request is restarted; the conversation itself is kept.
     this.stopTimer = setTimeout(() => { this.kill(); this.finishStop(true); this.start(this.sid); }, this.cfg.stopTimeout || STOP_TIMEOUT);
   }
@@ -330,4 +349,5 @@ class ChatSession {
     return this.set({ phase: 'signedOut', account: { email: '', plan: '', method: '' } });
   }
 }
+ChatSession.prototype.readsPdf = true;
 module.exports = { ChatSession, friendly };

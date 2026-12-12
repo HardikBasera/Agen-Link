@@ -126,6 +126,10 @@ Label { padding: 0; margin: 0; }
 /* Menus */
 .pop-back { position: absolute; left: 0; right: 0; top: 0; bottom: 0; }
 .pop { position: absolute; background-color: var(--pop); border-width: 1px; border-color: var(--line); border-radius: 12px; padding: 7px; }
+.ai-row { flex-direction: row; padding: 4px 5px 0 5px; }
+.ai { flex-grow: 1; justify-content: center; margin: 0 2px; padding-left: 4px; padding-right: 4px; }
+.ai.on { border-color: var(--text); -unity-font-style: bold; }
+.ai-hint { padding: 5px 9px 8px 9px; }
 .menu-head { color: var(--mute); padding: 5px 9px 6px 9px; }
 .opt { padding: 8px 9px; border-radius: 7px; align-items: flex-start; }
 .opt:hover { background-color: var(--hover); }

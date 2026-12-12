@@ -73,11 +73,22 @@ namespace AgenLink
         }
 
         // ----- Chat view -----
+        /// <summary>Which AI the chat talks to. Kept for this Editor session, so another open project can't switch it.</summary>
+        public static string ChatCli
+        {
+            get
+            {
+                string id = SessionState.GetString("AgenLink.Chat.Cli", "");
+                if (id.Length == 0) SessionState.SetString("AgenLink.Chat.Cli", id = EditorPrefs.GetString("AgenLink.Chat.Cli", "claude"));
+                return Cli.CliRegistry.Find(id) != null ? id : "claude";
+            }
+            set { SessionState.SetString("AgenLink.Chat.Cli", value); EditorPrefs.SetString("AgenLink.Chat.Cli", value); }
+        }
         public static int ChatHostPid { get => SessionState.GetInt("AgenLink.Chat.Pid", 0); set => SessionState.SetInt("AgenLink.Chat.Pid", value); }
         public static int ChatHostPort { get => SessionState.GetInt("AgenLink.Chat.Port", 0); set => SessionState.SetInt("AgenLink.Chat.Port", value); }
         public static string ChatHostToken { get => SessionState.GetString("AgenLink.Chat.Token", ""); set => SessionState.SetString("AgenLink.Chat.Token", value); }
-        public static string ChatModel { get => EditorPrefs.GetString("AgenLink.Chat.Model.claude", "default"); set => EditorPrefs.SetString("AgenLink.Chat.Model.claude", value); }
-        public static string ChatEffort { get => EditorPrefs.GetString("AgenLink.Chat.Effort.claude", ""); set => EditorPrefs.SetString("AgenLink.Chat.Effort.claude", value); }
+        public static string ChatModel { get => EditorPrefs.GetString("AgenLink.Chat.Model." + ChatCli, "default"); set => EditorPrefs.SetString("AgenLink.Chat.Model." + ChatCli, value); }
+        public static string ChatEffort { get => EditorPrefs.GetString("AgenLink.Chat.Effort." + ChatCli, ""); set => EditorPrefs.SetString("AgenLink.Chat.Effort." + ChatCli, value); }
 
         /// <summary>"ask" or "auto". Full access is deliberately never remembered.</summary>
         public static string ChatMode { get => EditorPrefs.GetString("AgenLink.Chat.Mode", "ask"); set => EditorPrefs.SetString("AgenLink.Chat.Mode", value == "auto" ? "auto" : "ask"); }

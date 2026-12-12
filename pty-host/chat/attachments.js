@@ -10,7 +10,7 @@ const MAX_IMAGE = 3.75 * 1024 * 1024; // 5 MB once encoded
 const MAX_PDF_TOTAL = 20 * 1024 * 1024; // keeps the whole request under 32 MB once encoded
 const MEDIA = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 
-function toContent(text, list, { cwd }) {
+function toContent(text, list, { cwd, pdf = true }) {
   list = list || [];
   if (list.length > MAX_COUNT) throw new Error(`You can add up to ${MAX_COUNT} attachments to a message.`);
   const blocks = [], notes = [];
@@ -30,7 +30,7 @@ function toContent(text, list, { cwd }) {
     if (a.kind === 'image' && media && size <= MAX_IMAGE) {
       blocks.push({ type: 'image', source: { type: 'base64', media_type: media, data: fs.readFileSync(full).toString('base64') } });
       notes.push(`Picture "${a.name}" (also at ${rel})`);
-    } else if (a.kind === 'pdf' && pdfTotal + size <= MAX_PDF_TOTAL) {
+    } else if (a.kind === 'pdf' && pdf && pdfTotal + size <= MAX_PDF_TOTAL) {
       pdfTotal += size;
       blocks.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: fs.readFileSync(full).toString('base64') }, title: a.name });
     } else notes.push(`File "${a.name}" at ${rel}`);

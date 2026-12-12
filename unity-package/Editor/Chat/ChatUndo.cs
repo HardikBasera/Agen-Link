@@ -114,7 +114,7 @@ namespace AgenLink.Chat
             string turn = Turn;
             int group = Group;
             Turn = ""; // our own undo must not count as the user's
-            Undo.SetCurrentGroupName("Claude's scene changes");
+            Undo.SetCurrentGroupName("AI scene changes");
             Undo.CollapseUndoOperations(group);
             Undo.PerformUndo();
             Undone += (Undone.Length > 0 ? "," : "") + turn;

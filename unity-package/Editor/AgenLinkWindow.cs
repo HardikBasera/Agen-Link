@@ -24,6 +24,10 @@ namespace AgenLink
         // ----- transient -----
         private Vector2 _tabScroll;
 
+        // chat tab (takes the place of the terminal tab when chosen in Settings)
+        private Chat.ChatView _chat;
+        private static bool ChatChosen => BridgeSettings.MainView == "chat";
+
         // terminal tab
         private TerminalClient _termClient;
         private ScreenBuffer _termBuffer;
@@ -76,10 +80,12 @@ namespace AgenLink
         private void OnEnable()
         {
             TryReconnectTerminal();
+            SyncChat();
         }
 
         private void OnDisable()
         {
+            _chat?.Detach(); // its helper keeps running too, so a recompile can't interrupt a reply
             // Drop the terminal socket but DO NOT stop the host — it must survive reloads/closes.
             _termClient?.Disconnect();
         }
@@ -91,6 +97,7 @@ namespace AgenLink
             // after a successful-compile domain reload, stranding bridge requests until you click into Unity.
             // OnInspectorUpdate fires ~10x/sec regardless of focus, so draining here keeps the bridge alive.
             MainThreadDispatcher.Pump();
+            SyncChat();
 
             // OnOutput already calls Repaint(), but that paint also waits for a tick the parked editor isn't
             // giving it — so nudge a repaint here too while a session is live, to un-stall terminal output.
@@ -103,13 +110,28 @@ namespace AgenLink
                 Repaint();
         }
 
+        /// <summary>The chat is UI Toolkit laid over the IMGUI tabs; show it only on its own tab.</summary>
+        private void SyncChat()
+        {
+            bool show = _tab == 0 && ChatChosen;
+            if (_chat == null)
+            {
+                if (!show) return;
+                rootVisualElement.Add(_chat = new Chat.ChatView());
+            }
+            _chat.style.display = show ? UnityEngine.UIElements.DisplayStyle.Flex : UnityEngine.UIElements.DisplayStyle.None;
+            if (show) _chat.EnsureStarted();
+        }
+
         private void OnGUI()
         {
-            _tab = GUILayout.Toolbar(_tab, Tabs);
+            Tabs[0] = ChatChosen ? "Chat" : "Terminal";
+            int tab = GUILayout.Toolbar(_tab, Tabs);
+            if (tab != _tab) { _tab = tab; EditorApplication.delayCall += () => { if (this != null) SyncChat(); }; }
             EditorGUILayout.Space(2);
             switch (_tab)
             {
-                case 0: DrawTerminal(); break;
+                case 0: if (!ChatChosen) DrawTerminal(); break;
                 case 1: DrawHistory(); break;
                 case 2: DrawAnalysis(); break;
                 case 3: DrawGitHub(); break;
@@ -553,6 +575,12 @@ namespace AgenLink
         {
             _tabScroll = EditorGUILayout.BeginScrollView(_tabScroll);
 
+            EditorGUILayout.LabelField("View", EditorStyles.boldLabel);
+            int view = GUILayout.SelectionGrid(ChatChosen ? 0 : 1, new[] { "Chat: simple, best if you're new to AI tools", "Terminal: the full command line, with every feature" }, 1, EditorStyles.radioButton);
+            if (view != (ChatChosen ? 0 : 1)) BridgeSettings.MainView = view == 0 ? "chat" : "terminal";
+            EditorGUILayout.LabelField("You can switch back at any time. Chat works with Claude for now.", EditorStyles.miniLabel);
+
+            EditorGUILayout.Space(8);
             EditorGUILayout.LabelField("Terminal", EditorStyles.boldLabel);
 
             string[] cliLabels = Cli.CliRegistry.DisplayNames;

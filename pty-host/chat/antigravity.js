@@ -122,7 +122,7 @@ class AntigravitySession extends RpcSession {
     if (this.stopping) return this.finishStop();
     this.closeAsks();
     if (r.error) return this.failTurn(r.error.message);
-    const cut = { max_tokens: 'The reply was too long and was cut off. Ask it to carry on.', max_turn_requests: 'It stopped after a lot of steps. Ask it to carry on.', refusal: "Antigravity can't help with that." }[r.stopReason];
+    const cut = { max_tokens: 'The reply was too long and was cut off. Ask it to carry on.', max_turn_requests: 'It stopped after a lot of steps. Ask it to carry on.', refusal: `${this.ai} can't help with that.` }[r.stopReason];
     this.endTurn(cut ? 'error' : 'ok', cut || '');
     return this.set({ phase: 'ready' });
   }

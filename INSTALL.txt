@@ -207,7 +207,7 @@ NOTE - "Add package from git URL..." does NOT work for Agen-Link.
  STEP 4 - USE IT (Chat or Terminal)
 ============================================================
 The first tab is Chat on a new install. It works with Claude, ChatGPT
-(the Codex CLI) and Antigravity: pick one in the model menu under the message
+(the Codex CLI) and Gemini (the Antigravity CLI): pick one in the model menu under the message
 box, sign in if it asks, type what you want in plain words, and press Enter.
 Prefer the full command line? Choose Terminal in the "Settings" tab, under View,
 and follow the steps below. You can switch back at any time.

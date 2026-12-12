@@ -22,12 +22,11 @@ namespace AgenLink.Chat
         private readonly Button _account;
         private ChatClient _client;
         private bool _started;
-        private string _setupShown;
+        private string _setupShown, _theme;
 
         public ChatView()
         {
             AddToClassList("chat");
-            EnableInClassList("light", !EditorGUIUtility.isProSkin);
             var sheet = AssetDatabase.LoadAssetAtPath<StyleSheet>(StylePath);
             if (sheet != null) styleSheets.Add(sheet);
 
@@ -65,6 +64,7 @@ namespace AgenLink.Chat
                 _thread.Changed(item, isNew);
             };
             ChatUndo.Changed = _thread.RefreshChanges;
+            schedule.Execute(ApplyTheme).Every(1000); // Unity's theme can be switched while the chat is open
             _model.SessionChanged = Refresh;
             _model.Rejected = (why, command) => _composer.Restore(why, command);
             _thread.Rebuild();
@@ -117,8 +117,22 @@ namespace AgenLink.Chat
             BridgeSettings.ChatCli = id;
             _model.Phase = "starting";
             _model.Clear();
+            Refresh();
             _started = false;
             EnsureStarted();
+        }
+
+        /// <summary>Colours follow the AI in use and Unity's own light or dark theme.</summary>
+        private void ApplyTheme()
+        {
+            bool dark = EditorGUIUtility.isProSkin;
+            string id = _model.CliId;
+            if (_theme == id + dark) return;
+            _theme = id + dark;
+            EnableInClassList("light", !dark);
+            foreach (CliProvider p in CliRegistry.All) EnableInClassList("ai-" + p.Id, p.Id == id);
+            ChatMarkdown.CodeColor = id == "codex" ? (dark ? "#7FD8B4" : "#0A6E54") : id == "antigravity" ? (dark ? "#A8C7FA" : "#2A5BC4") : dark ? "#E9B872" : "#8A4B12";
+            _thread.Rebuild(); // replies already on screen have the old colour written into their text
         }
 
         private Button OtherAi()
@@ -129,6 +143,7 @@ namespace AgenLink.Chat
 
         private void Refresh()
         {
+            ApplyTheme();
             string phase = _model.Phase;
             if (_model.CliId == "claude" && _model.Email.Length > 0 && BridgeSettings.ChatLastEmail != _model.Email) BridgeSettings.ChatLastEmail = _model.Email;
             bool talking = phase == "ready" || _model.Busy, hasChat = _model.Items.Count > 0;

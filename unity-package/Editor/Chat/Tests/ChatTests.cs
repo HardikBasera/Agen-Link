@@ -75,7 +75,7 @@ namespace AgenLink.Chat.Tests
             Assert.AreEqual("2 * 3 * 4", ChatMarkdown.Rich("2 * 3 * 4"));
             Assert.AreEqual("<b>A.mat</b>", ChatMarkdown.Rich("[A.mat](file:///D:/x/A.mat)"));
             StringAssert.Contains("https://example.test", ChatMarkdown.Rich("[here](https://example.test)")); // a web address stays visible
-            Assert.AreEqual("<color=#D9A441>a*b*c</color>", ChatMarkdown.Rich("`a*b*c`"));
+            Assert.AreEqual("<color=" + ChatMarkdown.CodeColor + ">a*b*c</color>", ChatMarkdown.Rich("`a*b*c`"));
             Assert.AreEqual("List<noparse><</noparse>int>", ChatMarkdown.Rich("List<int>"));
         }
 
@@ -201,7 +201,7 @@ namespace AgenLink.Chat.Tests
 
         [TestCase("claude", "Claude")]
         [TestCase("codex", "ChatGPT")]
-        [TestCase("antigravity", "Antigravity")]
+        [TestCase("antigravity", "Gemini")]
         public void Model_NamesTheAiTheHelperIsRunning(string cli, string name)
         {
             var m = new ChatModel();

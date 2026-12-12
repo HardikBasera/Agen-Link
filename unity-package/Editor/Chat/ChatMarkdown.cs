@@ -93,6 +93,9 @@ namespace AgenLink.Chat
         }
 
         /// <summary>Text from the AI must never be read as Unity rich-text tags.</summary>
+        /// <summary>Rich text can't use the style sheet's colours, so the chat sets this along with its theme.</summary>
+        public static string CodeColor = "#D9A441";
+
         public static string Escape(string s) => (s ?? "").Replace("<", "<noparse><</noparse>");
 
         public static string Rich(string s)
@@ -103,7 +106,7 @@ namespace AgenLink.Chat
             {
                 sb.Append(Escape(s.Substring(at, m.Index - at)));
                 at = m.Index + m.Length;
-                if (m.Groups[1].Success) sb.Append("<color=#D9A441>").Append(Escape(m.Groups[1].Value)).Append("</color>");
+                if (m.Groups[1].Success) sb.Append("<color=").Append(CodeColor).Append('>').Append(Escape(m.Groups[1].Value)).Append("</color>");
                 else if (m.Groups[2].Success) sb.Append("<b>").Append(Rich(m.Groups[2].Value)).Append("</b>");
                 else if (m.Groups[3].Success) sb.Append("<b>").Append(Rich(m.Groups[3].Value)).Append("</b>");
                 else if (m.Groups[4].Success) sb.Append("<i>").Append(Rich(m.Groups[4].Value)).Append("</i>");

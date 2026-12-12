@@ -10,6 +10,42 @@
     --warn: #9a5200; --bad: #b3311d; --accent: #b4532c; --bubble: #dcdcdc; --code: #e6e6e6; --pop: #ffffff; --card: #e7e7e7;
     --ask: #fbf1ec; --solid: #262626; --on-solid: #ffffff; --chip: #d3e2f1; --chip-text: #173a5c; --step: #3d3d3d;
 }
+
+/* One theme per AI, named after CliProvider.Id. Every text colour has a contrast of at least 4.5 on what it sits on. */
+/* Claude: warm clay */
+.chat.ai-claude {
+    --back: #2b2826; --raise: #3b3734; --hover: #4a4541; --line: #574f49; --soft: #3b3632; --text: #ebe6e1; --mute: #b5aca4;
+    --warn: #f2b75c; --bad: #f2897c; --accent: #e8916d; --bubble: #4d3b32; --code: #201d1b; --pop: #33302d; --card: #35312e;
+    --ask: #3a2c25; --solid: #dd7e5d; --on-solid: #23130c; --chip: #503b30; --chip-text: #f8dccd; --step: #cfc7bf;
+}
+.chat.light.ai-claude {
+    --back: #f6f1ec; --raise: #ffffff; --hover: #ebe2da; --line: #c9bbaf; --soft: #e2d8cf; --text: #231c17; --mute: #665a50;
+    --warn: #8a5000; --bad: #b02a1a; --accent: #a8482a; --bubble: #ecd9cd; --code: #eae2db; --pop: #ffffff; --card: #eee6df;
+    --ask: #fdeee6; --solid: #b04c2c; --on-solid: #ffffff; --chip: #f0d7c9; --chip-text: #5f2a14; --step: #463c34;
+}
+/* ChatGPT: green */
+.chat.ai-codex {
+    --back: #232826; --raise: #333b38; --hover: #404a46; --line: #4a5651; --soft: #303835; --text: #e3eae7; --mute: #a4b1ac;
+    --warn: #f0a35e; --bad: #f08a7a; --accent: #46c9a2; --bubble: #2b483e; --code: #191d1b; --pop: #2a312e; --card: #2c3330;
+    --ask: #23382f; --solid: #3fbf99; --on-solid: #0a1f18; --chip: #26493d; --chip-text: #c6f2e2; --step: #c3cfca;
+}
+.chat.light.ai-codex {
+    --back: #f0f5f3; --raise: #ffffff; --hover: #dfe9e5; --line: #b0c1ba; --soft: #d2dfd9; --text: #16211d; --mute: #4f5f59;
+    --warn: #8f4d00; --bad: #b3311d; --accent: #0a6e54; --bubble: #cfe6dd; --code: #dfe8e4; --pop: #ffffff; --card: #e3ece8;
+    --ask: #e6f6f0; --solid: #0b7459; --on-solid: #ffffff; --chip: #c9e8dc; --chip-text: #0c4636; --step: #34443e;
+}
+/* Gemini: blue and violet */
+.chat.ai-antigravity {
+    --back: #25272f; --raise: #353945; --hover: #424757; --line: #4f5569; --soft: #323643; --text: #e5e8f0; --mute: #a9afc0;
+    --warn: #f0a35e; --bad: #f28b82; --accent: #8ab4f8; --bubble: #35436d; --code: #1a1c23; --pop: #2b2e39; --card: #2e313c;
+    --ask: #2a3148; --solid: #8ab4f8; --on-solid: #0e1a31; --chip: #403b70; --chip-text: #e0dbff; --step: #c7ccda;
+}
+.chat.light.ai-antigravity {
+    --back: #f1f3fa; --raise: #ffffff; --hover: #e0e5f3; --line: #b4bdd4; --soft: #d4daea; --text: #181c28; --mute: #535a6e;
+    --warn: #8f4d00; --bad: #b3261e; --accent: #2a5bc4; --bubble: #d5def6; --code: #e0e4ef; --pop: #ffffff; --card: #e5e9f4;
+    --ask: #eaf0fe; --solid: #2f62cc; --on-solid: #ffffff; --chip: #dfdaf8; --chip-text: #3a2c7a; --step: #383e50;
+}
+
 Label { padding: 0; margin: 0; }
 .wrap { white-space: normal; }
 .space { flex-grow: 1; }
@@ -128,7 +164,11 @@ Label { padding: 0; margin: 0; }
 .pop { position: absolute; background-color: var(--pop); border-width: 1px; border-color: var(--line); border-radius: 12px; padding: 7px; }
 .ai-row { flex-direction: row; padding: 4px 5px 0 5px; }
 .ai { flex-grow: 1; justify-content: center; margin: 0 2px; padding-left: 4px; padding-right: 4px; }
-.ai.on { border-color: var(--text); -unity-font-style: bold; }
+.ai.on { border-color: var(--accent); background-color: var(--hover); -unity-font-style: bold; }
+.ai-dot { width: 8px; height: 8px; border-radius: 4px; margin-right: 6px; flex-shrink: 0; }
+.dot-claude { background-color: #dd7e5d; }
+.dot-codex { background-color: #22a883; }
+.dot-antigravity { background-color: #6f9cf0; }
 .ai-hint { padding: 5px 9px 8px 9px; }
 .menu-head { color: var(--mute); padding: 5px 9px 6px 9px; }
 .opt { padding: 8px 9px; border-radius: 7px; align-items: flex-start; }
@@ -143,6 +183,7 @@ Label { padding: 0; margin: 0; }
 .effort-head, .effort-ends { flex-direction: row; justify-content: space-between; padding: 6px 9px 0 9px; }
 .effort-ends { padding-top: 0; padding-bottom: 6px; }
 .effort-slider { margin: 6px 9px; height: 24px; }
+.effort-slider .unity-base-slider__dragger { background-color: var(--accent); }
 
 /* Setup and problems */
 .setup { flex-grow: 1; padding: 24px 22px; justify-content: center; align-items: center; }

@@ -16,6 +16,7 @@ namespace AgenLink.Cli
     {
         public override string Id => "antigravity";
         public override string DisplayName => "Antigravity";
+        public override string ChatName => "Gemini";
         public override string SettingsHeading => "Antigravity CLI (agy)";
         public override string ExeFileName => "agy.exe";
         public override string AutoDetectHint =>

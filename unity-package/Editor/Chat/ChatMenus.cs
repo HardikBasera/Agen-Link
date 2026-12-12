@@ -76,6 +76,7 @@ namespace AgenLink.Chat
             foreach (string id in new[] { "claude", "codex", "antigravity" })
             {
                 Button b = Button(null, Cli.CliRegistry.Find(id).ChatName, id == model.CliId ? "btn ai on" : "btn ai", () => pick(id));
+                b.Insert(0, Box("ai-dot dot-" + id));
                 b.SetEnabled(id == model.CliId || !model.Busy);
                 row.Add(b);
             }

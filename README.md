@@ -17,7 +17,7 @@ Most MCP setups have an **external** chat app drive Unity. Agen-Link **inverts t
 
 `Window ▸ Agen-Link` opens a six-tab panel. Chat and Terminal share the first tab; choose between them in **Settings ▸ View**.
 
-- **Chat** — a simple message box for Claude, ChatGPT or Antigravity, with approvals in plain English, pictures and documents by paste or drop, and one-click undo. New installs start here.
+- **Chat** — a simple message box for Claude, ChatGPT or Gemini, with approvals in plain English, pictures and documents by paste or drop, and one-click undo. New installs start here.
 - **Terminal** — the embedded AI CLI (Claude, Antigravity — formerly Google Gemini — or Codex). The session **survives script recompiles** (it reconnects and replays).
 - **Analysis** — one-click scene + asset optimization audit, play-mode performance profiling, and safe, Undo-able auto-fixes.
 - **History** — a read-only browser of your past AI conversations for this project, grouped by date.
@@ -135,24 +135,24 @@ Setup has two parts: **one-time** steps you do once per PC, and **per-project** 
 
 ## The tabs
 
-### Chat — talk to Claude, ChatGPT or Antigravity without learning a terminal
+### Chat — talk to Claude, ChatGPT or Gemini without learning a terminal
 
 <p align="center"><img src="docs/images/chat.png" alt="The Agen-Link chat inside Unity" width="460"></p>
 
-Describe what you want, press **Enter**, and watch it happen in your scene. Chat runs the same CLIs as the Terminal tab, with the same logins and the same `agen_*` Unity tools: **Claude** (Claude Code), **ChatGPT** (Codex) and **Antigravity**. Pick one at the top of the model menu; switching starts a new chat.
+Describe what you want, press **Enter**, and watch it happen in your scene. Chat runs the same CLIs as the Terminal tab, with the same logins and the same `agen_*` Unity tools: **Claude** (Claude Code), **ChatGPT** (Codex) and **Gemini** (Antigravity). Pick one at the top of the model menu; switching starts a new chat. Each has its own colours, so you can see at a glance who you're talking to.
 
 - **Approvals.** Pick how often the AI checks with you. The choices mean the same for all three:
   | Choice | What it does |
   |---|---|
   | **Ask for approval** (default) | Looking at things and scene edits that Unity can undo go ahead. Everything else asks first: files, commands, deleting objects, saving or opening scenes, menu items, running code and the internet. |
-  | **Approve for me** | Only asks when an action looks risky. Claude Code judges that itself. For ChatGPT and Antigravity, ordinary edits inside your project and anything Unity can undo go ahead, and the rest asks, including commands (ChatGPT's commands that only read or search don't). |
+  | **Approve for me** | Only asks when an action looks risky. Claude Code judges that itself. For ChatGPT and Gemini, ordinary edits inside your project and anything Unity can undo go ahead, and the rest asks, including commands (ChatGPT's commands that only read or search don't). |
   | **Full access** | Never asks. Turns itself off when Unity restarts. |
 
-  Tools you have already allowed in Claude Code's or Codex's own settings stay allowed. Antigravity runs with settings of its own in the chat (`%LOCALAPPDATA%\AgenLink\antigravity`), so its rules, skills and plugins from the terminal don't apply there.
+  Tools you have already allowed in Claude Code's or Codex's own settings stay allowed. Gemini runs through Antigravity with settings of its own in the chat (`%LOCALAPPDATA%\AgenLink\antigravity`), so its rules, skills and plugins from the terminal don't apply there.
 - **Pictures and documents.** Paste them, drop them on the chat, or use **+**. Objects and assets can be dragged in from Unity too. Up to 10 per message, 20 MB each. Files from outside the project are copied to `AgenLink~/attachments/` (deleted after 30 days) and the original is never touched. A picture can't be dragged straight out of a web page; copy and paste it.
 - **What changed.** Each reply ends with the objects and files it touched. Click one to find it. **Undo scene changes** takes back the latest reply's scene edits as one step (Ctrl+Y restores them). It switches itself off if anything else has been changed since, so your own work isn't taken back with it, and for replies that ran code or a menu command. Files are not undone.
 - **Model and effort**, and **account** (switch or sign out) have their own menus. Signing out also signs that AI out in the Terminal; for ChatGPT, in the Codex app too.
-- **Recompiles don't interrupt it.** A reply carries on while Unity reloads scripts or enters play mode. Closing Unity ends the chat; past conversations with Claude stay in the History tab. For ChatGPT and Antigravity it lists when you chatted, not what was said.
+- **Recompiles don't interrupt it.** A reply carries on while Unity reloads scripts or enters play mode. Closing Unity ends the chat; past conversations with Claude stay in the History tab. For ChatGPT and Gemini it lists when you chatted, not what was said.
 
 ### Terminal — Claude, Antigravity (formerly Google Gemini), or Codex, inside Unity
 

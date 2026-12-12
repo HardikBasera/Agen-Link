@@ -10,7 +10,7 @@ const out = (o) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...o })
 const note = (method, params) => out({ method, params });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const asks = new Map();
-let n = 100, stopped = false, level = 'high', turns = 0, login = null;
+let n = 100, stopped = false, level = 'high', turns = 0, login = null, logins = 0;
 const ask = (method, params) => new Promise((r) => { const id = codex ? n++ : String(n++); asks.set(id, r); out({ id, method, params }); });
 save({ args: process.argv.slice(2), starts: (state().starts || 0) + 1 });
 
@@ -62,7 +62,7 @@ const model = (id, name, efforts, isDefault) => ({ id, model: id, displayName: n
 const CODEX = {
   initialize: () => ({}),
   'account/read': () => ({ account: state().loggedIn ? { type: 'chatgpt', email: state().email, planType: 'plus' } : null, requiresOpenaiAuth: true }),
-  'account/login/start': () => { login = 'l' + n++; save({ login }); if (state().finish) setTimeout(() => { save({ loggedIn: true, email: 'new@example.test' }); note('account/login/completed', { loginId: login, success: true, error: null }); }, 50); return { type: 'chatgpt', loginId: login, authUrl: 'https://example.test/login' }; },
+  'account/login/start': () => { login = 'l' + n++; save({ login }); if (++logins === state().loginWorksOn) setTimeout(() => { save({ loggedIn: true, email: 'new@example.test' }); note('account/login/completed', { loginId: login, success: true, error: null }); }, 50); return { type: 'chatgpt', loginId: login, authUrl: 'https://example.test/login' }; },
   'account/login/cancel': (p) => { save({ cancelled: p.loginId }); return {}; },
   'account/logout': () => { save({ loggedIn: false }); return {}; },
   'model/list': () => ({ data: [model('big', 'Big', ['low', 'medium', 'ultra'], true), model('small', 'Small', ['low', 'medium'], false)] }),
@@ -110,7 +110,7 @@ const AGY = {
   'session/resume': (p) => { save({ resumed: p.sessionId }); return { configOptions: options() }; },
   'session/set_config_option': (p) => { if (p.configId === 'thought_level') level = p.value; save({ [p.configId]: p.value }); return { configOptions: options() }; },
   'session/prompt': (p) => { stopped = false; save({ turn: p }); return agyTurn(p.prompt[p.prompt.length - 1].text); },
-  authenticate: async () => { if (!state().finish) await wait(60000); save({ loggedIn: true }); return {}; },
+  authenticate: async () => { if (++logins !== state().loginWorksOn) await wait(60000); save({ loggedIn: true }); return {}; },
   logout: () => { save({ loggedIn: false }); return {}; },
 };
 

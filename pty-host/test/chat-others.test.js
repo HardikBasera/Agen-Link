@@ -27,7 +27,7 @@ async function chat(cli, { mode = 'ask', loggedIn = true, state = {}, wait = tru
   const check = () => { for (const w of [...waiters]) if (w.when()) { waiters.splice(waiters.indexOf(w), 1); clearTimeout(w.timer); w.resolve(); } };
   open.push(s);
   const c = { s, cwd, state: () => JSON.parse(fs.readFileSync(file, 'utf8')), find: (k) => s.items.filter((i) => i.kind === k) };
-  c.until = (when, what) => new Promise((resolve, reject) => { if (when()) resolve(); else waiters.push({ when, resolve, timer: setTimeout(() => reject(new Error(`timed out: ${what} ${s.session.phase} ${JSON.stringify(s.items)}`)), 9000) }); });
+  c.until = (when, what) => new Promise((resolve, reject) => { if (when()) resolve(); else waiters.push({ when, resolve, timer: setTimeout(() => reject(new Error(`timed out: ${what} ${s.session.phase} ${JSON.stringify(s.items)} ${fs.readFileSync(file, 'utf8')}`)), 9000) }); });
   c.phase = (p) => c.until(() => s.session.phase === p, p);
   c.say = (text, attachments) => s.handle({ t: 'send', text, attachments });
   c.answer = (allow, forChat) => s.handle({ t: 'answer', id: c.find('ask').find((a) => a.status === 'open').id, allow, forChat });
@@ -122,11 +122,10 @@ for (const cli of Object.keys(CLIS)) {
     assert.match(c.find('turn')[0].message, /Try again/);
   });
   test(`${cli}: signed out at first, then signing in starts the chat; signing out ends it`, async () => {
-    const c = await chat(cli, { loggedIn: false, wait: false });
+    const c = await chat(cli, { loggedIn: false, wait: false, state: { loginWorksOn: 2 } }); // set up front: while the stand-in runs, only it writes its file
     await c.phase('signedOut');
     c.s.handle({ t: 'signIn' }); await c.phase('signingIn');
     c.s.handle({ t: 'cancelSignIn' }); await c.phase('signedOut');
-    fs.writeFileSync(process.env.FAKE_STATE, JSON.stringify({ ...c.state(), finish: true }));
     c.s.handle({ t: 'signIn' }); await c.phase('ready');
     c.say('hi'); await c.ended();
     c.s.handle({ t: 'signOut' }); await c.phase('signedOut');

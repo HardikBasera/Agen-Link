@@ -36,11 +36,13 @@ namespace AgenLink.Chat
             _field = new TextField { multiline = true };
             _field.AddToClassList("input");
             _field.SetValueWithoutNotify(SessionState.GetString(DraftKey, ""));
-            _field.RegisterValueChangedCallback(e => { SessionState.SetString(DraftKey, e.newValue); Refresh(); });
+            _field.RegisterValueChangedCallback(_ => { SessionState.SetString(DraftKey, _field.value); Refresh(); });
             _field.RegisterCallback<KeyDownEvent>(OnKey, TrickleDown.TrickleDown);
-            _field.Add(_placeholder = Text("", "placeholder")); // Unity 2021 text fields have none of their own
+            // Unity 2021 text fields have no placeholder. It must not go inside the field: a label announces its own
+            // text with the same event as typing, so the hint would be saved as the draft.
+            _placeholder = Text("", "placeholder");
             _placeholder.pickingMode = PickingMode.Ignore;
-            box.Add(_field);
+            box.Add(Box("input-wrap", _field, _placeholder));
 
             _mode = Button("hand", "", "pill", () => openMode(_mode));
             _modeText = _mode.Q<Label>();

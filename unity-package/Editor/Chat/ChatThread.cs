@@ -63,7 +63,12 @@ namespace AgenLink.Chat
                     if (group == null || !group.ClassListContains("steps")) _col.Add(group = NewGroup(item.Id));
                     group[1].Add(row);
                 }
-                else _col.Add(row);
+                else
+                {
+                    // Something came after these steps, so they are done unless it is the question they are waiting on.
+                    if (item.Kind == "text" && _col.childCount > 0 && _col[_col.childCount - 1].ClassListContains("steps")) Count(_col[_col.childCount - 1]);
+                    _col.Add(row);
+                }
             }
             row.Clear();
             switch (item.Kind)
@@ -102,12 +107,17 @@ namespace AgenLink.Chat
             head.Insert(0, Icon(show ? "down" : "right"));
         }
 
+        private static void Count(VisualElement group)
+        {
+            int n = group[1].childCount;
+            group.Q<Label>(className: "b-text").text = n == 1 ? "1 step" : n + " steps";
+        }
+
         private void FinishTurn()
         {
             foreach (VisualElement g in _col.Children().Where(c => c.ClassListContains("steps")))
             {
-                int n = g[1].childCount;
-                g.Q<Label>(className: "b-text").text = n == 1 ? "1 step" : n + " steps";
+                Count(g);
                 Fold(g, _details || _opened.Contains((string)g.userData));
             }
         }

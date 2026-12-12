@@ -102,7 +102,7 @@ namespace AgenLink.Chat
             Show(_composer, talking);
             Show(_head, !setup);
             _title.text = _model.Title.Length > 0 ? _model.Title : "New chat";
-            _unity.text = _model.Unity == "missing" ? "Not connected to Unity" : "Connected to Unity";
+            _unity.text = _model.Unity == "missing" ? "Not connected to Unity" : _model.Unity == "ok" ? "Connected to Unity" : "";
             _unity.EnableInClassList("bad", _model.Unity == "missing");
             _account.tooltip = _model.Email.Length > 0 ? "Signed in as " + _model.Email : "Account";
             _composer.Refresh();

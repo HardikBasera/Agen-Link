@@ -13,7 +13,7 @@ namespace AgenLink.Chat
         // Drawn here because Unity 2021 has no vector drawing for Editor UI and the package ships no images.
         private static readonly Dictionary<string, string> Strokes = new Dictionary<string, string>
         {
-            ["plus"] = "8,3 8,13;3,8 13,8", ["up"] = "8,13 8,3;4,7 8,3 12,7", ["stop"] = "6,6 10,6 10,10 6,10 6,6;6,8 10,8",
+            ["plus"] = "8,3 8,13;3,8 13,8", ["up"] = "8,13 8,3;4,7 8,3 12,7", ["stop"] = "5,5 11,5;5,6.5 11,6.5;5,8 11,8;5,9.5 11,9.5;5,11 11,11",
             ["check"] = "3,8.5 6.2,11.500 13,4.5", ["x"] = "4,4 12,12;12,4 4,12", ["right"] = "6,4 10,8 6,12", ["down"] = "4,6 8,10 12,6",
             ["hand"] = "5,9 5,4.500;7,8 7,3;9,8 9,3.500;11,9 11,5;5,9 3.500,8 3,9 5,13 10,13.500 11,11 11,9",
             ["shield"] = "8,2 13,4 13,8 11,12 8,14 5,12 3,8 3,4 8,2;6,8 7.500,9.500 10.500,6.500",

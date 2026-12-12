@@ -148,11 +148,22 @@ test('model and effort changes reach the CLI', async () => {
   c.say('hi'); await ended(c);
   assert.equal(h.state().set_model, 'opus'); assert.deepEqual(h.state().apply_flag_settings, { effortLevel: 'low' });
 });
+test('ask mode makes the CLI ask about every command, and only ask mode', async () => {
+  const { h, c } = await ready();
+  assert.deepEqual(h.state().apply_flag_settings.permissions.ask, ['Bash', 'PowerShell']);
+  c.cmd({ t: 'setMode', mode: 'auto' }); c.say('hi'); await ended(c);
+  assert.deepEqual(h.state().apply_flag_settings.permissions.ask, []);
+});
 test('a question card passes the answer back', async () => {
   const { c } = await ready();
   c.say('question'); await c.phase('waiting');
   c.cmd({ t: 'reply', id: c.find('question')[0].id, answers: { 'Which colour?': 'Blue' } }); await ended(c);
   assert.equal(c.find('text')[0].text, 'You chose Blue');
+});
+test('the AI is told when its changes were undone, without it showing in the chat', async () => {
+  const { h, c } = await ready();
+  c.cmd({ t: 'send', text: 'hi', news: 'Undone.' }); await ended(c);
+  assert.match(JSON.stringify(h.state().lastContent), /From Agen-Link\] Undone/); assert.equal(c.find('user')[0].text, 'hi');
 });
 test('a bad attachment is refused and the message is handed back', async () => {
   const { c } = await ready();

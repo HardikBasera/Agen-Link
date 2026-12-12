@@ -48,6 +48,8 @@ namespace AgenLink.Chat
             if (atEnd) ToEnd();
         }
 
+        public void RefreshChanges() { foreach (ChatItem i in _model.Items) if (i.Kind == "changes") Place(i); }
+
         // Twice, because new text is only measured on the next layout pass.
         private void ToEnd() { schedule.Execute(End).ExecuteLater(20); schedule.Execute(End).ExecuteLater(90); }
         private void End() => verticalScroller.value = verticalScroller.highValue;
@@ -273,6 +275,13 @@ namespace AgenLink.Chat
         private void DrawChanges(VisualElement row, ChatItem i)
         {
             row.AddToClassList("card");
+            string turn = i.Str("turn");
+            if (ChatUndo.WasUndone(turn))
+            {
+                row.Add(Text("Scene changes undone", "card-title"));
+                row.Add(Text(i.List("files").Any() ? "Files were kept. Ctrl+Y brings the scene changes back." : "Ctrl+Y brings them back.", "hint wrap"));
+                return;
+            }
             row.Add(Text("What changed", "card-title"));
             IEnumerable<(string verb, VisualElement chip)> all = i.List("objects").Select(o => ((string)o["verb"], ObjectChip(o))).Concat(i.List("files").Select(f => ((string)f["verb"], FileChip(f))));
             foreach (IGrouping<string, (string verb, VisualElement chip)> g in all.GroupBy(x => x.verb))
@@ -282,7 +291,14 @@ namespace AgenLink.Chat
                 if (g.Count() > 12) line.Add(Text("and " + (g.Count() - 12) + " more", "hint"));
                 row.Add(line);
             }
-            row.Add(Box("buttons", Button(null, _details ? "Hide technical details" : "Show technical details", "btn quiet", () => { _details = !_details; Rebuild(); })));
+            Button undo = null;
+            if (ChatUndo.Offers(turn))
+            {
+                undo = Button("undo", "Undo scene changes", "btn", ChatUndo.Run);
+                undo.SetEnabled(ChatUndo.Ready);
+                if (!ChatUndo.Ready) row.Add(Text(ChatUndo.Blocked.Length > 0 ? ChatUndo.Blocked : "Stop the game to undo these changes.", "hint wrap"));
+            }
+            row.Add(Box("buttons", undo, Button(null, _details ? "Hide technical details" : "Show technical details", "btn quiet", () => { _details = !_details; Rebuild(); })));
         }
 
         private static VisualElement ObjectChip(JObject o)

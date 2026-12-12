@@ -55,8 +55,14 @@ namespace AgenLink.Chat
             _pop.RegisterCallback<PointerDownEvent>(e => { if (e.target == _pop) Close(); });
             RegisterCallback<KeyDownEvent>(e => { if (e.keyCode == KeyCode.Escape && _pop.style.display == DisplayStyle.Flex) { Close(); e.StopPropagation(); } }, TrickleDown.TrickleDown);
 
-            _model.Reset = () => { _thread.Rebuild(); Refresh(); };
-            _model.ItemChanged = (item, isNew) => _thread.Changed(item, isNew);
+            _model.Reset = () => { if (_model.Items.Count == 0) ChatUndo.Clear(); else if (!_model.Busy) ChatUndo.End(); _thread.Rebuild(); Refresh(); };
+            _model.ItemChanged = (item, isNew) =>
+            {
+                if (isNew && item.Kind == "user") ChatUndo.Begin(item.Id);
+                if (isNew && item.Kind == "turn") ChatUndo.End();
+                _thread.Changed(item, isNew);
+            };
+            ChatUndo.Changed = _thread.RefreshChanges;
             _model.SessionChanged = Refresh;
             _model.Rejected = (why, command) => _composer.Restore(why, command);
             _thread.Rebuild();

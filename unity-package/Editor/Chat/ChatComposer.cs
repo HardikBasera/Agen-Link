@@ -146,7 +146,7 @@ namespace AgenLink.Chat
             if (_model.Busy) { _send(new JObject { ["t"] = "stop" }); return; }
             string text = _field.value.Trim();
             if (_model.Phase != "ready" || (text.Length == 0 && Attachments.Count == 0)) return;
-            var command = new JObject { ["t"] = "send", ["text"] = text, ["attachments"] = new JArray(Attachments.Select(a => a.DeepClone())) };
+            var command = new JObject { ["t"] = "send", ["text"] = text, ["attachments"] = new JArray(Attachments.Select(a => a.DeepClone())), ["news"] = ChatUndo.TakeNews() };
             Attachments.Clear();
             _field.value = "";
             Note(null);

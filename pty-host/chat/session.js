@@ -114,6 +114,8 @@ class ChatSession {
   async applyMode() {
     // "Full access" is not a CLI mode here: we simply say yes to each request, so no unsafe launch flag is needed.
     const wanted = this.session.mode;
+    // Left alone, the CLI runs commands it considers harmless without asking, and "Ask for approval" promises to ask.
+    this.control({ subtype: 'apply_flag_settings', settings: { permissions: { ask: wanted === 'ask' ? ['Bash', 'PowerShell'] : [] } } });
     const r = await this.control({ subtype: 'set_permission_mode', mode: wanted === 'auto' ? 'auto' : 'default' });
     if (r.subtype === 'error' && wanted === 'auto' && this.session.mode === 'auto') { this.set({ mode: 'ask' }); await this.applyMode(); }
   }
@@ -258,7 +260,10 @@ class ChatSession {
   send(c) {
     if (this.session.phase !== 'ready') return this.out({ t: 'rejected', text: c.text, attachments: c.attachments || [], message: 'Claude isn\'t ready yet.' });
     let content;
-    try { content = toContent(c.text, c.attachments, { cwd: this.cfg.cwd }); }
+    try {
+      content = toContent(c.text, c.attachments, { cwd: this.cfg.cwd });
+      if (c.news) content.push({ type: 'text', text: `[From Agen-Link] ${c.news}` }); // e.g. the last changes were undone
+    }
     catch (e) { return this.out({ t: 'rejected', text: c.text, attachments: c.attachments || [], message: e.message }); }
     const user = this.put({ kind: 'user', text: c.text || '', attachments: (c.attachments || []).map(({ name, kind, path }) => ({ name, kind, path })) });
     this.turn = { user: user.id, at: Date.now(), changes: { objects: [], files: [] } };

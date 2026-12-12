@@ -77,6 +77,51 @@ namespace AgenLink.Chat.Tests
             Assert.AreEqual("List<noparse><</noparse>int>", ChatMarkdown.Rich("List<int>"));
         }
 
+        [Test]
+        public void Undo_TakesBackTheReply_AndNothingBefore()
+        {
+            UnityEditor.Undo.IncrementCurrentGroup();
+            var mine = new UnityEngine.GameObject("ChatUndoMine");
+            UnityEditor.Undo.RegisterCreatedObjectUndo(mine, "mine");
+            try
+            {
+                ChatUndo.Begin("u1");
+                for (int i = 0; i < 3; i++)
+                {
+                    ChatUndo.OnCommand("create_gameobject", "");
+                    UnityEditor.Undo.IncrementCurrentGroup();
+                    UnityEditor.Undo.RegisterCreatedObjectUndo(new UnityEngine.GameObject("ChatUndoTheirs"), "theirs");
+                }
+                Assert.IsFalse(ChatUndo.Offers("u1"), "not while the reply is still going");
+                ChatUndo.End();
+                Assert.IsTrue(ChatUndo.Offers("u1") && ChatUndo.Ready);
+                ChatUndo.Run();
+                Assert.IsNull(UnityEngine.GameObject.Find("ChatUndoTheirs"));
+                Assert.IsTrue(mine != null);
+                Assert.IsTrue(ChatUndo.WasUndone("u1"));
+                StringAssert.Contains("reverted", ChatUndo.TakeNews());
+                Assert.AreEqual("", ChatUndo.TakeNews());
+            }
+            finally { ChatUndo.Clear(); UnityEditor.Undo.ClearUndo(mine); UnityEngine.Object.DestroyImmediate(mine); }
+        }
+
+        [Test]
+        public void Undo_IsOff_AfterCodeOrAnotherEdit_AndNotOfferedWithoutSceneEdits()
+        {
+            try
+            {
+                ChatUndo.Begin("u1"); ChatUndo.OnCommand("find_gameobjects", ""); ChatUndo.End();
+                Assert.IsFalse(ChatUndo.Offers("u1"));
+                ChatUndo.Begin("u2"); ChatUndo.OnCommand("execute_code", ""); ChatUndo.End();
+                Assert.IsFalse(ChatUndo.Ready);
+                ChatUndo.Begin("u3"); ChatUndo.OnCommand("manage_scene", "save"); ChatUndo.End();
+                Assert.IsTrue(ChatUndo.Ready);
+                ChatUndo.Block("edited");
+                Assert.IsFalse(ChatUndo.Ready);
+            }
+            finally { ChatUndo.Clear(); }
+        }
+
         private static string TempFile(string name, byte[] data)
         {
             string dir = Path.Combine(Path.GetTempPath(), "agenlink-chat-tests");

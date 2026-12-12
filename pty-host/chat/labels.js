@@ -59,7 +59,7 @@ function describe(tool, input) {
   input = input || {};
   const mine = ours(tool);
   if (mine && BY_ACTION[mine]) {
-    const a = BY_ACTION[mine][input.action] || BY_ACTION[mine].other;
+    const a = (Object.hasOwn(BY_ACTION[mine], input.action) && BY_ACTION[mine][input.action]) || BY_ACTION[mine].other;
     return { key: `${mine}:${input.action}`, text: a.length === 2 ? fixed(...a) : counted(...a) };
   }
   if (mine && MINE[mine]) return { key: mine, text: MINE[mine] };

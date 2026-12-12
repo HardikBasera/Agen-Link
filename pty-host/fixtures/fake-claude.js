@@ -21,7 +21,7 @@ function main() {
   save({ args });
   const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
   const pending = new Map();
-  let n = 0, busy = false, interrupted = null;
+  let n = 0, busy = false, interrupted = null, dieOnStop = false;
   const result = (o) => { busy = false; out({ type: 'result', subtype: 'success', is_error: false, result: '', ...o }); };
   const say = (text) => {
     out({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'text' } } });
@@ -40,7 +40,7 @@ function main() {
     out({ type: 'control_request', request_id: 'r' + n, request: { subtype: 'can_use_tool', tool_name: name, input } });
   });
   async function turn(text) {
-    interrupted = null;
+    interrupted = null; dieOnStop = /stopcrash/.test(text);
     out({ type: 'system', subtype: 'init', session_id: 'sess-1', mcp_servers: [{ name: 'agenlink', status: 'connected' }] });
     if (/create/.test(text)) { for (const name of ['A', 'B', 'C']) await use('mcp__agenlink__agen_create_gameobject', { name }); say('Made three.'); }
     else if (/write/.test(text)) { const a = await use('Write', { file_path: 'Assets/One.cs', content: 'one' }); if (a.behavior === 'allow') await use('Write', { file_path: 'Assets/Two.cs', content: 'two' }); say(a.behavior === 'allow' ? 'Wrote it.' : 'Okay.'); }
@@ -55,7 +55,6 @@ function main() {
       process.stdout.write(b.subarray(0, at)); await new Promise((r) => setTimeout(r, 60)); process.stdout.write(b.subarray(at));
     } else say('Hello there friend');
     if (!interrupted) result({});
-    interrupted = null;
   }
   let buf = '';
   process.stdin.on('data', (d) => {
@@ -69,6 +68,7 @@ function main() {
       const bad = q.subtype === 'set_permission_mode' && q.mode === 'auto' && process.env.FAKE_NO_AUTO;
       if (q.subtype !== 'initialize' && q.subtype !== 'interrupt') save({ [q.subtype]: q.mode || q.model || q.settings });
       out({ type: 'control_response', response: { subtype: bad ? 'error' : 'success', request_id: m.request_id, response } });
+      if (q.subtype === 'interrupt' && dieOnStop) process.exit(1);
       if (q.subtype === 'interrupt' && busy) { interrupted = true; result({ subtype: 'error_during_execution', is_error: true }); }
     }
   });

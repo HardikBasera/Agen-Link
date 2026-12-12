@@ -108,7 +108,10 @@ function describe(tool, input, cwd) {
 
 function safe(tool, input, cwd) {
   if (INTERNAL.has(tool)) return true;
-  if (READERS.has(tool)) return inside(cwd, input.file_path || input.path || '.');
+  if (READERS.has(tool)) {
+    const pattern = String((tool === 'Glob' ? input.pattern : input.glob) || '');
+    return inside(cwd, input.file_path || input.path || '.') && !path.win32.isAbsolute(pattern) && !/(^|[\\/{,])\.\.([\\/]|$)/.test(pattern);
+  }
   const mine = ours(tool);
   if (!mine) return false;
   if (GOES_AHEAD.has(mine)) return true;

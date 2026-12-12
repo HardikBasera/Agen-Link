@@ -105,7 +105,9 @@ namespace AgenLink.Chat
         {
             menu.Add(Text(model.Email.Length > 0 ? model.Email : "Signed in", "account-mail wrap"));
             if (model.Plan.Length > 0) menu.Add(Text("Claude " + EffortName(model.Plan) + " plan", "hint account-plan"));
-            menu.Add(Option("person", "Switch account", "Sign in with a different account. Starts a new chat", false, () => { send(new JObject { ["t"] = "signIn" }); close(); }));
+            Button change = Option("person", "Switch account", model.Busy ? "Stop the reply first" : "Sign in with a different account. Starts a new chat", false, () => { send(new JObject { ["t"] = "signIn" }); close(); });
+            change.SetEnabled(!model.Busy);
+            menu.Add(change);
             menu.Add(Option("right", "Sign out", "Also signs out Claude in the terminal", false, () =>
             {
                 menu.Clear();

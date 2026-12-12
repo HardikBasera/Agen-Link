@@ -20,6 +20,7 @@ namespace AgenLink.Chat
         private readonly HashSet<string> _showCode = new HashSet<string>(), _opened = new HashSet<string>();
         private readonly VisualElement _col;
         private bool _details;
+        private ChatItem _late;
 
         public ChatThread(ChatModel model, Action<JObject> send, Action<string> suggest) : base(ScrollViewMode.Vertical)
         {
@@ -30,6 +31,7 @@ namespace AgenLink.Chat
 
         public void Rebuild()
         {
+            _late = null;
             _col.Clear();
             _rows.Clear();
             EnableInClassList("empty", _model.Items.Count == 0);
@@ -42,6 +44,19 @@ namespace AgenLink.Chat
         public void Changed(ChatItem item, bool isNew)
         {
             if (isNew && _model.Items.Count == 1) { Rebuild(); return; }
+            // A long reply is laid out again for every few words that arrive, so the longer it is, the less often.
+            if (!isNew && item.Kind == "text" && item.Str("text").Length > 3000 && _model.Busy)
+            {
+                if (_late == null) schedule.Execute(() => { ChatItem l = _late; _late = null; if (l != null) Draw(l); }).ExecuteLater(250);
+                else if (_late != item) Draw(_late);
+                _late = item;
+                return;
+            }
+            Draw(item);
+        }
+
+        private void Draw(ChatItem item)
+        {
             bool atEnd = verticalScroller.value >= verticalScroller.highValue - 40 || item.Kind == "user";
             Place(item);
             if (item.Kind == "turn") FinishTurn();

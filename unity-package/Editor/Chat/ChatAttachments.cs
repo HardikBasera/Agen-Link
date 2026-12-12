@@ -105,7 +105,7 @@ namespace AgenLink.Chat
                 using (FileStream file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) // it may be open in Word
                 using (var zip = new ZipArchive(file, ZipArchiveMode.Read))
                 using (Stream doc = zip.GetEntry("word/document.xml").Open())
-                using (XmlReader x = XmlReader.Create(doc))
+                using (XmlReader x = XmlReader.Create(doc, new XmlReaderSettings { MaxCharactersInDocument = 50 * 1024 * 1024 }))
                 {
                     bool text = false;
                     while (x.Read() && sb.Length < MaxDocText)

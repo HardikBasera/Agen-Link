@@ -1,6 +1,6 @@
 // One conversation with the Claude CLI. Keeps everything as a list of items so that Unity can disconnect
 // (every script recompile does that) and redraw the chat exactly as it was.
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { StringDecoder } = require('node:string_decoder');
 const { decide } = require('./policy');
 const labels = require('./labels');
@@ -9,6 +9,7 @@ const account = require('./account');
 const { toContent } = require('./attachments');
 
 const STOP_TIMEOUT = 6000;
+const REPLY_TIMEOUT = 60000;
 const NO = 'The user did not allow this. Do not try another way around it; ask them what they would like instead.';
 
 function friendly(text) {
@@ -16,6 +17,12 @@ function friendly(text) {
   if (/not logged in|\/login|authenticat|unauthorized|oauth token|\b401\b/i.test(text)) return { signedOut: true, text: 'You need to sign in again.' };
   if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|fetch failed|unable to connect|connection error/i.test(text)) return { text: "Claude can't be reached. Check your internet connection, then try again." };
   return { text: text || 'Something went wrong. Try sending that again.' }; // limits already say when they reset
+}
+
+/** Ends the CLI and whatever it started, such as a command that is still running. */
+function killTree(child) {
+  if (process.platform === 'win32' && child.pid) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 });
+  child.kill();
 }
 
 class ChatSession {
@@ -32,7 +39,11 @@ class ChatSession {
     };
     this.resetRun();
   }
-  resetRun() { this.child = null; this.ctl = new Map(); this.open = new Map(); this.tools = new Map(); this.turn = null; this.live = null; this.stopping = false; }
+  resetRun() {
+    clearTimeout(this.stopTimer); // it must never fire at the next run
+    for (const done of (this.ctl || new Map()).values()) done({ subtype: 'error' });
+    this.child = null; this.ctl = new Map(); this.open = new Map(); this.tools = new Map(); this.turn = null; this.live = null; this.stopping = false;
+  }
 
   // ---- telling Unity ----
   snapshot() { return { t: 'snapshot', session: this.session, items: this.items }; }
@@ -80,15 +91,19 @@ class ChatSession {
       for (let i; (i = buf.indexOf('\n')) >= 0;) {
         const line = buf.slice(0, i); buf = buf.slice(i + 1);
         let m; try { m = JSON.parse(line); } catch (_) { continue; } // not for us
-        if (this.child === child && m && typeof m === 'object') this.onMessage(m);
+        if (this.child !== child || !m || typeof m !== 'object') continue;
+        try { this.onMessage(m); } catch (_) { // one odd message must not end the conversation, nor leave the CLI waiting
+          if (m.type === 'control_request') this.write({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { behavior: 'deny', message: 'Agen-Link could not read this request.' } } });
+        }
       }
     });
     const gone = (why) => {
       if (this.child !== child) return;
+      const f = friendly(why || err), stopped = this.stopping;
       this.child = null;
-      const f = friendly(why || err);
       this.closeAsks();
-      this.endTurn('error', f.signedOut ? f.text : 'Claude stopped before it finished.');
+      this.endTurn(stopped ? 'stopped' : 'error', f.signedOut ? f.text : stopped ? 'Stopped.' : 'Claude stopped before it finished.');
+      this.resetRun();
       this.set(f.signedOut ? { phase: 'signedOut' } : { phase: 'error', error: why ? "Claude couldn't be started. Check its path in Settings." : 'Claude stopped unexpectedly. Restart to carry on from here.' });
     };
     child.on('error', (e) => gone(e.message));
@@ -96,18 +111,20 @@ class ChatSession {
 
     const init = await this.control({ subtype: 'initialize' });
     if (this.child !== child) return;
+    if (init.subtype === 'error') { this.kill(); return this.set({ phase: 'error', error: 'Claude didn\'t answer. Restart to try again.' }); }
     const models = ((init.response || {}).models || []).filter((m) => !m.overflow)
       .map((m) => ({ id: m.value, label: m.displayName, description: m.description || '', efforts: m.supportedEffortLevels || [] }));
     if (models.length) this.set({ models });
     await this.applyMode();
     if (this.child === child) this.set({ phase: 'ready' });
   }
-  kill() { const c = this.child; this.run = null; this.closeAsks(); this.child = null; if (c) { try { c.stdin.end(); } catch (_) { /* gone */ } c.kill(); } }
+  kill() { const c = this.child; this.run = null; this.closeAsks(); this.child = null; if (c) { try { c.stdin.end(); } catch (_) { /* gone */ } killTree(c); } clearTimeout(this.stopTimer); }
   write(o) { if (this.child) this.child.stdin.write(JSON.stringify(o) + '\n'); }
   control(request) {
     return new Promise((resolve) => {
       const id = 'c' + this.nextId++;
-      this.ctl.set(id, resolve);
+      const timer = setTimeout(() => { this.ctl.delete(id); resolve({ subtype: 'error' }); }, REPLY_TIMEOUT);
+      this.ctl.set(id, (r) => { clearTimeout(timer); resolve(r); });
       this.write({ type: 'control_request', request_id: id, request });
     });
   }
@@ -249,7 +266,11 @@ class ChatSession {
         if (c.mode === 'full') for (const [id, a] of [...this.open]) if (a.item.kind === 'ask') this.settle(id, 'allowed', (x) => x.yes(x.input));
         return this.child ? this.applyMode() : undefined;
       case 'newChat': return this.fresh();
-      case 'restart': this.kill(); return this.start(this.sid);
+      case 'restart':
+        this.closeAsks();
+        this.endTurn('error', 'Restarted before this reply finished.');
+        this.kill();
+        return this.start(this.sid);
       case 'signIn': return this.signIn(c);
       case 'signInCode': return void (this.login && this.login.code(c.code));
       case 'cancelSignIn': if (this.login) this.login.cancel(); this.login = null; return this.set({ login: null, phase: this.child ? 'ready' : 'signedOut' });
@@ -277,7 +298,7 @@ class ChatSession {
     this.closeAsks();
     this.control({ subtype: 'interrupt' });
     // A CLI that ignores the request is restarted; the conversation itself is kept.
-    this.stopTimer = setTimeout(() => { this.kill(); this.finishStop(true); this.start(this.sid); }, STOP_TIMEOUT);
+    this.stopTimer = setTimeout(() => { this.kill(); this.finishStop(true); this.start(this.sid); }, this.cfg.stopTimeout || STOP_TIMEOUT);
   }
   finishStop(restarting) {
     clearTimeout(this.stopTimer);
@@ -288,6 +309,7 @@ class ChatSession {
   clear() { clearTimeout(this.stopTimer); this.kill(); this.resetRun(); this.items = []; this.allowed.clear(); this.sid = null; this.session.title = ''; this.out({ t: 'clear' }); }
   fresh() { this.clear(); return this.start(); }
   signIn(c) {
+    if (this.turn || this.session.phase === 'starting') return; // the menu is off then too
     if (this.login) this.login.cancel();
     this.set({ phase: 'signingIn', error: '', login: { url: '' } });
     this.login = account.signIn(this.cfg, c, {

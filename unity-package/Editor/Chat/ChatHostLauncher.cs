@@ -20,11 +20,14 @@ namespace AgenLink.Chat
             return File.Exists(chat) ? chat : null;
         }
 
+        /// <summary>Windows reuses process numbers, so a remembered one may belong to something else by now.</summary>
+        private static bool IsHelper(Process p) => !p.HasExited && p.ProcessName.Equals("node", StringComparison.OrdinalIgnoreCase);
+
         public static bool Alive()
         {
             int pid = BridgeSettings.ChatHostPid;
             if (pid == 0) return false;
-            try { using (Process p = Process.GetProcessById(pid)) return !p.HasExited; }
+            try { using (Process p = Process.GetProcessById(pid)) return IsHelper(p); }
             catch { return false; }
         }
 
@@ -88,7 +91,7 @@ namespace AgenLink.Chat
         public static void Stop()
         {
             int pid = BridgeSettings.ChatHostPid;
-            if (pid != 0) try { using (Process p = Process.GetProcessById(pid)) p.Kill(); } catch { /* already gone */ }
+            if (pid != 0) try { using (Process p = Process.GetProcessById(pid)) if (IsHelper(p)) p.Kill(); } catch { /* already gone */ }
             BridgeSettings.ChatHostPid = 0;
             BridgeSettings.ChatHostPort = 0;
             BridgeSettings.ChatHostToken = "";

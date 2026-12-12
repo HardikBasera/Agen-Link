@@ -38,7 +38,9 @@ namespace AgenLink.Chat
         {
             ObjectChangeEvents.changesPublished += OnChanges;
             Undo.undoRedoPerformed += () => Block("You've used Undo or Redo since this reply. Carry on with Ctrl+Z.");
+            Undo.postprocessModifications += OnModified;
             EditorSceneManager.sceneOpened += (s, m) => Block("A different scene was opened after this reply.");
+            EditorSceneManager.newSceneCreated += (s, a, b) => Block("A different scene was opened after this reply.");
             EditorApplication.playModeStateChanged += _ => Changed?.Invoke();
             EditorApplication.update += () => { if (_oursFor > 0) _oursFor--; };
         }
@@ -64,9 +66,19 @@ namespace AgenLink.Chat
             else if (command == "manage_scene" && action != "save") Block("This reply opened a different scene.");
         }
 
+        private static bool NotOurs => _oursFor <= 0 && Turn.Length > 0 && !EditorApplication.isPlayingOrWillChangePlaymode;
+        private const string Since = "Something has been changed since, so undoing here could undo your own work.";
+
+        /// <summary>Any value changed in an Inspector, which includes materials, other assets and project settings.</summary>
+        private static UndoPropertyModification[] OnModified(UndoPropertyModification[] changes)
+        {
+            if (NotOurs) Block(Since);
+            return changes;
+        }
+
         private static void OnChanges(ref ObjectChangeEventStream stream)
         {
-            if (_oursFor > 0 || Turn.Length == 0 || EditorApplication.isPlayingOrWillChangePlaymode) return;
+            if (!NotOurs) return;
             for (int i = 0; i < stream.length; i++)
                 switch (stream.GetEventType(i))
                 {
@@ -76,7 +88,10 @@ namespace AgenLink.Chat
                     case ObjectChangeKind.ChangeGameObjectParent:
                     case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
                     case ObjectChangeKind.DestroyGameObjectHierarchy:
-                        Block("The scene has been changed since, so undoing here could undo your own work.");
+                    case ObjectChangeKind.CreateAssetObject:
+                    case ObjectChangeKind.DestroyAssetObject:
+                    case ObjectChangeKind.ChangeAssetObjectProperties:
+                        Block(Since);
                         return;
                 }
         }

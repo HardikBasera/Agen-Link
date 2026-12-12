@@ -150,7 +150,7 @@ Describe what you want, press **Enter**, and watch it happen in your scene. Chat
 
   Tools you have already allowed in Claude Code's own settings stay allowed.
 - **Pictures and documents.** Paste them, drop them on the chat, or use **+**. Objects and assets can be dragged in from Unity too. Up to 10 per message, 20 MB each. Files from outside the project are copied to `AgenLink~/attachments/` (deleted after 30 days) and the original is never touched. A picture can't be dragged straight out of a web page; copy and paste it.
-- **What changed.** Each reply ends with the objects and files it touched. Click one to find it. **Undo scene changes** takes back the latest reply's scene edits as one step (Ctrl+Y restores them). It switches itself off if the scene has been changed since, so it can't undo your own work. Files are not undone.
+- **What changed.** Each reply ends with the objects and files it touched. Click one to find it. **Undo scene changes** takes back the latest reply's scene edits as one step (Ctrl+Y restores them). It switches itself off if anything else has been changed since, so your own work isn't taken back with it, and for replies that ran code or a menu command. Files are not undone.
 - **Model and effort**, and **account** (switch or sign out) have their own menus. Signing out also signs out Claude in the Terminal.
 - **Recompiles don't interrupt it.** A reply carries on while Unity reloads scripts or enters play mode. Closing Unity ends the chat; past conversations stay in the History tab.
 

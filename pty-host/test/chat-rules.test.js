@@ -108,3 +108,13 @@ test('attachments outside the project, missing, or too many are refused with a r
   assert.throws(() => toContent('', [{ kind: 'file', name: 'x', path: 'gone.txt' }], { cwd }), /no longer there/);
   assert.throws(() => toContent('', Array(11).fill({ kind: 'unity', name: 'x' }), { cwd }), /up to 10/);
 });
+
+test('a search pattern cannot reach outside the project, and odd tool input does no harm', () => {
+  const at = (tool, input) => decide(tool, input, { mode: 'ask', cwd: process.cwd(), allowed: new Set() }).allow;
+  assert.equal(at('Glob', { pattern: 'Assets/**/*.cs' }), true);
+  assert.equal(at('Grep', { pattern: '../x', glob: '*.cs' }), true); // Grep's pattern is text to look for, not a path
+  assert.equal(at('Glob', { pattern: '../**' }), false);
+  assert.equal(at('Glob', { pattern: 'C:/Users/**' }), false);
+  assert.equal(at('Grep', { pattern: 'x', glob: '../../*' }), false);
+  assert.equal(typeof labels.describe('mcp__agenlink__agen_manage_asset', { action: 'constructor' }).text(1, true), 'string');
+});

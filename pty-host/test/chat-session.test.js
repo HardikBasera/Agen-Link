@@ -126,6 +126,27 @@ test('a crash is reported, and restart continues the same conversation', async (
   const { args } = h.state(); assert.equal(args[args.indexOf('--resume') + 1], 'sess-1');
   assert.equal(c.find('user').length, 2);
 });
+test('a CLI that dies while stopping does not take the next reply down with it', async () => {
+  const { c } = await ready({ config: { stopTimeout: 1200 } });
+  c.say('slow stopcrash'); await c.until(() => c.find('text').length === 1, 'text');
+  c.cmd({ t: 'stop' }); await c.phase('error');
+  c.cmd({ t: 'restart' }); await c.phase('ready');
+  c.say('slow'); await c.phase('working');
+  await new Promise((r) => setTimeout(r, 1800));
+  assert.equal(c.session.phase, 'working'); assert.equal(c.find('turn').length, 1);
+});
+test('restarting in the middle of a reply closes that reply', async () => {
+  const { c } = await ready();
+  c.say('write'); await c.phase('waiting');
+  c.cmd({ t: 'restart' }); await c.phase('ready');
+  assert.equal(c.find('turn')[0].status, 'error'); assert.equal(c.find('step')[0].status, 'fail'); assert.equal(c.find('ask')[0].status, 'denied');
+});
+test('the account cannot be switched in the middle of a reply', async () => {
+  const { c } = await ready();
+  c.say('slow'); await c.until(() => c.find('text').length === 1, 'text');
+  c.cmd({ t: 'signIn' }); await new Promise((r) => setTimeout(r, 300));
+  assert.equal(c.session.phase, 'working');
+});
 test('split characters and stray output lines do no harm', async () => {
   const { c } = await ready();
   c.say('split'); await ended(c); assert.equal(c.find('text')[0].text, 'Héllo 🎮');

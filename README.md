@@ -15,8 +15,9 @@ Most MCP setups have an **external** chat app drive Unity. Agen-Link **inverts t
 
 > **It's your real CLI — you keep everything.** Agen-Link launches the *actual* Claude Code, Antigravity, or Codex CLI, not a stripped-down copy. Your login / subscription, skills, plugins, slash-commands, and config all work exactly as they do in a normal terminal — so you lose no features and your workflow doesn't change. Agen-Link only **adds** the live Unity connection on top. If you already use the CLI outside Unity, you use it the same way here.
 
-`Window ▸ Agen-Link` opens a six-tab panel:
+`Window ▸ Agen-Link` opens a six-tab panel. Chat and Terminal share the first tab; choose between them in **Settings ▸ View**.
 
+- **Chat** — a simple message box for Claude, with approvals in plain English, pictures and documents by paste or drop, and one-click undo. New installs start here.
 - **Terminal** — the embedded AI CLI (Claude, Antigravity — formerly Google Gemini — or Codex). The session **survives script recompiles** (it reconnects and replays).
 - **Analysis** — one-click scene + asset optimization audit, play-mode performance profiling, and safe, Undo-able auto-fixes.
 - **History** — a read-only browser of your past AI conversations for this project, grouped by date.
@@ -134,6 +135,25 @@ Setup has two parts: **one-time** steps you do once per PC, and **per-project** 
 
 ## The tabs
 
+### Chat — talk to Claude without learning a terminal
+
+<p align="center"><img src="docs/images/chat.png" alt="The Agen-Link chat inside Unity" width="460"></p>
+
+Describe what you want, press **Enter**, and watch it happen in your scene. Chat runs the same Claude Code CLI as the Terminal tab, with the same login and the same `agen_*` Unity tools. It works with **Claude** for now; use the Terminal for Antigravity and Codex.
+
+- **Approvals.** Pick how often Claude checks with you:
+  | Choice | What it does |
+  |---|---|
+  | **Ask for approval** (default) | Looking at things and scene edits that Unity can undo go ahead. Everything else asks first: files, commands, deleting objects, saving or opening scenes, menu items, running code and the internet. |
+  | **Approve for me** | Claude Code decides, and asks when an action looks risky. |
+  | **Full access** | Never asks. Turns itself off when Unity restarts. |
+
+  Tools you have already allowed in Claude Code's own settings stay allowed.
+- **Pictures and documents.** Paste them, drop them on the chat, or use **+**. Objects and assets can be dragged in from Unity too. Up to 10 per message, 20 MB each. Files from outside the project are copied to `AgenLink~/attachments/` (deleted after 30 days) and the original is never touched. A picture can't be dragged straight out of a web page; copy and paste it.
+- **What changed.** Each reply ends with the objects and files it touched. Click one to find it. **Undo scene changes** takes back the latest reply's scene edits as one step (Ctrl+Y restores them). It switches itself off if the scene has been changed since, so it can't undo your own work. Files are not undone.
+- **Model and effort**, and **account** (switch or sign out) have their own menus. Signing out also signs out Claude in the Terminal.
+- **Recompiles don't interrupt it.** A reply carries on while Unity reloads scripts or enters play mode. Closing Unity ends the chat; past conversations stay in the History tab.
+
 ### Terminal — Claude, Antigravity (formerly Google Gemini), or Codex, inside Unity
 
 The real CLI, in an Editor window, with the Unity bridge wired in. Sessions survive script recompiles (domain reloads) — they reconnect and replay automatically. Switch between Claude, Antigravity (formerly Google Gemini), and Codex in **Settings**; all three share the same project memory.
@@ -179,9 +199,9 @@ Sign in through your browser (no passwords typed into Unity), link or create a r
   <img src="docs/images/github.png" alt="The GitHub tab for linking a repository and backing up the project" width="560">
 </p>
 
-### Settings — CLI, font, and the localhost bridge
+### Settings — view, CLI, font, and the localhost bridge
 
-Choose the CLI (Claude / Antigravity — formerly Google Gemini — / Codex), set the terminal font size, and see the bridge status. The bridge listens on **`127.0.0.1`** only.
+Switch the first tab between Chat and Terminal, choose the CLI (Claude / Antigravity — formerly Google Gemini — / Codex), set the terminal font size, and see the bridge status. The bridge listens on **`127.0.0.1`** only.
 
 <p align="center">
   <img src="docs/images/settings.png" alt="The Settings tab showing the CLI picker and the localhost bridge on 127.0.0.1:6577" width="640">
@@ -250,7 +270,7 @@ public issue for security problems.
 
 ```
 unity-package/   Unity package (Editor C#): bridge, window, Terminal, Analysis, History, GitHub, Neuron graph
-pty-host/        Node terminal host (Windows ConPTY) for the embedded Terminal
+pty-host/        Node terminal host (Windows ConPTY) for the embedded Terminal, and the Chat helper
 mcp-server/      Node / TypeScript MCP server (src/ → build/)
 install/         setup.cmd (double-click) + lib/setup.ps1 (the build script it runs)
 ```

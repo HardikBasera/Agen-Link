@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
 
@@ -24,7 +25,7 @@ namespace AgenLink.Chat
             ["copy"] = "6,6 13,6 13,13 6,13 6,6;10,6 10,3 3,3 3,10 6,10", ["pen"] = "3,13 4,10 11,3 13,5 6,12 3,13", ["person"] = "o 8,5.500,2.700;3,14 4,11 8,10 12,11 13,14",
         };
         private static Font _mono;
-        private static Font Mono => _mono != null ? _mono : _mono = Font.CreateDynamicFontFromOSFont(new[] { "Consolas", "Courier New" }, 12);
+        private static Font Mono => _mono != null ? _mono : _mono = EditorGUIUtility.Load("Fonts/RobotoMono/RobotoMono-Regular.ttf") as Font; // Unity's own: 2022 can't draw a Windows font here
         private static readonly Dictionary<string, Texture2D> Cache = new Dictionary<string, Texture2D>();
 
         public static VisualElement Icon(string name)
@@ -86,7 +87,7 @@ namespace AgenLink.Chat
         {
             var l = new Label(text) { enableRichText = rich };
             foreach (string c in classes.Split(' ')) if (c.Length > 0) l.AddToClassList(c);
-            if (l.ClassListContains("code-text")) l.style.unityFontDefinition = FontDefinition.FromFont(Mono);
+            if (l.ClassListContains("code-text") && Mono != null) l.style.unityFontDefinition = FontDefinition.FromFont(Mono);
             return l;
         }
 

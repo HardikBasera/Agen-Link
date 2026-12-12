@@ -77,13 +77,15 @@ class CodexSession extends RpcSession {
     if (!this.child) { await this.start(this.sid); if (!this.child) return undefined; }
     if (this.login) this.login.cancel();
     this.set({ phase: 'signingIn', error: '', login: { url: '' } });
-    const login = (this.login = { id: null, cancel: () => { if (login.id) this.request('account/login/cancel', { loginId: login.id }); }, code: () => {} });
+    const login = (this.login = { id: null, early: [], cancel: () => { if (login.id) this.request('account/login/cancel', { loginId: login.id }); }, code: () => {} });
     const r = await this.request('account/login/start', { type: 'chatgpt' });
     if (this.login !== login) { login.id = r.loginId; login.cancel(); return undefined; } // cancelled meanwhile
     if (r.error || !r.authUrl) return this.signInFailed();
     login.id = r.loginId;
     this.set({ login: { url: r.authUrl } });
-    return this.openBrowser(r.authUrl);
+    for (const p of login.early) this.onNote('account/login/completed', p);
+    if (this.login === login) this.openBrowser(r.authUrl);
+    return undefined;
   }
   signInFailed() {
     this.login = null;
@@ -111,7 +113,9 @@ class CodexSession extends RpcSession {
 
   onNote(method, p) {
     if (method === 'account/login/completed') {
-      if (!this.login || (p.loginId && p.loginId !== this.login.id)) return undefined;
+      if (!this.login) return undefined;
+      if (!this.login.id) { this.login.early.push(p); return undefined; } // came in together with the link, before signIn() has read its id
+      if (p.loginId && p.loginId !== this.login.id) return undefined;
       if (!p.success) return this.signInFailed();
       this.login = null;
       return this.fresh();

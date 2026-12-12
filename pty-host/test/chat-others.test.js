@@ -53,7 +53,7 @@ for (const cli of Object.keys(CLIS)) {
     c.answer(true); await c.ended();
     assert.deepEqual(c.find('step').map((x) => [x.status, x.label]), [['ok', 'Created an object'], ['ok', 'Deleted objects']]);
     assert.equal(c.find('changes')[0].objects[0].name, 'Cube');
-    assert.equal(c.s.session.unity, 'ok');
+    await c.until(() => c.s.session.unity === 'ok', 'connected to Unity'); // reported on its own, so it may come last
   });
   test(`${cli}: another server's tool with the same name still asks`, async () => {
     const c = await chat(cli);
@@ -140,6 +140,24 @@ for (const cli of Object.keys(CLIS)) {
     assert.match(JSON.stringify(c.state().turn), cli === 'codex' ? /"url":"data:image\/png;base64,cG5n"/ : /"mimeType":"image\/png","data":"cG5n"/);
   });
 }
+
+test('codex: being signed in at the same moment the link arrives still starts the chat', async () => {
+  const c = await chat('codex', { loggedIn: false, wait: false });
+  await c.phase('signedOut');
+  fs.writeFileSync(process.env.FAKE_STATE, JSON.stringify({ ...c.state(), loggedIn: true }));
+  const write = c.s.write;
+  c.s.write = (m) => {
+    if (m.method !== 'account/login/start') return write.call(c.s, m);
+    c.s.write = write;
+    return setImmediate(() => { // one read can hold several messages, which are then handled back to back
+      c.s.onMessage({ id: m.id, result: { type: 'chatgpt', loginId: 'l1', authUrl: 'https://example.test/login' } });
+      c.s.onMessage({ method: 'account/login/completed', params: { loginId: 'an-older-one', success: false } });
+      c.s.onMessage({ method: 'account/login/completed', params: { loginId: 'l1', success: true } });
+    });
+  };
+  c.s.handle({ t: 'signIn' }); await c.phase('ready');
+  assert.equal(c.s.session.error, '');
+});
 
 test('codex: our approval setting comes last, its sandbox follows the mode, and odd requests are turned down', async () => {
   const c = await chat('codex', { args: ['-c', 'mcp_servers.agenlink.default_tools_approval_mode="auto"'] });

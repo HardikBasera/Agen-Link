@@ -1,0 +1,100 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Threading.Tasks;
+using Newtonsoft.Json.Linq;
+using AgenLink.Cli;
+using AgenLink.Terminal;
+
+namespace AgenLink.Chat
+{
+    /// <summary>Starts pty-host/chat.js and remembers it across script recompiles.</summary>
+    internal static class ChatHostLauncher
+    {
+        public static string ResolveEntry()
+        {
+            string terminal = PtyHostLauncher.ResolvePtyHostEntry();
+            if (terminal == null) return null;
+            string chat = Path.Combine(Path.GetDirectoryName(terminal), "chat.js");
+            return File.Exists(chat) ? chat : null;
+        }
+
+        /// <summary>Windows reuses process numbers, so a remembered one may belong to something else by now.</summary>
+        private static bool IsHelper(Process p) => !p.HasExited && p.ProcessName.Equals("node", StringComparison.OrdinalIgnoreCase);
+
+        public static bool Alive()
+        {
+            int pid = BridgeSettings.ChatHostPid;
+            if (pid == 0) return false;
+            try { using (Process p = Process.GetProcessById(pid)) return IsHelper(p); }
+            catch { return false; }
+        }
+
+        public static bool Start(CliProvider cli, out string error)
+        {
+            error = null;
+            string entry = ResolveEntry();
+            if (entry == null) { error = "The chat helper is missing. Run install/setup.cmd in the Agen-Link folder, then restart Unity."; return false; }
+            string root = ConfigBuilder.ProjectRoot();
+            try { ConfigBuilder.EnsureProjectMemoryFiles(); } catch { /* not essential */ }
+
+            JObject config;
+            try
+            {
+                string exe = cli.ResolveExe(); // first: it explains what to install
+                config = cli.BuildChatConfig();
+                config["cli"] = cli.Id;
+                config["name"] = cli.ChatName;
+                config["exe"] = exe;
+                config["cwd"] = root;
+                config["model"] = BridgeSettings.ChatModel;
+                config["effort"] = BridgeSettings.ChatEffort;
+                config["mode"] = BridgeSettings.ChatMode;
+            }
+            catch (Exception e) { error = e.Message; return false; }
+
+            string token = Guid.NewGuid().ToString("N");
+            var psi = new ProcessStartInfo
+            {
+                FileName = PtyHostLauncher.ResolveNodeExe(),
+                Arguments = "\"" + entry + "\"",
+                WorkingDirectory = root,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                StandardOutputEncoding = new UTF8Encoding(false),
+            };
+            psi.EnvironmentVariables["UBCHAT_TOKEN"] = token;
+            psi.EnvironmentVariables["UBCHAT_CONFIG"] = config.ToString(Newtonsoft.Json.Formatting.None);
+            psi.EnvironmentVariables["UBCHAT_PARENT_PID"] = Process.GetCurrentProcess().Id.ToString();
+
+            Process proc;
+            try { proc = Process.Start(psi); }
+            catch (Exception e) { error = "Node.js couldn't be started: " + e.Message; return false; }
+
+            // One line is all it prints, so waiting on a single read can't stall on a chatty process.
+            Task<string> line = proc.StandardOutput.ReadLineAsync();
+            const string key = "UBCHAT_PORT=";
+            if (!line.Wait(8000) || line.Result == null || !line.Result.StartsWith(key) || !int.TryParse(line.Result.Substring(key.Length), out int port))
+            {
+                try { proc.Kill(); } catch { /* already gone */ }
+                error = "The chat helper didn't start. Check that Node.js 20 or newer is installed.";
+                return false;
+            }
+            BridgeSettings.ChatHostPid = proc.Id;
+            BridgeSettings.ChatHostPort = port;
+            BridgeSettings.ChatHostToken = token;
+            return true;
+        }
+
+        public static void Stop()
+        {
+            int pid = BridgeSettings.ChatHostPid;
+            if (pid != 0) try { using (Process p = Process.GetProcessById(pid)) if (IsHelper(p)) p.Kill(); } catch { /* already gone */ }
+            BridgeSettings.ChatHostPid = 0;
+            BridgeSettings.ChatHostPort = 0;
+            BridgeSettings.ChatHostToken = "";
+        }
+    }
+}

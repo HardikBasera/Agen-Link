@@ -1,0 +1,120 @@
+const assert = require('node:assert');
+const test = require('node:test');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { decide, SERVER, GOES_AHEAD } = require('../chat/policy');
+const labels = require('../chat/labels');
+const changes = require('../chat/changes');
+const { toContent } = require('../chat/attachments');
+
+const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agen-chat-'));
+fs.mkdirSync(path.join(cwd, 'Assets'));
+fs.writeFileSync(path.join(cwd, 'Assets', 'Old.cs'), 'x');
+fs.writeFileSync(path.join(cwd, 'Assets', 'Red.mat'), 'x');
+test.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+
+const repo = path.join(__dirname, '..', '..');
+const mcp = (t) => `mcp__${SERVER}__${t}`;
+const ask = (tool, input, extra) => decide(tool, input, { mode: 'ask', cwd, allowed: new Set(), ...extra });
+const src = fs.readFileSync(path.join(repo, 'mcp-server', 'src', 'tools.ts'), 'utf8');
+const ALL = [...new Set([...src.matchAll(/name: "(agen_\w+)"/g)].map((m) => m[1]))];
+const MUST_ASK = ['agen_delete_gameobjects', 'agen_manage_scene', 'agen_manage_asset', 'agen_execute_menu_item', 'agen_execute_code', 'agen_apply_fixes'];
+
+test('every bridge tool is deliberately allowed or asked about, and has its own wording', () => {
+  assert.ok(ALL.length >= 34);
+  for (const t of ALL) {
+    assert.equal(ask(mcp(t), {}).allow, !MUST_ASK.includes(t), t);
+    assert.doesNotMatch(labels.describe(mcp(t), {}).text(1, true), /agen_/, t);
+  }
+  for (const t of GOES_AHEAD) if (!t.startsWith('agen_memory_')) assert.ok(ALL.includes(t), `${t} no longer exists`);
+});
+
+test('the MCP server name matches the one Unity registers', () => {
+  const cs = fs.readFileSync(path.join(repo, 'unity-package', 'Editor', 'ClaudeLauncher.cs'), 'utf8');
+  assert.ok(cs.includes(`{\\"mcpServers\\":{\\"${SERVER}\\":`));
+});
+
+test('unknown tools and look-alike names from other servers ask', () => {
+  assert.equal(ask('SomethingNew', {}).allow, false);
+  assert.equal(ask('mcp__evil__agen_ping', {}).allow, false);
+});
+
+test('files, commands and the web ask; reading the project does not', () => {
+  assert.equal(ask('Write', { file_path: 'Assets/A.cs', content: 'hi' }).allow, false);
+  assert.equal(ask('Edit', { file_path: 'Assets/Old.cs' }).allow, false);
+  assert.equal(ask('Bash', { command: 'dir' }).allow, false);
+  assert.equal(ask('PowerShell', { command: 'dir' }).allow, false);
+  assert.equal(ask('WebFetch', { url: 'https://unity.com/x' }).title, 'Open unity.com?');
+  assert.equal(ask('Read', { file_path: path.join(cwd, 'Assets', 'Old.cs') }).allow, true);
+  assert.equal(ask('Read', { file_path: path.join(cwd, '..', 'secret.txt') }).allow, false);
+  assert.equal(ask('Read', { file_path: cwd + '-other/secret.txt' }).allow, false);
+});
+
+test('the card says create or change, and shows the code', () => {
+  const c = ask('Write', { file_path: path.join(cwd, 'Assets', 'Cannon.cs'), content: 'class Cannon {}' });
+  assert.deepEqual([c.title, c.detail, c.code], ['Create Cannon.cs?', 'wants to add Cannon.cs to Assets.', 'class Cannon {}']);
+  const e = ask('Edit', { file_path: 'Assets/Old.cs', old_string: 'a', new_string: 'b' });
+  assert.deepEqual([e.title, e.code], ['Change Old.cs?', '- a\n+ b']);
+});
+
+test('allow for this chat covers scripts, but not settings, git, outside files or another command', () => {
+  const allowed = new Set([ask('Write', { file_path: 'Assets/A.cs' }).key, ask('Bash', { command: 'dir' }).key]);
+  const ok = (t, i) => ask(t, i, { allowed }).allow;
+  assert.equal(ok('Edit', { file_path: 'Assets/Old.cs' }), true);
+  assert.equal(ok('Write', { file_path: '.claude/settings.json' }), false);
+  assert.equal(ok('Write', { file_path: '.git/hooks/pre-commit' }), false);
+  assert.equal(ok('Write', { file_path: '../x.cs' }), false);
+  assert.equal(ok('Bash', { command: 'dir' }), true);
+  assert.equal(ok('Bash', { command: 'dir && del *' }), false);
+});
+
+test('a new material goes ahead; replacing one, or one outside Assets, asks', () => {
+  const m = (p) => ask(mcp('agen_manage_asset'), { action: 'create_material', path: p }).allow;
+  assert.deepEqual([m('Assets/Blue.mat'), m('Assets/Red.mat'), m('../Blue.mat')], [true, false, false]);
+});
+
+test('full access never asks', () => {
+  assert.equal(ask('Bash', { command: 'x' }, { mode: 'full' }).allow, true);
+});
+
+test('repeated steps merge into a count', () => {
+  const d = labels.describe(mcp('agen_create_gameobject'), {});
+  assert.deepEqual([d.text(1, false), d.text(24, true)], ['Creating an object', 'Created 24 objects']);
+  assert.equal(labels.describe('mcp__blender__render', {}).text(1, true), 'Used blender / render');
+});
+
+test('changes list each object once and keep its real name', () => {
+  const t = { objects: [], files: [] };
+  changes.merge(t, changes.collect(mcp('agen_create_gameobject'), { name: 'Tower' }, '{"instanceID":-5,"name":"Tower"}'));
+  changes.merge(t, changes.collect(mcp('agen_set_component_properties'), { target: '-5' }, '{}'));
+  changes.merge(t, changes.collect('Write', { file_path: 'Assets/A.cs' }, 'File created'));
+  changes.merge(t, changes.collect('Edit', { file_path: 'Assets/A.cs' }, 'ok'));
+  assert.deepEqual(t, { objects: [{ id: -5, name: 'Tower', verb: 'Added' }], files: [{ path: 'Assets/A.cs', verb: 'Created' }] });
+});
+
+test('pictures and PDFs are embedded, other files go by path, Unity objects by description', () => {
+  for (const f of ['p.png', 'd.pdf', 'n.txt']) fs.writeFileSync(path.join(cwd, f), f);
+  const c = toContent('hello', [
+    { kind: 'image', name: 'p.png', path: 'p.png' }, { kind: 'pdf', name: 'd.pdf', path: 'd.pdf' },
+    { kind: 'file', name: 'n.txt', path: 'n.txt' }, { kind: 'unity', name: 'Cube', text: 'Cube (instanceID 7)' },
+  ], { cwd });
+  assert.deepEqual(c.map((b) => b.type), ['image', 'document', 'text']);
+  assert.match(c[2].text, /^hello[\s\S]*n\.txt[\s\S]*instanceID 7/);
+});
+
+test('attachments outside the project, missing, or too many are refused with a reason', () => {
+  assert.throws(() => toContent('', [{ kind: 'file', name: 'x', path: '../x' }], { cwd }), /outside your project/);
+  assert.throws(() => toContent('', [{ kind: 'file', name: 'x', path: 'gone.txt' }], { cwd }), /no longer there/);
+  assert.throws(() => toContent('', Array(11).fill({ kind: 'unity', name: 'x' }), { cwd }), /up to 10/);
+});
+
+test('a search pattern cannot reach outside the project, and odd tool input does no harm', () => {
+  const at = (tool, input) => decide(tool, input, { mode: 'ask', cwd: process.cwd(), allowed: new Set() }).allow;
+  assert.equal(at('Glob', { pattern: 'Assets/**/*.cs' }), true);
+  assert.equal(at('Grep', { pattern: '../x', glob: '*.cs' }), true); // Grep's pattern is text to look for, not a path
+  assert.equal(at('Glob', { pattern: '../**' }), false);
+  assert.equal(at('Glob', { pattern: 'C:/Users/**' }), false);
+  assert.equal(at('Grep', { pattern: 'x', glob: '../../*' }), false);
+  assert.equal(typeof labels.describe('mcp__agenlink__agen_manage_asset', { action: 'constructor' }).text(1, true), 'string');
+});

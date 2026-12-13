@@ -1,0 +1,215 @@
+const assert = require('node:assert');
+const test = require('node:test');
+const fs = require('node:fs');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { encode, Decoder, T } = require('../protocol');
+
+const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agen-session-'));
+const hosts = [];
+test.after(async () => {
+  await Promise.all(hosts.map((h) => new Promise((r) => { if (h.exitCode !== null) r(); h.once('exit', r); h.kill(); })));
+  for (let i = 0; i < 50; i++) { // Windows keeps the folder locked until the last child has gone
+    try { fs.rmSync(cwd, { recursive: true, force: true }); return; } catch (_) { await new Promise((r) => setTimeout(r, 100)); }
+  }
+});
+let count = 0;
+
+async function host({ loggedIn = true, env = {}, config = {} } = {}) {
+  const file = path.join(cwd, `state${++count}.json`);
+  fs.writeFileSync(file, JSON.stringify({ loggedIn, email: loggedIn ? 'me@example.test' : '' }));
+  const child = spawn(process.execPath, [path.join(__dirname, '..', 'chat.js')], {
+    env: { ...process.env, FAKE_STATE: file, ...env, UBCHAT_TOKEN: 'secret', UBCHAT_CONFIG: JSON.stringify({ exe: process.execPath, exeArgs: [path.join(__dirname, '..', 'fixtures', 'fake-claude.js')], cwd, ...config }) },
+  });
+  hosts.push(child);
+  const port = await new Promise((r) => child.stdout.on('data', (d) => { const m = /UBCHAT_PORT=(\d+)/.exec(d); if (m) r(Number(m[1])); }));
+  return { port, state: () => JSON.parse(fs.readFileSync(file, 'utf8')) };
+}
+/** A tiny copy of what Unity does: apply events to a model. */
+function connect(port, token = 'secret') {
+  const c = { items: [], session: {}, rejected: null, closed: false, deltas: 0 };
+  const sock = net.connect(port, '127.0.0.1'), dec = new Decoder();
+  const waiters = [];
+  sock.on('connect', () => sock.write(encode(T.AUTH, Buffer.from(token))));
+  sock.on('error', () => {});
+  sock.on('close', () => { c.closed = true; check(); });
+  sock.on('data', (b) => {
+    for (const f of dec.push(b)) {
+      const e = JSON.parse(f.payload.toString());
+      if (e.t === 'snapshot') { c.items = e.items; c.session = e.session; }
+      else if (e.t === 'session') c.session = e.session;
+      else if (e.t === 'clear') c.items = [];
+      else if (e.t === 'rejected') c.rejected = e;
+      else if (e.t === 'delta') { c.deltas++; c.items.find((x) => x.id === e.id).text += e.text; }
+      else if (e.t === 'item') { const i = c.items.findIndex((x) => x.id === e.item.id); if (i < 0) c.items.push(e.item); else c.items[i] = e.item; }
+    }
+    check();
+  });
+  const check = () => { for (const w of [...waiters]) if (w.when()) { waiters.splice(waiters.indexOf(w), 1); clearTimeout(w.timer); w.resolve(); } };
+  c.until = (when, what) => new Promise((resolve, reject) => {
+    if (when()) { resolve(); return; }
+    waiters.push({ when, resolve, timer: setTimeout(() => reject(new Error(`timed out waiting for ${what || when}: ${JSON.stringify(c.session.phase)} ${JSON.stringify(c.items)}`)), 9000) });
+  });
+  c.phase = (p) => c.until(() => c.session.phase === p, p);
+  c.cmd = (o) => sock.write(encode(T.CHAT_CMD, Buffer.from(JSON.stringify(o))));
+  c.say = (text, attachments) => c.cmd({ t: 'send', text, attachments });
+  c.kinds = () => c.items.map((i) => i.kind);
+  c.find = (kind) => c.items.filter((i) => i.kind === kind);
+  c.close = () => sock.destroy();
+  return c;
+}
+async function ready(o) { const h = await host(o), c = connect(h.port); await c.phase('ready'); return { h, c }; }
+const ended = (c, n = 1) => c.until(() => c.find('turn').length === n && c.session.phase !== 'working', 'turn end');
+
+test('a reply streams in, and the account and current models are reported', async () => {
+  const { c } = await ready();
+  assert.equal(c.session.account.email, 'me@example.test');
+  assert.deepEqual(c.session.models.map((m) => m.id), ['default']);
+  c.say('hi'); await ended(c);
+  assert.ok(c.deltas > 0);
+  assert.deepEqual(c.kinds(), ['user', 'text', 'turn']);
+  assert.equal(c.items[1].text, 'Hello there friend');
+  assert.equal(c.session.title, 'hi');
+});
+test('scene edits go ahead without asking, merge into one step, and are listed as changes', async () => {
+  const { c } = await ready();
+  c.say('create'); await ended(c);
+  assert.deepEqual(c.kinds(), ['user', 'step', 'text', 'changes', 'turn']);
+  assert.deepEqual([c.items[1].label, c.items[1].status], ['Created 3 objects', 'ok']);
+  assert.deepEqual(c.items[3].objects.map((o) => o.name), ['A', 'B', 'C']);
+});
+test('an open approval survives a recompile and still works', async () => {
+  const { h, c } = await ready();
+  c.say('write'); await c.phase('waiting');
+  c.close();
+  const again = connect(h.port); await again.phase('waiting');
+  const card = again.find('ask')[0];
+  assert.deepEqual([card.title, card.status], ['Create One.cs?', 'open']);
+  again.cmd({ t: 'answer', id: card.id, allow: true });
+  await again.until(() => again.find('ask').length === 2, 'second card');
+  again.cmd({ t: 'answer', id: again.find('ask')[1].id, allow: true }); await ended(again);
+  assert.deepEqual(again.find('changes')[0].files.map((f) => f.verb), ['Created', 'Created']);
+});
+test('allow for this chat stops asking about files', async () => {
+  const { c } = await ready();
+  c.say('write'); await c.phase('waiting');
+  c.cmd({ t: 'answer', id: c.find('ask')[0].id, allow: true, forChat: true }); await ended(c);
+  assert.equal(c.find('ask').length, 1);
+});
+test('saying no writes nothing and lists no changes', async () => {
+  const { c } = await ready();
+  c.say('write'); await c.phase('waiting');
+  c.cmd({ t: 'answer', id: c.find('ask')[0].id, allow: false }); await ended(c);
+  assert.equal(c.find('ask')[0].status, 'denied'); assert.equal(c.find('step')[0].status, 'fail'); assert.equal(c.find('changes').length, 0);
+});
+test('stop works mid-reply and while an approval is open, and the chat carries on', async () => {
+  const { c } = await ready();
+  c.say('slow'); await c.until(() => c.find('text').length === 1, 'text');
+  c.cmd({ t: 'stop' }); await ended(c); assert.equal(c.find('turn')[0].status, 'stopped');
+  c.say('write'); await c.phase('waiting');
+  c.cmd({ t: 'stop' }); await ended(c, 2); assert.equal(c.find('ask')[0].status, 'denied');
+  await c.phase('ready'); c.say('hi'); await ended(c, 3); assert.equal(c.find('turn')[2].status, 'ok');
+});
+test('new chat during an approval clears everything', async () => {
+  const { c } = await ready();
+  c.say('write'); await c.phase('waiting');
+  c.cmd({ t: 'newChat' }); await c.until(() => c.items.length === 0 && c.session.phase === 'ready', 'fresh chat');
+  assert.equal(c.session.title, '');
+});
+test('a crash is reported, and restart continues the same conversation', async () => {
+  const { h, c } = await ready();
+  c.say('hi'); await ended(c);
+  c.say('crash'); await c.phase('error'); assert.equal(c.find('turn')[1].status, 'error');
+  c.cmd({ t: 'restart' }); await c.phase('ready');
+  const { args } = h.state(); assert.equal(args[args.indexOf('--resume') + 1], 'sess-1');
+  assert.equal(c.find('user').length, 2);
+});
+test('a CLI that dies while stopping does not take the next reply down with it', async () => {
+  const { c } = await ready({ config: { stopTimeout: 1200 } });
+  c.say('slow stopcrash'); await c.until(() => c.find('text').length === 1, 'text');
+  c.cmd({ t: 'stop' }); await c.phase('error');
+  c.cmd({ t: 'restart' }); await c.phase('ready');
+  c.say('slow'); await c.phase('working');
+  await new Promise((r) => setTimeout(r, 1800));
+  assert.equal(c.session.phase, 'working'); assert.equal(c.find('turn').length, 1);
+});
+test('restarting in the middle of a reply closes that reply', async () => {
+  const { c } = await ready();
+  c.say('write'); await c.phase('waiting');
+  c.cmd({ t: 'restart' }); await c.phase('ready');
+  assert.equal(c.find('turn')[0].status, 'error'); assert.equal(c.find('step')[0].status, 'fail'); assert.equal(c.find('ask')[0].status, 'denied');
+});
+test('the account cannot be switched in the middle of a reply', async () => {
+  const { c } = await ready();
+  c.say('slow'); await c.until(() => c.find('text').length === 1, 'text');
+  c.cmd({ t: 'signIn' }); await new Promise((r) => setTimeout(r, 300));
+  assert.equal(c.session.phase, 'working');
+});
+test('split characters and stray output lines do no harm', async () => {
+  const { c } = await ready();
+  c.say('split'); await ended(c); assert.equal(c.find('text')[0].text, 'Héllo 🎮');
+});
+test('full access stops asking without an unsafe launch flag', async () => {
+  const { h, c } = await ready();
+  c.cmd({ t: 'setMode', mode: 'full' }); await c.until(() => c.session.mode === 'full', 'full');
+  c.say('write'); await ended(c); assert.equal(c.find('ask').length, 0);
+  assert.ok(!h.state().args.some((a) => /dangerously|bypass/.test(a)));
+});
+test('full access is never restored at startup, and auto falls back to ask if unsupported', async () => {
+  assert.equal((await ready({ config: { mode: 'full' } })).c.session.mode, 'ask');
+  assert.equal((await ready({ config: { mode: 'auto' } })).c.session.mode, 'auto');
+  const { h, c } = await ready({ config: { mode: 'auto' }, env: { FAKE_NO_AUTO: '1' } });
+  assert.equal(c.session.mode, 'ask'); assert.equal(h.state().set_permission_mode, 'default');
+});
+test('model and effort changes reach the CLI', async () => {
+  const { h, c } = await ready();
+  c.cmd({ t: 'setModel', model: 'opus' }); c.cmd({ t: 'setEffort', effort: 'low' });
+  c.say('hi'); await ended(c);
+  assert.equal(h.state().set_model, 'opus'); assert.deepEqual(h.state().apply_flag_settings, { effortLevel: 'low' });
+});
+test('ask mode makes the CLI ask about every command, and only ask mode', async () => {
+  const { h, c } = await ready();
+  assert.deepEqual(h.state().apply_flag_settings.permissions.ask, ['Bash', 'PowerShell']);
+  c.cmd({ t: 'setMode', mode: 'auto' }); c.say('hi'); await ended(c);
+  assert.deepEqual(h.state().apply_flag_settings.permissions.ask, []);
+});
+test('a question card passes the answer back', async () => {
+  const { c } = await ready();
+  c.say('question'); await c.phase('waiting');
+  c.cmd({ t: 'reply', id: c.find('question')[0].id, answers: { 'Which colour?': 'Blue' } }); await ended(c);
+  assert.equal(c.find('text')[0].text, 'You chose Blue');
+});
+test('the AI is told when its changes were undone, without it showing in the chat', async () => {
+  const { h, c } = await ready();
+  c.cmd({ t: 'send', text: 'hi', news: 'Undone.' }); await ended(c);
+  assert.match(JSON.stringify(h.state().lastContent), /From Agen-Link\] Undone/); assert.equal(c.find('user')[0].text, 'hi');
+});
+test('a bad attachment is refused and the message is handed back', async () => {
+  const { c } = await ready();
+  c.say('look', [{ kind: 'file', name: 'x.txt', path: 'gone.txt' }]); await c.until(() => c.rejected, 'rejection');
+  assert.equal(c.rejected.text, 'look'); assert.match(c.rejected.message, /no longer there/); assert.equal(c.items.length, 0);
+});
+test('sign out, then sign in as someone else, including a wrong code', async () => {
+  const { h, c } = await ready();
+  c.say('hi'); await ended(c);
+  c.cmd({ t: 'signOut' }); await c.phase('signedOut'); assert.equal(c.items.length, 0); assert.equal(h.state().loggedIn, false);
+  c.cmd({ t: 'signIn' }); await c.until(() => c.session.login && c.session.login.url, 'link'); assert.equal(c.session.login.url, 'https://example.test/oauth?x=1');
+  c.cmd({ t: 'signInCode', code: 'bad' }); await c.phase('signedOut'); assert.match(c.session.error, /didn't finish/);
+  c.cmd({ t: 'signIn', email: 'other@example.test' }); await c.until(() => c.session.login && c.session.login.url, 'link');
+  c.cmd({ t: 'signInCode', code: 'good' }); await c.phase('ready'); assert.equal(c.session.account.email, 'other@example.test');
+});
+test('cancelling a switch keeps the current account and chat', async () => {
+  const { c } = await ready();
+  c.say('hi'); await ended(c);
+  c.cmd({ t: 'signIn' }); await c.phase('signingIn'); c.cmd({ t: 'cancelSignIn' }); await c.phase('ready');
+  assert.equal(c.session.account.email, 'me@example.test'); assert.equal(c.items.length, 3);
+});
+test('starting signed out, or being signed out mid-chat, asks to sign in', async () => {
+  const c = connect((await host({ loggedIn: false })).port); await c.phase('signedOut');
+  const b = (await ready()).c; b.say('signedout'); await b.phase('signedOut');
+});
+test('a wrong token gets nothing', async () => {
+  const c = connect((await host()).port, 'wrong'); await c.until(() => c.closed, 'close'); assert.deepEqual(c.session, {});
+});

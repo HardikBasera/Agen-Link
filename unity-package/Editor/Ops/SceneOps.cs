@@ -25,6 +25,7 @@ namespace AgenLink.Ops
                     string path = string.IsNullOrEmpty(p.path) ? active.path : p.path;
                     if (string.IsNullOrEmpty(path))
                         throw new Exception("the active scene is untitled — pass a path like 'Assets/Scenes/Main.unity'");
+                    if (!string.IsNullOrEmpty(p.path)) PrepareScenePath(p.path);
                     bool ok = string.IsNullOrEmpty(p.path)
                         ? EditorSceneManager.SaveScene(active)
                         : EditorSceneManager.SaveScene(active, p.path);
@@ -43,6 +44,7 @@ namespace AgenLink.Ops
                 {
                     RequireEditMode();
                     GuardUnsaved(p.force);
+                    if (!string.IsNullOrEmpty(p.path)) PrepareScenePath(p.path); // before the open scene is replaced
                     Scene s = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects,
                         p.additive ? NewSceneMode.Additive : NewSceneMode.Single);
                     string savedPath = null;
@@ -57,6 +59,14 @@ namespace AgenLink.Ops
                 default:
                     throw new Exception("manage_scene action must be 'save', 'open', or 'create'");
             }
+        }
+
+        /// <summary>Unity refuses to save into a folder that does not exist, so a bad path must fail before anything is closed.</summary>
+        internal static void PrepareScenePath(string path)
+        {
+            if (!path.StartsWith("Assets/") || path.Contains("..") || !path.EndsWith(".unity"))
+                throw new Exception("scene path must look like 'Assets/Scenes/Main.unity', got '" + path + "'");
+            AssetOps.EnsureParentFolder(path);
         }
 
         /// <summary>Loaded scenes for get_project_info.</summary>

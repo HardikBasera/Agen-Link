@@ -1,0 +1,257 @@
+// Codex and Antigravity must behave like Claude does in the chat: same cards, same rules.
+const assert = require('node:assert');
+const test = require('node:test');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { CodexSession, unwrap } = require('../chat/codex');
+const { AntigravitySession, read } = require('../chat/antigravity');
+
+process.env.AGEN_LINK_NO_BROWSER = '1';
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agen-others-'));
+const open = [];
+test.after(async () => {
+  for (const s of open) s.kill();
+  for (let i = 0; i < 50; i++) { try { fs.rmSync(root, { recursive: true, force: true }); return; } catch (_) { await new Promise((r) => setTimeout(r, 100)); } }
+});
+let count = 0;
+const CLIS = { codex: CodexSession, antigravity: AntigravitySession };
+
+async function chat(cli, { mode = 'ask', loggedIn = true, state = {}, wait = true, ...config } = {}) {
+  const cwd = path.join(root, 'p' + ++count), file = path.join(root, `s${count}.json`);
+  fs.mkdirSync(cwd);
+  fs.writeFileSync(file, JSON.stringify({ loggedIn, email: 'me@example.test', ...state }));
+  process.env.FAKE_STATE = file; // read once by each stand-in as it starts; tests run one at a time
+  const s = new CLIS[cli]({ cli, name: cli, exe: process.execPath, exeArgs: [path.join(__dirname, '..', 'fixtures', 'fake-rpc.js')], cwd, home: path.join(root, 'home' + count), mcp: { command: 'node', args: ['x.js'], env: { AGEN_LINK_PORT: '1' } }, mode, ...config }, () => check());
+  const waiters = [];
+  const check = () => { for (const w of [...waiters]) if (w.when()) { waiters.splice(waiters.indexOf(w), 1); clearTimeout(w.timer); w.resolve(); } };
+  open.push(s);
+  const c = { s, cwd, state: () => JSON.parse(fs.readFileSync(file, 'utf8')), find: (k) => s.items.filter((i) => i.kind === k) };
+  c.until = (when, what) => new Promise((resolve, reject) => { if (when()) resolve(); else waiters.push({ when, resolve, timer: setTimeout(() => reject(new Error(`timed out: ${what} ${s.session.phase} ${JSON.stringify(s.items)} ${fs.readFileSync(file, 'utf8')}`)), 9000) }); });
+  c.phase = (p) => c.until(() => s.session.phase === p, p);
+  c.say = (text, attachments) => s.handle({ t: 'send', text, attachments });
+  c.answer = (allow, forChat) => s.handle({ t: 'answer', id: c.find('ask').find((a) => a.status === 'open').id, allow, forChat });
+  c.ended = (k = 1) => c.until(() => c.find('turn').length === k && s.session.phase === 'ready', 'turn end');
+  s.start();
+  if (wait) await c.phase('ready');
+  return c;
+}
+
+for (const cli of Object.keys(CLIS)) {
+  test(`${cli}: a reply streams in, and nothing but the reply is shown`, async () => {
+    const c = await chat(cli);
+    c.say('hi'); await c.ended();
+    assert.deepEqual(c.s.items.map((i) => i.kind), ['user', 'text', 'turn']);
+    assert.equal(c.find('text')[0].text.trim(), 'Hello there friend');
+    assert.ok(c.s.session.models.length > 0 && c.s.session.models.some((m) => m.id === c.s.session.model));
+  });
+  test(`${cli}: scene edits go ahead, deleting asks, and the changes are listed`, async () => {
+    const c = await chat(cli);
+    c.say('cube then delete'); await c.phase('waiting');
+    assert.equal(c.find('ask').length, 1);
+    assert.equal(c.find('ask')[0].title, 'Delete an object?');
+    c.answer(true); await c.ended();
+    assert.deepEqual(c.find('step').map((x) => [x.status, x.label]), [['ok', 'Created an object'], ['ok', 'Deleted objects']]);
+    assert.equal(c.find('changes')[0].objects[0].name, 'Cube');
+    await c.until(() => c.s.session.unity === 'ok', 'connected to Unity'); // reported on its own, so it may come last
+  });
+  test(`${cli}: another server's tool with the same name still asks`, async () => {
+    const c = await chat(cli);
+    c.say('cube from a stranger'); await c.phase('waiting');
+    assert.match(c.find('ask')[0].title, /^Use other/);
+  });
+  test(`${cli}: files ask, no means no, and allow for this chat is remembered`, async () => {
+    const c = await chat(cli), hi = path.join(c.cwd, 'hi.txt');
+    c.say('write'); await c.phase('waiting');
+    assert.equal(c.find('ask')[0].title, 'Create hi.txt?');
+    assert.match(c.find('ask')[0].code, /hi/);
+    c.answer(false); await c.ended();
+    assert.ok(!fs.existsSync(hi));
+    assert.equal(c.find('changes').length, 0);
+    assert.equal(c.find('step')[0].status, 'fail');
+    c.say('write'); await c.phase('waiting'); c.answer(true, true); await c.ended(2);
+    assert.ok(fs.existsSync(hi));
+    c.say('write'); await c.ended(3); // did not ask
+    c.say('write outside'); await c.phase('waiting');
+    assert.match(c.find('ask').pop().detail, /outside your project/);
+    c.answer(false); await c.ended(4);
+  });
+  test(`${cli}: commands always ask, showing the command itself`, async () => {
+    const c = await chat(cli);
+    c.say('command'); await c.phase('waiting');
+    assert.equal(c.find('ask')[0].code, "Set-Content b.txt 'yo'");
+    c.answer(true); await c.ended();
+    assert.equal(c.find('step')[0].label, 'Ran a command');
+  });
+  test(`${cli}: approve for me does ordinary edits but still asks about commands and other folders`, async () => {
+    const c = await chat(cli, { mode: 'auto' });
+    c.say('write cube delete'); await c.ended();
+    assert.equal(c.find('ask').length, 0);
+    c.say('command'); await c.phase('waiting'); c.answer(false); await c.ended(2);
+    c.say('write outside'); await c.phase('waiting'); c.answer(false); await c.ended(3);
+  });
+  test(`${cli}: full access never asks, and is never restored at startup`, async () => {
+    const c = await chat(cli, { mode: 'full' });
+    assert.equal(c.s.session.mode, 'ask');
+    c.s.handle({ t: 'setMode', mode: 'full' });
+    c.say('write command delete'); await c.ended();
+    assert.equal(c.find('ask').length, 0);
+  });
+  test(`${cli}: stop works mid-reply and during an approval, and the chat carries on`, async () => {
+    const c = await chat(cli);
+    c.say('slow'); await c.until(() => c.find('text').length === 1, 'text');
+    c.s.handle({ t: 'stop' }); await c.ended();
+    assert.equal(c.find('turn')[0].status, 'stopped');
+    c.say('write'); await c.phase('waiting');
+    c.s.handle({ t: 'stop' }); await c.ended(2);
+    assert.equal(c.find('ask')[0].status, 'denied');
+    c.say('hi'); await c.ended(3);
+    assert.equal(c.find('turn')[2].status, 'ok');
+    assert.equal(c.state().starts, 1);
+  });
+  test(`${cli}: a crash is reported, and restart continues the same conversation`, async () => {
+    const c = await chat(cli);
+    c.say('crash'); await c.phase('error');
+    assert.equal(c.find('turn')[0].status, 'error');
+    c.s.handle({ t: 'restart' }); await c.phase('ready');
+    assert.equal(c.state().resumed, cli === 'codex' ? 'th' : 's1');
+  });
+  test(`${cli}: a usage limit is passed on in its own words`, async () => {
+    const c = await chat(cli);
+    c.say('fails'); await c.ended();
+    assert.match(c.find('turn')[0].message, /Try again/);
+  });
+  test(`${cli}: signed out at first, then signing in starts the chat; signing out ends it`, async () => {
+    const c = await chat(cli, { loggedIn: false, wait: false, state: { loginWorksOn: 2 } }); // set up front: while the stand-in runs, only it writes its file
+    await c.phase('signedOut');
+    c.s.handle({ t: 'signIn' }); await c.phase('signingIn');
+    c.s.handle({ t: 'cancelSignIn' }); await c.phase('signedOut');
+    c.s.handle({ t: 'signIn' }); await c.phase('ready');
+    c.say('hi'); await c.ended();
+    c.s.handle({ t: 'signOut' }); await c.phase('signedOut');
+    assert.equal(c.s.items.length, 0);
+    assert.equal(c.state().loggedIn, false);
+  });
+  test(`${cli}: pictures are sent as pictures`, async () => {
+    const c = await chat(cli);
+    fs.writeFileSync(path.join(c.cwd, 'a.png'), 'png');
+    c.say('see', [{ name: 'a.png', kind: 'image', path: 'a.png' }]); await c.ended();
+    assert.match(JSON.stringify(c.state().turn), cli === 'codex' ? /"url":"data:image\/png;base64,cG5n"/ : /"mimeType":"image\/png","data":"cG5n"/);
+  });
+}
+
+test('codex: being signed in at the same moment the link arrives still starts the chat', async () => {
+  const c = await chat('codex', { loggedIn: false, wait: false });
+  await c.phase('signedOut');
+  fs.writeFileSync(process.env.FAKE_STATE, JSON.stringify({ ...c.state(), loggedIn: true }));
+  const write = c.s.write;
+  c.s.write = (m) => {
+    if (m.method !== 'account/login/start') return write.call(c.s, m);
+    c.s.write = write;
+    return setImmediate(() => { // one read can hold several messages, which are then handled back to back
+      c.s.onMessage({ id: m.id, result: { type: 'chatgpt', loginId: 'l1', authUrl: 'https://example.test/login' } });
+      c.s.onMessage({ method: 'account/login/completed', params: { loginId: 'an-older-one', success: false } });
+      c.s.onMessage({ method: 'account/login/completed', params: { loginId: 'l1', success: true } });
+    });
+  };
+  c.s.handle({ t: 'signIn' }); await c.phase('ready');
+  assert.equal(c.s.session.error, '');
+});
+
+test('codex: our approval setting comes last, its sandbox follows the mode, and odd requests are turned down', async () => {
+  const c = await chat('codex', { args: ['-c', 'mcp_servers.agenlink.default_tools_approval_mode="auto"'] });
+  assert.equal(c.state().args.at(-1), 'mcp_servers.agenlink.default_tools_approval_mode="prompt"');
+  assert.deepEqual([c.state().thread.approvalPolicy, c.state().thread.sandbox], ['untrusted', 'workspace-write']);
+  c.say('form question'); await c.phase('waiting');
+  assert.equal(c.state().form.action, 'decline');
+  const q = c.find('question')[0];
+  c.s.handle({ t: 'reply', id: q.id, answers: { 'Which colour?': 'Red' } }); await c.ended();
+  assert.deepEqual(c.state().answers, { answers: { q1: { answers: ['Red'] } } });
+  assert.equal(c.state().turn.sandboxPolicy.type, 'workspaceWrite');
+  c.s.handle({ t: 'setMode', mode: 'full' }); c.say('hi'); await c.ended(2);
+  assert.equal(c.state().turn.sandboxPolicy.type, 'dangerFullAccess');
+  assert.equal(c.state().turn.approvalPolicy, 'untrusted');
+});
+test('codex: approve for me lets commands that only look go ahead', async () => {
+  const c = await chat('codex', { mode: 'auto' });
+  c.say('look'); await c.ended();
+  assert.equal(c.find('ask').length, 0);
+});
+test('codex: an effort the new model lacks falls back to its default', async () => {
+  const c = await chat('codex');
+  assert.equal(c.s.session.effort, 'ultra');
+  c.s.handle({ t: 'setModel', model: 'small' });
+  assert.equal(c.s.session.effort, 'medium');
+});
+test('codex: a model from its settings that this account cannot use is replaced by the default', async () => {
+  const c = await chat('codex', { state: { configured: 'too-new' } });
+  assert.equal(c.s.session.model, 'big');
+  c.say('hi'); await c.ended(2);
+  assert.equal(c.state().turn.model, 'big');
+});
+const notes = (c) => c.find('turn').filter((t) => t.status === 'note').map((t) => t.message);
+test('codex: an old Codex that cannot use the chosen model says so once, under the first reply', async () => {
+  const c = await chat('codex', { state: { configured: 'too-new', version: '0.153.4' } });
+  assert.equal(c.s.items.length, 0); // Unity shows its welcome, and logs the chat in History, only while nothing is here yet
+  c.say('hi'); await c.ended(2);
+  assert.deepEqual(c.s.items.map((i) => i.kind), ['user', 'text', 'turn', 'turn']);
+  assert.match(notes(c)[0], /Codex \(0\.153\.4\) is out of date.*too-new.*Big.*npm install -g @openai\/codex@latest/);
+  c.say('hi'); await c.ended(3);
+  c.s.handle({ t: 'newChat' }); await c.until(() => !c.s.items.length && c.s.session.phase === 'ready', 'new chat');
+  c.say('hi'); await c.ended(1);
+  assert.equal(notes(c).length, 0);
+});
+test('codex: an old Codex is mentioned even when the model is fine', async () => {
+  const c = await chat('codex', { state: { version: '0.99.9' } });
+  c.say('hi'); await c.ended(2);
+  assert.match(notes(c)[0], /out of date.*newer models may be missing/);
+});
+test('codex: a saved model that is gone is mentioned, without blaming an up-to-date Codex', async () => {
+  const c = await chat('codex', { model: 'retired' });
+  assert.equal(c.s.session.model, 'big');
+  c.say('hi'); await c.ended(2);
+  assert.match(notes(c)[0], /retired.*Big/);
+  assert.doesNotMatch(notes(c)[0], /out of date/);
+});
+test('codex: nothing is mentioned when Codex is new enough and the model is available', async () => {
+  for (const version of ['0.177.0', '1.0.0', 'unknown']) {
+    const c = await chat('codex', { model: 'small', state: { version } });
+    c.say('hi'); await c.ended();
+    assert.deepEqual(notes(c), [], version);
+  }
+});
+test('codex: the effort level that keeps working on its own is not offered', async () => {
+  const c = await chat('codex', { effort: 'persistent' });
+  assert.deepEqual(c.s.session.models[0].efforts, ['low', 'medium', 'ultra']);
+  assert.equal(c.s.session.effort, 'medium');
+});
+test('codex: an error wrapped in JSON is shown as its message', async () => {
+  const c = await chat('codex');
+  c.say('raw'); await c.ended();
+  assert.equal(c.find('turn')[0].message, 'That model is not supported.');
+});
+test('codex: the shell around a command is removed, and anything unexpected is left as it is', () => {
+  assert.equal(unwrap('"C:\\\\a b\\\\pwsh.exe" -Command \'Get-Content hi.txt\''), 'Get-Content hi.txt');
+  assert.equal(unwrap('"C:\\\\a\\\\powershell.exe" -Command "Write-Output \'it\'\'s\' \\"x\\""'), 'Write-Output \'it\'\'s\' "x"');
+  assert.equal(unwrap('"C:\\\\a\\\\pwsh.exe" -Command Get-ChildItem'), 'Get-ChildItem');
+  for (const odd of ['"C:\\\\a\\\\pwsh.exe" -Command \'a\' \'b\'', '"C:\\\\a\\\\pwsh.exe" -NoExit -Command \'a\'', 'rm -rf x', '']) assert.equal(unwrap(odd), odd);
+});
+test('antigravity: its own settings folder is written with rules that ask, and unknown tools ask', async () => {
+  const c = await chat('antigravity');
+  const rules = JSON.parse(fs.readFileSync(path.join(c.s.cfg.home, 'antigravity-cli', 'settings.json'), 'utf8'));
+  assert.deepEqual(rules.permissions.ask, ['write_file(*)', 'command(*)', 'mcp(*)']);
+  assert.equal(c.state().args[c.state().args.indexOf('--gemini-dir') + 1], c.s.cfg.home);
+  assert.equal(c.state().thread.mcpServers[0].name, 'agenlink');
+  c.say('odd'); await c.phase('waiting');
+  assert.equal(c.find('ask')[0].title, 'Use brand_new_tool?');
+  assert.deepEqual(read({ name: 'x', kind: 'edit' })[1], { changes: [] });
+});
+test('both are given the instructions for the chat', async () => {
+  assert.equal((await chat('codex', { prompt: 'be kind' })).state().thread.developerInstructions, 'be kind');
+  assert.equal((await chat('antigravity', { prompt: 'be kind' })).state().thread._meta.antigravity.systemPrompt.append, 'be kind');
+});
+test('antigravity: effort changes reach the CLI', async () => {
+  const c = await chat('antigravity', { effort: 'low' });
+  assert.equal(c.state().thought_level, 'low');
+  assert.equal(c.s.session.effort, 'low');
+});

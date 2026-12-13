@@ -125,7 +125,7 @@ namespace AgenLink.Ops
         }
 
         /// <summary>Create any missing folders in an asset path's parent chain (AssetDatabase-aware).</summary>
-        private static void EnsureParentFolder(string assetPath)
+        internal static void EnsureParentFolder(string assetPath)
         {
             int slash = assetPath.LastIndexOf('/');
             if (slash < 0) return;

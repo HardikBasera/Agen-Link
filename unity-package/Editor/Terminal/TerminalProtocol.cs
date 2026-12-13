@@ -7,6 +7,7 @@ namespace AgenLink.Terminal
     internal static class TerminalProtocol
     {
         public const byte AUTH = 0x00, INPUT = 0x01, RESIZE = 0x02, PING = 0x03;
+        public const byte CHAT_CMD = 0x10, CHAT_EVT = 0x90; // pty-host/chat.js: UTF-8 JSON
         public const byte HELLO = 0x80, OUTPUT = 0x81, EXIT = 0x82, PONG = 0x83;
 
         public struct Frame { public byte Type; public byte[] Payload; }

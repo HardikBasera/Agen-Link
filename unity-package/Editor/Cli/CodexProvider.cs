@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using Newtonsoft.Json.Linq;
 using UnityEngine;
 using AgenLink.History;
 using AgenLink.Terminal;
@@ -23,6 +24,14 @@ namespace AgenLink.Cli
 
         public override string Id => "codex";
         public override string DisplayName => "Codex";
+        public override string ChatName => "ChatGPT";
+        public override string SignOutNote => "Also signs out Codex in the terminal and the Codex app";
+        public override JObject BuildChatConfig()
+        {
+            JObject config = base.BuildChatConfig();
+            config["prompt"] = ChatPrompt;
+            return config;
+        }
         public override string SettingsHeading => "Codex CLI";
         public override string ExeFileName => "codex.exe";
         public override string AutoDetectHint =>

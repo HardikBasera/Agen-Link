@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Chat view.** A beginner-friendly alternative to the Terminal, for Claude, ChatGPT (Codex) and Gemini (Antigravity), each with its own colours: streamed replies, approval cards in
+  plain English, model and effort, account switching, a "What changed" card, and attachments by paste, drop or menu
+  (pictures, PDFs, Word documents, other files, Unity objects). New installs start in Chat; existing users keep the
+  Terminal and can switch in **Settings ▸ View**. The conversation lives in a small local helper
+  (`pty-host/chat.js`, 127.0.0.1 with a token, no new dependencies), so script recompiles and play mode don't
+  interrupt a reply.
+  When Codex is too old to offer the newest models, or a chosen model isn't available and another is used instead,
+  the chat says so.
+- **Undo scene changes** for the latest reply in Chat, as a single step in Unity's own history.
+
+### Fixed
+- `agen_manage_scene` `create` and `save` failed when the target folder didn't exist, and `create` had already closed
+  the open scene by then. The folder is now created, and a bad path is refused before anything is closed.
+- Ctrl+Z after running the package's own EditMode tests could bring test objects back into the open scene.
+
 ### Security
 - Dependency updates clearing all 27 open advisories in `mcp-server` (1 critical, 6 high, 14 medium,
   6 low). Direct: **`@modelcontextprotocol/sdk`** 1.30.0 → 1.32.2 and **`zod`** 4.5.4 → 4.6.7, with

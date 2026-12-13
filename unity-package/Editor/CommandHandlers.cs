@@ -96,6 +96,7 @@ namespace AgenLink
                     return Error(req?.id, "Missing or invalid command");
                 id = req.id;
                 var p = req.@params ?? new RequestParams();
+                Chat.ChatUndo.OnCommand(req.command, p.action);
                 string data = DispatchData(req.command, p, line);
                 return new JObj().S("id", id).B("ok", true).Raw("data", data).Build();
             }
@@ -121,7 +122,10 @@ namespace AgenLink
 
                 // execute_code compiles on a background pass and finishes on a later editor frame.
                 if (req.command == "execute_code")
+                {
+                    Chat.ChatUndo.OnCommand(req.command, "");
                     spansFrames = () => Ops.CodeExecutor.ExecuteAsync(p.code ?? "");
+                }
                 // A play-mode screenshot is only written by Unity at the end of a frame, so it finishes on a
                 // later one too; every other capture completes inline and is wrapped in a done Task.
                 else if (req.command == "capture_screenshot")

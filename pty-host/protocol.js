@@ -1,4 +1,5 @@
 const T = { AUTH: 0x00, INPUT: 0x01, RESIZE: 0x02, PING: 0x03,
+            CHAT_CMD: 0x10, CHAT_EVT: 0x90, // chat.js: UTF-8 JSON
             HELLO: 0x80, OUTPUT: 0x81, EXIT: 0x82, PONG: 0x83 };
 
 function encode(type, payload) {

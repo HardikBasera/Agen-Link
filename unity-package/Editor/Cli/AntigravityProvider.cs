@@ -16,6 +16,7 @@ namespace AgenLink.Cli
     {
         public override string Id => "antigravity";
         public override string DisplayName => "Antigravity";
+        public override string ChatName => "Gemini";
         public override string SettingsHeading => "Antigravity CLI (agy)";
         public override string ExeFileName => "agy.exe";
         public override string AutoDetectHint =>
@@ -64,6 +65,33 @@ namespace AgenLink.Cli
             }
             catch (Exception e) { TerminalConfigBuilder.ReportMcpFailure(e.Message); }
             return new List<string>();
+        }
+
+        /// <summary>
+        /// The chat keeps Antigravity's settings in a folder of its own and hands it the Unity connection directly, so
+        /// unlike the Terminal it neither changes nor depends on the shared ~/.gemini files (see pty-host/chat/antigravity.js).
+        /// </summary>
+        public override JObject BuildChatConfig()
+        {
+            var config = new JObject
+            {
+                ["prompt"] = ChatPrompt,
+                ["home"] = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgenLink", "antigravity"),
+            };
+            string server = ConfigBuilder.ResolveMcpServerPath();
+            if (server != null)
+                config["mcp"] = new JObject
+                {
+                    ["command"] = "node",
+                    ["args"] = new JArray(server.Replace("\\", "/")),
+                    ["env"] = new JObject
+                    {
+                        ["AGEN_LINK_PORT"] = BridgeSettings.Port.ToString(),
+                        ["AGEN_LINK_PROJECT_ROOT"] = ConfigBuilder.ProjectRoot().Replace("\\", "/"),
+                        ["AGEN_LINK_CLI"] = Id,
+                    },
+                };
+            return config;
         }
 
         /// <summary>

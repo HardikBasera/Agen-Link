@@ -57,8 +57,33 @@ public class OpsTests
     [TearDown]
     public void TearDown()
     {
-        foreach (GameObject go in _cleanup) if (go != null) UnityEngine.Object.DestroyImmediate(go);
+        foreach (GameObject go in _cleanup)
+        {
+            if (go == null) continue;
+            // Left in the history, the next Ctrl+Z in the user's scene would bring the fixture back.
+            foreach (Component c in go.GetComponents<Component>()) if (c != null) Undo.ClearUndo(c);
+            Undo.ClearUndo(go);
+            UnityEngine.Object.DestroyImmediate(go);
+        }
         _cleanup.Clear();
+    }
+
+    [TestCase("Scenes/Main.unity")]
+    [TestCase("Assets/../Main.unity")]
+    [TestCase("Assets/Main")]
+    public void SceneOps_RefusesABadPathBeforeTouchingTheOpenScene(string path) =>
+        Assert.Throws<System.Exception>(() => SceneOps.PrepareScenePath(path));
+
+    [Test]
+    public void SceneOps_CreatesAMissingFolder()
+    {
+        const string root = "Assets/OpsSceneFolderTest";
+        try
+        {
+            SceneOps.PrepareScenePath(root + "/Deep/New.unity");
+            Assert.IsTrue(AssetDatabase.IsValidFolder(root + "/Deep"));
+        }
+        finally { AssetDatabase.DeleteAsset(root); }
     }
 
     private GameObject Track(GameObject go) { _cleanup.Add(go); return go; }

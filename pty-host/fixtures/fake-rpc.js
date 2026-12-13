@@ -1,5 +1,5 @@
 // Stand-in for `codex app-server` and `agy acp`, replaying the message shapes recorded from the real ones
-// (codex-cli 0.153.4, agy 1.5.30). What the user says picks what happens.
+// (codex-cli 0.177.4, agy 1.5.30). What the user says picks what happens.
 const fs = require('node:fs');
 const path = require('node:path');
 const codex = process.argv.includes('app-server');
@@ -60,12 +60,12 @@ async function codexTurn(text, params) {
 }
 const model = (id, name, efforts, isDefault) => ({ id, model: id, displayName: name, description: '', hidden: false, isDefault, defaultReasoningEffort: 'medium', supportedReasoningEfforts: efforts.map((reasoningEffort) => ({ reasoningEffort })) });
 const CODEX = {
-  initialize: () => ({}),
+  initialize: () => ({ userAgent: `agen-link/${state().version || '0.177.4'} (Windows 10.0; x86_64) vscode/1.107.0 (agen-link; 1)` }),
   'account/read': () => ({ account: state().loggedIn ? { type: 'chatgpt', email: state().email, planType: 'plus' } : null, requiresOpenaiAuth: true }),
   'account/login/start': () => { login = 'l' + n++; save({ login }); if (++logins === state().loginWorksOn) setTimeout(() => { save({ loggedIn: true, email: 'new@example.test' }); note('account/login/completed', { loginId: login, success: true, error: null }); }, 50); return { type: 'chatgpt', loginId: login, authUrl: 'https://example.test/login' }; },
   'account/login/cancel': (p) => { save({ cancelled: p.loginId }); return {}; },
   'account/logout': () => { save({ loggedIn: false }); return {}; },
-  'model/list': () => ({ data: [model('big', 'Big', ['low', 'medium', 'ultra'], true), model('small', 'Small', ['low', 'medium'], false)] }),
+  'model/list': () => ({ data: [model('big', 'Big', ['low', 'medium', 'ultra', 'persistent'], true), model('small', 'Small', ['low', 'medium'], false)] }),
   'thread/start': (p) => { save({ thread: p }); setTimeout(() => note('mcpServer/startupStatus/updated', { threadId: 'th', name: 'agenlink', status: 'ready' }), 5); return { thread: { id: 'th' }, model: p.model || state().configured || 'big', reasoningEffort: 'ultra' }; },
   'thread/resume': (p) => { save({ resumed: p.threadId }); return { thread: { id: p.threadId }, model: p.model || 'big', reasoningEffort: 'ultra' }; },
   'turn/start': (p) => { stopped = false; setImmediate(() => codexTurn(p.input[p.input.length - 1].text, p)); return { turn: { id: 'tu' + (turns + 1) } }; },

@@ -186,8 +186,44 @@ test('codex: an effort the new model lacks falls back to its default', async () 
 test('codex: a model from its settings that this account cannot use is replaced by the default', async () => {
   const c = await chat('codex', { state: { configured: 'too-new' } });
   assert.equal(c.s.session.model, 'big');
-  c.say('hi'); await c.ended();
+  c.say('hi'); await c.ended(2);
   assert.equal(c.state().turn.model, 'big');
+});
+const notes = (c) => c.find('turn').filter((t) => t.status === 'note').map((t) => t.message);
+test('codex: an old Codex that cannot use the chosen model says so once, under the first reply', async () => {
+  const c = await chat('codex', { state: { configured: 'too-new', version: '0.153.4' } });
+  assert.equal(c.s.items.length, 0); // Unity shows its welcome, and logs the chat in History, only while nothing is here yet
+  c.say('hi'); await c.ended(2);
+  assert.deepEqual(c.s.items.map((i) => i.kind), ['user', 'text', 'turn', 'turn']);
+  assert.match(notes(c)[0], /Codex \(0\.153\.4\) is out of date.*too-new.*Big.*npm install -g @openai\/codex@latest/);
+  c.say('hi'); await c.ended(3);
+  c.s.handle({ t: 'newChat' }); await c.until(() => !c.s.items.length && c.s.session.phase === 'ready', 'new chat');
+  c.say('hi'); await c.ended(1);
+  assert.equal(notes(c).length, 0);
+});
+test('codex: an old Codex is mentioned even when the model is fine', async () => {
+  const c = await chat('codex', { state: { version: '0.99.9' } });
+  c.say('hi'); await c.ended(2);
+  assert.match(notes(c)[0], /out of date.*newer models may be missing/);
+});
+test('codex: a saved model that is gone is mentioned, without blaming an up-to-date Codex', async () => {
+  const c = await chat('codex', { model: 'retired' });
+  assert.equal(c.s.session.model, 'big');
+  c.say('hi'); await c.ended(2);
+  assert.match(notes(c)[0], /retired.*Big/);
+  assert.doesNotMatch(notes(c)[0], /out of date/);
+});
+test('codex: nothing is mentioned when Codex is new enough and the model is available', async () => {
+  for (const version of ['0.177.0', '1.0.0', 'unknown']) {
+    const c = await chat('codex', { model: 'small', state: { version } });
+    c.say('hi'); await c.ended();
+    assert.deepEqual(notes(c), [], version);
+  }
+});
+test('codex: the effort level that keeps working on its own is not offered', async () => {
+  const c = await chat('codex', { effort: 'persistent' });
+  assert.deepEqual(c.s.session.models[0].efforts, ['low', 'medium', 'ultra']);
+  assert.equal(c.s.session.effort, 'medium');
 });
 test('codex: an error wrapped in JSON is shown as its message', async () => {
   const c = await chat('codex');

@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Terminal and can switch in **Settings ▸ View**. The conversation lives in a small local helper
   (`pty-host/chat.js`, 127.0.0.1 with a token, no new dependencies), so script recompiles and play mode don't
   interrupt a reply.
+  When Codex is too old to offer the newest models, or a chosen model isn't available and another is used instead,
+  the chat says so.
 - **Undo scene changes** for the latest reply in Chat, as a single step in Unity's own history.
 
 ### Fixed

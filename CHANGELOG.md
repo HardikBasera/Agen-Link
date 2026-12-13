@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-13
+
 ### Added
 - **Chat view.** A beginner-friendly alternative to the Terminal, for Claude, ChatGPT (Codex) and Gemini (Antigravity), each with its own colours: streamed replies, approval cards in
   plain English, model and effort, account switching, a "What changed" card, and attachments by paste, drop or menu
@@ -310,7 +312,8 @@ Initial public release.
 ### Security
 - All listeners bind to localhost only; terminal host uses per-session token authentication.
 
-[Unreleased]: https://github.com/HardikBasera/Agen-Link/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/HardikBasera/Agen-Link/compare/v0.4.5...HEAD
+[0.4.5]: https://github.com/HardikBasera/Agen-Link/compare/v0.4.0...v0.4.5
 [0.4.0]: https://github.com/HardikBasera/Agen-Link/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/HardikBasera/Agen-Link/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/HardikBasera/Agen-Link/compare/v0.3.0...v0.3.1

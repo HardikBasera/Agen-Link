@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEngine.TestTools;
 using AgenLink;
@@ -190,5 +191,43 @@ public class PtyHostLauncherTests
         var watch = System.Diagnostics.Stopwatch.StartNew();
         while (!done() && watch.ElapsedMilliseconds < 15000) yield return null;
         Assert.IsTrue(done(), "it never finished");
+    }
+
+    [Test]
+    public void ChatStart_HandsTheItemsOverInAFreshFolder()
+    {
+        string copy = Path.Combine(_temp, "copy.json").Replace('\\', '/'), where = Path.Combine(_temp, "where.txt").Replace('\\', '/');
+        FakeHelpers("", "const fs = require('fs'), f = JSON.parse(process.env.UBCHAT_CONFIG).restore; fs.copyFileSync(f, '" + copy + "'); " +
+                        "fs.writeFileSync('" + where + "', f); console.log('UBCHAT_PORT=4324'); setInterval(() => {}, 1000);");
+        string root = Path.Combine(_temp, "chat");
+        Func<string> saved = ChatHostLauncher.RestoreRoot;
+        ChatHostLauncher.RestoreRoot = () => root;
+        try
+        {
+            var items = JArray.Parse("[{\"id\":\"i1\",\"kind\":\"user\",\"text\":\"hi\"},{\"id\":\"i2\",\"kind\":\"changes\",\"turn\":\"i1\"}]");
+
+            Assert.IsTrue(ChatHostLauncher.Start(CliRegistry.Find("codex"), out string error, "old-chat", items), error);
+
+            Assert.IsTrue(JToken.DeepEquals(items, JArray.Parse(File.ReadAllText(copy))));
+            Assert.AreEqual(root, Path.GetDirectoryName(Path.GetDirectoryName(File.ReadAllText(where))));
+        }
+        finally { ChatHostLauncher.RestoreRoot = saved; }
+    }
+
+    [Test]
+    public void ChatStart_DeletesTheItemsFileWhenTheHelperNeverStarts()
+    {
+        FakeHelpers("", "process.exit(1);");
+        string root = Path.Combine(_temp, "chat");
+        Func<string> saved = ChatHostLauncher.RestoreRoot;
+        ChatHostLauncher.RestoreRoot = () => root;
+        try
+        {
+            Assert.IsFalse(ChatHostLauncher.Start(CliRegistry.Find("codex"), out _, "old-chat", new JArray(JObject.Parse("{\"id\":\"i1\"}"))));
+
+            Assert.IsTrue(Directory.Exists(root), "the file was written");
+            CollectionAssert.IsEmpty(Directory.GetFileSystemEntries(root));
+        }
+        finally { ChatHostLauncher.RestoreRoot = saved; }
     }
 }

@@ -139,6 +139,59 @@ test('a new helper continues the conversation it is given', async () => {
   }
 });
 
+const rpcConfig = () => ({ exeArgs: [path.join(__dirname, '..', 'fixtures', 'fake-rpc.js')], home: path.join(cwd, 'agy-home'), mcp: { command: 'node', args: ['x.js'], env: {} } });
+/** What Unity does when it moves to an updated helper: writes the items it shows to a file in a fresh folder. */
+function restoreFile(content) {
+  const dir = fs.mkdtempSync(path.join(cwd, 'restore-')), file = path.join(dir, 'items.json');
+  if (content !== undefined) fs.writeFileSync(file, content);
+  return { dir, file };
+}
+const number = (id) => Number(id.slice(1));
+test('the items on screen, their ids and the undo card survive a move to a new helper', async () => {
+  for (const [cli, extra] of [['claude', {}], ['codex', rpcConfig()], ['antigravity', rpcConfig()]]) {
+    const { c: old } = await ready({ config: { cli, ...extra } });
+    if (cli === 'claude') old.say('create');
+    else { old.say('cube then delete'); await old.phase('waiting'); old.cmd({ t: 'answer', id: old.find('ask')[0].id, allow: true }); }
+    await ended(old);
+    assert.equal(old.find('changes').length, 1, cli);
+    const shown = JSON.parse(JSON.stringify(old.items)), conversation = old.session.conversation;
+    old.close();
+
+    const { dir, file } = restoreFile(JSON.stringify(shown));
+    const { c } = await ready({ config: { cli, resume: conversation, restore: file, ...extra } });
+    assert.deepEqual(c.items, shown, cli); // already in the first snapshot, so Unity keeps its undo state
+    assert.equal(c.session.conversation, conversation, cli);
+    assert.ok(!fs.existsSync(file) && !fs.existsSync(dir), cli + ': the file is deleted once read');
+    c.say('hi'); await ended(c, 2);
+    const highest = Math.max(...shown.map((i) => number(i.id)));
+    assert.ok(c.items.slice(shown.length).every((i) => number(i.id) > highest), cli + ': new items are numbered after the old ones');
+    assert.equal(new Set(c.items.map((i) => i.id)).size, c.items.length, cli);
+    c.close();
+  }
+});
+test('restored questions that were still open are closed, and a running step has ended', async () => {
+  const { file } = restoreFile(JSON.stringify([
+    { id: 'i1', kind: 'user', text: 'make it' },
+    { id: 'i2', kind: 'step', key: 'k', tool: 'x', count: 1, running: 1, failed: 0, status: 'run', label: 'Making it' },
+    { id: 'i3', kind: 'question', questions: [], status: 'open' },
+    { id: 'i4', kind: 'ask', title: 'Delete it?', status: 'open' },
+  ]));
+  const { c } = await ready({ config: { resume: 'old-chat', restore: file } });
+  assert.deepEqual(c.items.map((i) => i.status), [undefined, 'fail', 'denied', 'denied']);
+  assert.equal(c.items[1].running, 0);
+  assert.equal(c.session.phase, 'ready');
+  c.close();
+});
+test('a missing, damaged or too large restore file starts without the old items and says so once', async () => {
+  for (const content of [undefined, '[{"id":"i1", "kind": "us', ' '.repeat(20 * 1024 * 1024 + 1)]) {
+    const { dir, file } = restoreFile(content);
+    const { c } = await ready({ config: { resume: 'old-chat', restore: file } });
+    assert.deepEqual(c.items.map((i) => [i.kind, i.status]), [['turn', 'note']]);
+    assert.match(c.items[0].message, /earlier messages/);
+    assert.ok(!fs.existsSync(file) && !fs.existsSync(dir), 'the file is deleted');
+    c.close();
+  }
+});
 test('a CLI that dies while stopping does not take the next reply down with it', async () => {
   const { c } = await ready({ config: { stopTimeout: 1200 } });
   c.say('slow stopcrash'); await c.until(() => c.find('text').length === 1, 'text');

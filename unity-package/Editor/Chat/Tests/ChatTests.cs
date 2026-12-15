@@ -230,5 +230,37 @@ namespace AgenLink.Chat.Tests
             Assert.AreEqual(BridgeSettings.Port.ToString(), (string)config["mcp"]["env"]["AGEN_LINK_PORT"]);
             Assert.AreEqual("antigravity", (string)config["mcp"]["env"]["AGEN_LINK_CLI"]);
         }
+
+        [Test]
+        public void Update_ItemsAndUndoSurviveTheMove()
+        {
+            try
+            {
+                ChatUndo.Begin("i1"); ChatUndo.OnCommand("create_gameobject", ""); ChatUndo.End();
+                ChatModel m = Loaded();
+                // The new helper's first snapshot already holds what the old one showed.
+                m.Apply("{\"t\":\"snapshot\",\"session\":{\"phase\":\"ready\",\"conversation\":\"c-1\"},\"items\":[{\"id\":\"i1\",\"kind\":\"user\",\"text\":\"make\"}," +
+                        "{\"id\":\"i2\",\"kind\":\"changes\",\"turn\":\"i1\"},{\"id\":\"i3\",\"kind\":\"turn\",\"turn\":\"i1\",\"status\":\"ok\"}]}");
+                ChatView.KeepOrClearUndo(m);
+
+                Assert.AreEqual(new[] { "i1", "i2", "i3" }, m.Items.Select(i => i.Id).ToArray());
+                Assert.IsTrue(ChatUndo.Offers("i1"), "the undo card still offers to undo");
+            }
+            finally { ChatUndo.Clear(); }
+        }
+
+        [Test]
+        public void Update_WithoutAConversationIdWaitsForTheUser()
+        {
+            ChatModel m = Loaded();
+            Assert.AreEqual(ChatView.UpdateStep.Restart, ChatView.NextUpdateStep(m), "nothing sent yet: just restart");
+
+            m.Apply("{\"t\":\"item\",\"item\":{\"id\":\"i2\",\"kind\":\"user\",\"text\":\"hi\"}}");
+            Assert.AreEqual(ChatView.UpdateStep.AskFirst, ChatView.NextUpdateStep(m), "a helper from v0.4.5 gives no conversation id");
+            Assert.AreEqual("Agen-Link was updated. Restart the chat to finish. This starts a new conversation.", ChatView.UpdatedNotice);
+
+            m.Apply("{\"t\":\"session\",\"session\":{\"phase\":\"ready\",\"conversation\":\"c-1\"}}");
+            Assert.AreEqual(ChatView.UpdateStep.Continue, ChatView.NextUpdateStep(m));
+        }
     }
 }

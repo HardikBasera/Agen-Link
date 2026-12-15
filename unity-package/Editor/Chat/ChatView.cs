@@ -17,11 +17,11 @@ namespace AgenLink.Chat
         private readonly ChatModel _model = new ChatModel();
         private readonly ChatThread _thread;
         private readonly ChatComposer _composer;
-        private readonly VisualElement _head, _setup, _pop, _drop;
+        private readonly VisualElement _head, _setup, _update, _pop, _drop;
         private readonly Label _title, _unity;
         private readonly Button _account;
         private ChatClient _client;
-        private bool _started;
+        private bool _started, _updateWaiting;
         private int _attempt; // a start still waiting for Node is dropped when a newer one begins
         private string _setupShown, _theme;
 
@@ -38,6 +38,7 @@ namespace AgenLink.Chat
             Add(_head = Box("head", _title, _unity, _account, Button("pen", "New chat", "btn", () => Send(new JObject { ["t"] = "newChat" }))));
             Add(_setup = Box("setup"));
             Add(_thread = new ChatThread(_model, Send, text => _composer.SetDraft(text)));
+            Add(_update = Box("setup inline", Text(UpdatedNotice, "card-detail wrap"), Box("buttons", Button(null, "Restart chat", "btn primary", RestartForUpdate))));
             Add(_composer = new ChatComposer(_model, Send,
                 at => Open(at, false, m => ChatMenus.FillAdd(m, _model.Ai, _composer.Attach, Close)),
                 at => Open(at, false, m => ChatMenus.FillMode(m, _model, Send, Close)),
@@ -55,7 +56,7 @@ namespace AgenLink.Chat
             _pop.RegisterCallback<PointerDownEvent>(e => { if (e.target == _pop) Close(); });
             RegisterCallback<KeyDownEvent>(e => { if (e.keyCode == KeyCode.Escape && _pop.style.display == DisplayStyle.Flex) { Close(); e.StopPropagation(); } }, TrickleDown.TrickleDown);
 
-            _model.Reset = () => { if (_model.Items.Count == 0) ChatUndo.Clear(); else if (!_model.Busy) ChatUndo.End(); _thread.Rebuild(); Refresh(); };
+            _model.Reset = () => { KeepOrClearUndo(_model); _thread.Rebuild(); Refresh(); };
             _model.ItemChanged = (item, isNew) =>
             {
                 if (isNew && item.Kind == "user") ChatUndo.Begin(item.Id);
@@ -72,6 +73,30 @@ namespace AgenLink.Chat
             Refresh();
         }
 
+        /// <summary>
+        /// A new snapshot: an empty one is a new conversation, which forgets the last reply's undo. A helper that took
+        /// over after an update brings the old items, so the undo card stays.
+        /// </summary>
+        internal static void KeepOrClearUndo(ChatModel model)
+        {
+            if (model.Items.Count == 0) ChatUndo.Clear();
+            else if (!model.Busy) ChatUndo.End();
+        }
+
+        internal const string UpdatedNotice = "Agen-Link was updated. Restart the chat to finish. This starts a new conversation.";
+
+        internal enum UpdateStep { Restart, Continue, AskFirst }
+
+        /// <summary>
+        /// How the chat moves to an updated helper. Nothing sent yet: just restart. Otherwise the new helper continues the
+        /// conversation, which needs its id; a helper from v0.4.5 never gives one, so the user decides when to start anew.
+        /// </summary>
+        internal static UpdateStep NextUpdateStep(ChatModel model)
+        {
+            if (!model.Items.Any(i => i.Kind == "user")) return UpdateStep.Restart;
+            return model.Conversation.Length > 0 ? UpdateStep.Continue : UpdateStep.AskFirst;
+        }
+
         /// <summary>Called whenever the tab is visible. Connects once, and not again after a failure until asked.</summary>
         public void EnsureStarted()
         {
@@ -85,14 +110,15 @@ namespace AgenLink.Chat
         /// Starts a helper and connects to it. Right after Unity starts, Node's version may still be being checked; the chat
         /// then stays on "Connecting" until the answer is in, instead of giving up.
         /// </summary>
-        private void StartHelper(string resume)
+        private void StartHelper(string resume, JArray restore = null)
         {
             int attempt = ++_attempt;
+            _updateWaiting = false;
             _model.Phase = "starting";
             Refresh();
             ChatHostLauncher.StartWhenReady(CliRegistry.Find(BridgeSettings.ChatCli), resume,
                 error => { if (error != null) Fail(error); else Connect(); },
-                () => attempt == _attempt);
+                () => attempt == _attempt, restore);
         }
 
         private void Connect()
@@ -103,17 +129,32 @@ namespace AgenLink.Chat
 
         /// <summary>
         /// After an Agen-Link update the running helper is the old one. Once no reply is running, a new helper takes over
-        /// and continues the same conversation.
+        /// and continues the same conversation, showing the same items. See <see cref="NextUpdateStep"/>.
         /// </summary>
         private void MoveToUpdatedHelper()
         {
             string phase = _model.Phase;
             if (_client == null || _model.Busy || phase == "starting" || phase == "signingIn" || phase == "offline") return;
             if (!ChatHostLauncher.Outdated()) return;
-            string conversation = _model.Conversation;
+            UpdateStep step = NextUpdateStep(_model);
+            if (step == UpdateStep.AskFirst)
+            {
+                if (!_updateWaiting) { _updateWaiting = true; Refresh(); }   // the old helper keeps working until then
+                return;
+            }
+            JArray items = step == UpdateStep.Continue ? new JArray(_model.Items.Select(i => i.Data)) : null;
+            string conversation = step == UpdateStep.Continue ? _model.Conversation : null;
             _client.Disconnect();
             ChatHostLauncher.Stop();
-            StartHelper(conversation);
+            StartHelper(conversation, items);
+        }
+
+        /// <summary>The user's go-ahead to leave a helper from v0.4.5 behind. The new helper starts a new conversation.</summary>
+        private void RestartForUpdate()
+        {
+            _client?.Disconnect();
+            ChatHostLauncher.Stop();
+            StartHelper(null);
         }
 
         /// <summary>Lets go of the helper but leaves it running, so a recompile doesn't interrupt the conversation.</summary>
@@ -183,6 +224,7 @@ namespace AgenLink.Chat
             _setup.EnableInClassList("inline", !setup);
             Show(_thread, !setup);
             Show(_composer, talking);
+            Show(_update, _updateWaiting && talking && !_model.Busy);
             Show(_head, !setup);
             _title.text = _model.Title.Length > 0 ? _model.Title : "New chat";
             _unity.text = _model.Unity == "missing" ? "Not connected to Unity" : _model.Unity == "ok" ? "Connected to Unity" : "";

@@ -562,6 +562,8 @@ ${notes.map((x) => "- " + x).join("\n")}` : "";
 // chat/session.js
 var require_session = __commonJS({
   "chat/session.js"(exports2, module2) {
+    var fs = require("node:fs");
+    var path = require("node:path");
     var { spawn, spawnSync } = require("node:child_process");
     var { StringDecoder } = require("node:string_decoder");
     var { decide } = require_policy();
@@ -571,6 +573,7 @@ var require_session = __commonJS({
     var { toContent } = require_attachments();
     var STOP_TIMEOUT = 6e3;
     var REPLY_TIMEOUT = 6e4;
+    var MAX_RESTORE = 20 * 1024 * 1024;
     var NO = "The user did not allow this. Do not try another way around it; ask them what they would like instead.";
     function friendly(text, ai = "Claude") {
       text = String(text || "").trim();
@@ -630,6 +633,38 @@ var require_session = __commonJS({
         this.turn = null;
         this.live = null;
         this.stopping = false;
+      }
+      /**
+       * After an Agen-Link update Unity hands over the items the old helper showed, in a file that is read once and deleted.
+       * Called before anyone connects, so the first snapshot already holds them. Without them the chat goes on, with a note.
+       */
+      restore(file) {
+        if (!file) return;
+        let items = null;
+        try {
+          if (fs.statSync(file).size <= MAX_RESTORE) items = JSON.parse(fs.readFileSync(file, "utf8"));
+        } catch (_) {
+        }
+        try {
+          fs.rmSync(file, { force: true });
+          fs.rmdirSync(path.dirname(file));
+        } catch (_) {
+        }
+        if (!Array.isArray(items) || !items.every((i) => i && typeof i === "object" && typeof i.id === "string")) {
+          this.put({ kind: "turn", status: "note", message: "Agen-Link was updated, but the earlier messages couldn't be shown again. The conversation goes on." });
+          return;
+        }
+        for (const i of items) {
+          if ((i.kind === "ask" || i.kind === "question") && i.status === "open") i.status = "denied";
+          if (i.kind === "step" && i.status === "run") {
+            i.running = 0;
+            i.failed = i.count;
+            i.status = "fail";
+          }
+          const n = /^i(\d+)$/.exec(i.id);
+          if (n) this.nextId = Math.max(this.nextId, Number(n[1]) + 1);
+        }
+        this.items = items;
       }
       // ---- telling Unity ----
       snapshot() {
@@ -983,7 +1018,7 @@ var require_session = __commonJS({
         } catch (e) {
           return this.out({ t: "rejected", text: c.text, attachments: c.attachments || [], message: e.message });
         }
-        const user = this.put({ kind: "user", text: c.text || "", attachments: (c.attachments || []).map(({ name, kind, path }) => ({ name, kind, path })) });
+        const user = this.put({ kind: "user", text: c.text || "", attachments: (c.attachments || []).map(({ name, kind, path: path2 }) => ({ name, kind, path: path2 })) });
         this.turn = { user: user.id, at: Date.now(), changes: { objects: [], files: [] } };
         this.set({ phase: "working", error: "", title: this.session.title || (c.text || (c.attachments[0] || {}).name || "New chat").slice(0, 80) });
         return this.deliver(content);
@@ -1596,6 +1631,7 @@ var Session = { codex: CodexSession, antigravity: AntigravitySession }[CONFIG.cl
 var session = new Session(CONFIG, (event) => {
   if (client) write(client, event);
 });
+session.restore(CONFIG.restore);
 var server = net.createServer((sock) => {
   const dec = new Decoder();
   let authed = false;

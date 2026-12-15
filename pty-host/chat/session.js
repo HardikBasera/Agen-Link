@@ -1,6 +1,8 @@
 // One conversation with an AI. This class is the shared part plus the Claude CLI; codex.js and antigravity.js
 // replace only how the CLI is spoken to. Keeps everything as a list of items so that Unity can disconnect
 // (every script recompile does that) and redraw the chat exactly as it was.
+const fs = require('node:fs');
+const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { StringDecoder } = require('node:string_decoder');
 const { decide } = require('./policy');
@@ -11,6 +13,7 @@ const { toContent } = require('./attachments');
 
 const STOP_TIMEOUT = 6000;
 const REPLY_TIMEOUT = 60000;
+const MAX_RESTORE = 20 * 1024 * 1024;
 const NO = 'The user did not allow this. Do not try another way around it; ask them what they would like instead.';
 
 function friendly(text, ai = 'Claude') {
@@ -51,6 +54,28 @@ class ChatSession {
     clearTimeout(this.stopTimer); // it must never fire at the next run
     for (const done of (this.ctl || new Map()).values()) done({ subtype: 'error' });
     this.child = null; this.ctl = new Map(); this.open = new Map(); this.tools = new Map(); this.turn = null; this.live = null; this.stopping = false;
+  }
+
+  /**
+   * After an Agen-Link update Unity hands over the items the old helper showed, in a file that is read once and deleted.
+   * Called before anyone connects, so the first snapshot already holds them. Without them the chat goes on, with a note.
+   */
+  restore(file) {
+    if (!file) return;
+    let items = null;
+    try { if (fs.statSync(file).size <= MAX_RESTORE) items = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { /* missing or damaged */ }
+    try { fs.rmSync(file, { force: true }); fs.rmdirSync(path.dirname(file)); } catch (_) { /* Unity removes what is left */ }
+    if (!Array.isArray(items) || !items.every((i) => i && typeof i === 'object' && typeof i.id === 'string')) {
+      this.put({ kind: 'turn', status: 'note', message: "Agen-Link was updated, but the earlier messages couldn't be shown again. The conversation goes on." });
+      return;
+    }
+    for (const i of items) {
+      if ((i.kind === 'ask' || i.kind === 'question') && i.status === 'open') i.status = 'denied'; // the old helper took its answer with it
+      if (i.kind === 'step' && i.status === 'run') { i.running = 0; i.failed = i.count; i.status = 'fail'; } // as when a reply ends early
+      const n = /^i(\d+)$/.exec(i.id);
+      if (n) this.nextId = Math.max(this.nextId, Number(n[1]) + 1);
+    }
+    this.items = items;
   }
 
   // ---- telling Unity ----

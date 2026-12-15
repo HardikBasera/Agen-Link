@@ -15,6 +15,7 @@ let client = null;
 const write = (sock, event) => { try { sock.write(encode(T.CHAT_EVT, Buffer.from(JSON.stringify(event)))); } catch (_) { /* closing */ } };
 const Session = { codex: CodexSession, antigravity: AntigravitySession }[CONFIG.cli] || ChatSession;
 const session = new Session(CONFIG, (event) => { if (client) write(client, event); });
+session.restore(CONFIG.restore); // given after an update, with what the old helper showed
 
 const server = net.createServer((sock) => {
   const dec = new Decoder();

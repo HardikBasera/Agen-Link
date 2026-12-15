@@ -10,3 +10,4 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("AgenLink.Editor.Ops.Tests")]
 [assembly: InternalsVisibleTo("AgenLink.Editor.Cli.Tests")]
 [assembly: InternalsVisibleTo("AgenLink.Editor.Chat.Tests")]
+[assembly: InternalsVisibleTo("AgenLink.Editor.Setup.Tests")]

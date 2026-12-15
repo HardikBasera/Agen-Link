@@ -16,14 +16,19 @@ test.after(async () => {
   for (let i = 0; i < 50; i++) { try { fs.rmSync(root, { recursive: true, force: true }); return; } catch (_) { await new Promise((r) => setTimeout(r, 100)); } }
 });
 let count = 0;
-const CLIS = { codex: CodexSession, antigravity: AntigravitySession };
+/** Resolves once the process has ended; the stand-ins record their own id. */
+async function gone(pid) {
+  for (let i = 0; i < 100; i++) { try { process.kill(pid, 0); } catch (_) { return; } await new Promise((r) => setTimeout(r, 50)); }
+  assert.fail(`process ${pid} is still running`);
+}
+const CLIS ={ codex: CodexSession, antigravity: AntigravitySession };
 
 async function chat(cli, { mode = 'ask', loggedIn = true, state = {}, wait = true, ...config } = {}) {
   const cwd = path.join(root, 'p' + ++count), file = path.join(root, `s${count}.json`);
   fs.mkdirSync(cwd);
   fs.writeFileSync(file, JSON.stringify({ loggedIn, email: 'me@example.test', ...state }));
   process.env.FAKE_STATE = file; // read once by each stand-in as it starts; tests run one at a time
-  const s = new CLIS[cli]({ cli, name: cli, exe: process.execPath, exeArgs: [path.join(__dirname, '..', 'fixtures', 'fake-rpc.js')], cwd, home: path.join(root, 'home' + count), mcp: { command: 'node', args: ['x.js'], env: { AGEN_LINK_PORT: '1' } }, mode, ...config }, () => check());
+  const s = new CLIS[cli]({ cli, name: cli, exe: process.execPath, exeArgs: [path.join(__dirname, '..', 'fixtures', 'fake-rpc.js')], cwd, home: path.join(root, 'home' + count), mcp: { command: 'node', args: ['x.js'], env: { AGEN_LINK_PORT: '1' } }, mode, ...config }, (e) => { if (e.t === 'rejected') c.rejected = e; check(); });
   const waiters = [];
   const check = () => { for (const w of [...waiters]) if (w.when()) { waiters.splice(waiters.indexOf(w), 1); clearTimeout(w.timer); w.resolve(); } };
   open.push(s);
@@ -117,6 +122,21 @@ for (const cli of Object.keys(CLIS)) {
     c.s.handle({ t: 'restart' }); await c.phase('ready');
     assert.equal(c.state().resumed, cli === 'codex' ? 'th' : 's1');
   });
+  test(`${cli}: pause stops the program and restart continues the same conversation`, async () => {
+    const c = await chat(cli);
+    c.say('hi'); await c.ended();
+    const { pid } = c.state();
+    c.s.handle({ t: 'pause' }); await c.phase('paused');
+    await gone(pid);
+    assert.deepEqual(c.s.items.map((i) => i.kind), ['user', 'text', 'turn']);
+    c.say('hi');
+    assert.match(c.rejected.message, /paused/);
+    assert.equal(c.find('user').length, 1);
+    c.s.handle({ t: 'restart' }); await c.phase('ready');
+    assert.equal(c.state().resumed, cli === 'codex' ? 'th' : 's1');
+    assert.equal(c.state().starts, 2);
+    c.say('hi'); await c.ended(2);
+  });
   test(`${cli}: a usage limit is passed on in its own words`, async () => {
     const c = await chat(cli);
     c.say('fails'); await c.ended();
@@ -191,31 +211,25 @@ test('codex: a model from its settings that this account cannot use is replaced 
   assert.equal(c.state().turn.model, 'big');
 });
 const notes = (c) => c.find('turn').filter((t) => t.status === 'note').map((t) => t.message);
-test('codex: an old Codex that cannot use the chosen model says so once, under the first reply', async () => {
+test('codex: a model from its settings that this account cannot use says so once, under the first reply', async () => {
   const c = await chat('codex', { state: { configured: 'too-new', version: '0.153.4' } });
   assert.equal(c.s.items.length, 0); // Unity shows its welcome, and logs the chat in History, only while nothing is here yet
   c.say('hi'); await c.ended(2);
   assert.deepEqual(c.s.items.map((i) => i.kind), ['user', 'text', 'turn', 'turn']);
-  assert.match(notes(c)[0], /Codex \(0\.153\.4\) is out of date.*too-new.*Big.*npm install -g @openai\/codex@latest/);
+  assert.equal(notes(c)[0], "too-new isn't available to you right now, so this chat is using Big instead.");
   c.say('hi'); await c.ended(3);
   c.s.handle({ t: 'newChat' }); await c.until(() => !c.s.items.length && c.s.session.phase === 'ready', 'new chat');
   c.say('hi'); await c.ended(1);
   assert.equal(notes(c).length, 0);
 });
-test('codex: an old Codex is mentioned even when the model is fine', async () => {
-  const c = await chat('codex', { state: { version: '0.99.9' } });
-  c.say('hi'); await c.ended(2);
-  assert.match(notes(c)[0], /out of date.*newer models may be missing/);
-});
-test('codex: a saved model that is gone is mentioned, without blaming an up-to-date Codex', async () => {
+test('codex: a saved model that is gone is mentioned', async () => {
   const c = await chat('codex', { model: 'retired' });
   assert.equal(c.s.session.model, 'big');
   c.say('hi'); await c.ended(2);
   assert.match(notes(c)[0], /retired.*Big/);
-  assert.doesNotMatch(notes(c)[0], /out of date/);
 });
-test('codex: nothing is mentioned when Codex is new enough and the model is available', async () => {
-  for (const version of ['0.177.0', '1.0.0', 'unknown']) {
+test('codex: the chat says nothing about the Codex version; Unity does that', async () => {
+  for (const version of ['0.99.9', '0.153.4', '0.177.0', '1.0.0', 'unknown']) {
     const c = await chat('codex', { model: 'small', state: { version } });
     c.say('hi'); await c.ended();
     assert.deepEqual(notes(c), [], version);

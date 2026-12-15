@@ -126,6 +126,26 @@ test('a crash is reported, and restart continues the same conversation', async (
   const { args } = h.state(); assert.equal(args[args.indexOf('--resume') + 1], 'sess-1');
   assert.equal(c.find('user').length, 2);
 });
+test('pause stops the program and restart continues the same conversation', async () => {
+  const { h, c } = await ready();
+  c.say('hi'); await ended(c);
+  c.say('slow'); await c.until(() => c.find('text').length === 2, 'second reply');
+  const { pid } = h.state();
+  c.cmd({ t: 'pause' }); await c.phase('paused');
+  for (let i = 0; ; i++) { // the program has ended
+    try { process.kill(pid, 0); } catch (_) { break; }
+    assert.ok(i < 100, 'the program is still running');
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.deepEqual(c.find('turn').map((t) => t.status), ['ok', 'stopped']);
+  c.say('are you there?'); await c.until(() => c.rejected, 'refused');
+  assert.match(c.rejected.message, /paused/);
+  assert.equal(c.find('user').length, 2);
+  c.cmd({ t: 'restart' }); await c.phase('ready');
+  const { args } = h.state(); assert.equal(args[args.indexOf('--resume') + 1], 'sess-1');
+  c.say('hi'); await ended(c, 3);
+  assert.equal(c.find('user').length, 3);
+});
 test('a new helper continues the conversation it is given', async () => {
   // Unity starts a new helper after an Agen-Link update and hands it the conversation the old one had.
   const rpc = { exeArgs: [path.join(__dirname, '..', 'fixtures', 'fake-rpc.js')], home: path.join(cwd, 'agy-home'), mcp: { command: 'node', args: ['x.js'], env: {} } };

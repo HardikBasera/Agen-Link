@@ -311,6 +311,7 @@ class ChatSession {
         if (c.mode === 'full') for (const [id, a] of [...this.open]) if (a.item.kind === 'ask') this.settle(id, 'allowed', (x) => x.yes(x.input));
         return this.child ? this.applyMode() : undefined;
       case 'newChat': return this.fresh();
+      case 'pause': return this.pause();
       case 'restart':
         this.closeAsks();
         this.endTurn('error', 'Restarted before this reply finished.');
@@ -324,6 +325,7 @@ class ChatSession {
     }
   }
   send(c) {
+    if (this.session.phase === 'paused') return this.out({ t: 'rejected', text: c.text, attachments: c.attachments || [], message: `${this.ai} is paused for an update. Send your message again when it's back.` });
     if (this.session.phase !== 'ready') return this.out({ t: 'rejected', text: c.text, attachments: c.attachments || [], message: `${this.ai} isn't ready yet.` });
     let content;
     try {
@@ -353,6 +355,13 @@ class ChatSession {
     this.stopping = false;
     this.endTurn('stopped', 'Stopped. Anything already added to your scene is still there.');
     if (!restarting) this.set({ phase: 'ready' });
+  }
+  /** Ends the program, for example while it is updated, but keeps the conversation and everything on screen. Restart continues it. */
+  pause() {
+    this.closeAsks();
+    this.endTurn('stopped', 'Paused before this reply finished.');
+    this.kill();
+    this.set({ phase: 'paused', error: '' });
   }
   clear() { clearTimeout(this.stopTimer); this.kill(); this.resetRun(); this.items = []; this.allowed.clear(); this.sid = null; this.session.title = ''; this.out({ t: 'clear' }); }
   fresh() { this.clear(); return this.start(); }

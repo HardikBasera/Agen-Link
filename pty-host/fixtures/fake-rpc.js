@@ -12,7 +12,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const asks = new Map();
 let n = 100, stopped = false, level = 'high', turns = 0, login = null, logins = 0;
 const ask = (method, params) => new Promise((r) => { const id = codex ? n++ : String(n++); asks.set(id, r); out({ id, method, params }); });
-save({ args: process.argv.slice(2), starts: (state().starts || 0) + 1 });
+save({ args: process.argv.slice(2), starts: (state().starts || 0) + 1, pid: process.pid });
 
 // ---- Codex ----
 const T = { threadId: 'th' };

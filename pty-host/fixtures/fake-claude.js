@@ -18,7 +18,7 @@ if (args[0] === 'auth') {
 } else main();
 
 function main() {
-  save({ args });
+  save({ args, pid: process.pid });
   const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
   const pending = new Map();
   let n = 0, busy = false, interrupted = null, dieOnStop = false;

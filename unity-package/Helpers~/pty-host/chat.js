@@ -990,6 +990,8 @@ var require_session = __commonJS({
             return this.child ? this.applyMode() : void 0;
           case "newChat":
             return this.fresh();
+          case "pause":
+            return this.pause();
           case "restart":
             this.closeAsks();
             this.endTurn("error", "Restarted before this reply finished.");
@@ -1010,6 +1012,7 @@ var require_session = __commonJS({
         }
       }
       send(c) {
+        if (this.session.phase === "paused") return this.out({ t: "rejected", text: c.text, attachments: c.attachments || [], message: `${this.ai} is paused for an update. Send your message again when it's back.` });
         if (this.session.phase !== "ready") return this.out({ t: "rejected", text: c.text, attachments: c.attachments || [], message: `${this.ai} isn't ready yet.` });
         let content;
         try {
@@ -1051,6 +1054,13 @@ var require_session = __commonJS({
         this.stopping = false;
         this.endTurn("stopped", "Stopped. Anything already added to your scene is still there.");
         if (!restarting) this.set({ phase: "ready" });
+      }
+      /** Ends the program, for example while it is updated, but keeps the conversation and everything on screen. Restart continues it. */
+      pause() {
+        this.closeAsks();
+        this.endTurn("stopped", "Paused before this reply finished.");
+        this.kill();
+        this.set({ phase: "paused", error: "" });
       }
       clear() {
         clearTimeout(this.stopTimer);
@@ -1174,14 +1184,6 @@ var require_codex = __commonJS({
       if (!m) return String(command || "");
       return m[2] !== void 0 ? m[2].replace(/\\([^])/g, "$1") : m[1] !== void 0 ? m[1] : m[3];
     }
-    var ENOUGH = [0, 177, 0];
-    var UPDATE = "To update it, close Unity and run: npm install -g @openai/codex@latest";
-    function tooOld(userAgent) {
-      const m = /\/(\d+)\.(\d+)\.(\d+)/.exec(String(userAgent || ""));
-      if (!m) return "";
-      const at = ENOUGH.findIndex((n, i) => Number(m[i + 1]) !== n);
-      return at >= 0 && Number(m[at + 1]) < ENOUGH[at] ? m[0].slice(1) : "";
-    }
     var effortsOf = (m) => (m.supportedReasoningEfforts || []).map((e) => e.reasoningEffort).filter((e) => e !== "persistent");
     var looksOnly = (actions) => Array.isArray(actions) && actions.length > 0 && actions.every((a) => ["read", "listFiles", "search"].includes(a.type));
     var patch = (changes) => ({ changes: (changes || []).map((c) => ({ path: c.path, to: (c.kind || {}).move_path || void 0, kind: (c.kind || {}).type, diff: c.diff })) });
@@ -1226,13 +1228,10 @@ var require_codex = __commonJS({
         const usable = !models.length || models.some((m) => m.id === thread.model);
         const picked = usable ? thread.model : ((list.data || []).find((m) => m.isDefault) || { model: models[0].id }).model;
         const wanted = !models.length ? "" : s.model && s.model !== "default" && !model ? s.model : usable ? "" : thread.model;
-        this.note = this.noteFor(tooOld(hello.userAgent), wanted, (models.find((m) => m.id === picked) || {}).label || picked);
+        const used = (models.find((m) => m.id === picked) || {}).label || picked;
+        this.note = wanted ? `${wanted} isn't available to you right now, so this chat is using ${used} instead.` : "";
         this.set({ models, model: picked, effort: this.fitEffort(models, picked, s.effort || thread.reasoningEffort) });
         this.set({ phase: "ready" });
-      }
-      noteFor(old, wanted, used) {
-        if (old) return `Your Codex (${old}) is out of date, so ${wanted ? `this chat can't use ${wanted} and is using ${used} instead` : "newer models may be missing"}. ${UPDATE}`;
-        return wanted ? `${wanted} isn't available to you right now, so this chat is using ${used} instead.` : "";
       }
       /** Said once, and only after a reply: Unity's undo and History both rely on what comes before that. */
       endTurn(status, message) {

@@ -17,7 +17,8 @@ You can't push to this repository directly — contributions come through forks:
 
 1. **Fork** the repo and clone your fork.
 2. Create a branch from the coming version's branch, the newest `next/…` one (see [Branches](#branches)):
-   `git checkout -b fix/short-description origin/next/<version>`.
+   `git remote add upstream https://github.com/HardikBasera/Agen-Link.git`, `git fetch upstream`, then
+   `git checkout -b fix/short-description upstream/next/<version>`.
 3. Make your change, following the conventions below.
 4. **Build and test locally** (see Development setup).
 5. Commit with a clear message and a `Signed-off-by` line (see [DCO](#developer-certificate-of-origin-dco)).
@@ -34,8 +35,7 @@ Keep PRs focused — one logical change per PR is much easier to review and merg
   never hold unfinished work. It stays the default branch.
 - **One branch per coming version**, such as `next/0.6`, made fresh from `main`. New work goes there. On
   release day it is squash-merged into `main`, and the next one is made.
-- CI and Dependabot run on `main` and on `next/*`. A Dependabot security PR that opens against `main` is
-  either moved to the coming version's branch or shipped as a small release.
+- CI runs on `main` and on `next/*`. Dependabot opens its PRs against `main`; a security PR is either moved to the coming version's branch or shipped as a small release.
 
 ## Development setup
 

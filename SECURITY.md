@@ -52,8 +52,8 @@ design keeps that local.
 - **One port per project.** Each open Unity Editor keeps its own bridge port. If another project's
   Editor already answers on the configured port, the next free one is used, and the AI programs are
   given the port in use. The MCP server sends its project folder with each request, and the Editor
-  refuses a request meant for another project. Requests without a project folder, from helpers older
-  than 0.5, are still accepted.
+  refuses a request meant for another project. This prevents mix-ups between your own projects; it
+  is not a login.
 
 ### The setup scripts
 

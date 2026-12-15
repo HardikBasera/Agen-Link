@@ -241,7 +241,7 @@ public issue for security problems.
 - **An install failed** → click **Details** in the setup window to read the log, or use the official download page it links to.
 - **An AI is installed but not found** → set its path in **Settings**. Agen-Link already looks in the usual install folders and in the PATH Windows saved, so restarting Unity is rarely needed.
 - **The GitHub CLI is installed but not found** → install it from **Window ▸ Agen-Link Setup**, or add the folder that holds `gh.exe` to your Windows PATH. Agen-Link looks in the usual install folders and in that PATH. There is no setting for it.
-- **"Failed to start on port 6577"** → click **Restart bridge** in **Settings**. If it keeps failing, choose another port there and click **Restart bridge** again.
+- **"Could not bind port 6577"** → click **Restart bridge** in **Settings**. If it keeps failing, choose another port there, click **Restart bridge** again, then restart the Terminal or the chat so the AI uses the new port.
 
 ## Layout
 

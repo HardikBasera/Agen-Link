@@ -17,8 +17,11 @@ namespace AgenLink.Setup
         /// <summary>Codex only: the newest listed model this Codex is missing, and the version it needs.</summary>
         public string NeededFor, NeededVersion;
 
-        /// <summary>For Agen-Link's "what's new" lines. Not filled yet: VersionCheck.AgenLinkUpdate returns them itself.</summary>
-        public string[] News;
+        /// <summary>
+        /// Codex only: whether OpenAI's model list was read. When it wasn't, a missing model can't be named, and the
+        /// card says "Newer models may be missing." instead.
+        /// </summary>
+        public bool ModelsKnown;
     }
 
     /// <summary>Reads and compares version numbers, and decides when a program is clearly out of date.</summary>

@@ -90,6 +90,8 @@ public class VersionTests
     private Func<string, string> _savedReadVersion;
     private Func<Program, string> _savedLocate;
     private string _savedPrefix;
+    private TimeSpan _savedFileCheckInterval;
+    private Func<bool> _savedNoBackgroundWork;
 
     [SetUp]
     public void UseFakes()
@@ -98,6 +100,8 @@ public class VersionTests
         _savedReadVersion = VersionCheck.ReadVersion;
         _savedLocate = VersionCheck.Locate;
         _savedPrefix = VersionCheck.KeyPrefix;
+        _savedFileCheckInterval = VersionCheck.FileCheckInterval;
+        _savedNoBackgroundWork = VersionCheck.NoBackgroundWork;
 
         // Our own keys, so the user's real cached answers are never read or changed.
         VersionCheck.KeyPrefix = TestPrefix;
@@ -137,6 +141,8 @@ public class VersionTests
         VersionCheck.Fetch = _savedFetch;
         VersionCheck.ReadVersion = _savedReadVersion;
         VersionCheck.Locate = _savedLocate;
+        VersionCheck.FileCheckInterval = _savedFileCheckInterval;
+        VersionCheck.NoBackgroundWork = _savedNoBackgroundWork;
         foreach (string exe in _exes.Values) File.Delete(exe);
     }
 
@@ -210,6 +216,7 @@ public class VersionTests
         Assert.AreEqual("0.177.4", latest.Version);
         Assert.AreEqual("GPT-6.3-Astra", latest.NeededFor);
         Assert.AreEqual("0.177.0", latest.NeededVersion);
+        Assert.IsTrue(latest.ModelsKnown);
 
         Assert.AreEqual(Age.Clearly, VersionCheck.For(Program.Antigravity, out installed, out latest));
         Assert.AreEqual("1.5.31", latest.Version);
@@ -292,5 +299,112 @@ public class VersionTests
         DateTime until = DateTime.UtcNow.AddSeconds(1);
         while (DateTime.UtcNow < until) yield return null;
         Assert.AreEqual(0, _requests);
+    }
+
+    [UnityTest]
+    public IEnumerator Codex_WithoutTheModelList_ModelsAreNotKnown()
+    {
+        AnswerLikeTheRealAddresses();
+        lock (_answers) _answers.Remove(VersionCheck.CodexModelsUrl);
+        yield return Finish(VersionCheck.StartIfDue(Monday));
+
+        Assert.AreEqual(Age.Clearly, VersionCheck.For(Program.Codex, out _, out Latest latest));
+        Assert.IsFalse(latest.ModelsKnown, "the card then says newer models may be missing");
+        Assert.IsNull(latest.NeededFor);
+    }
+
+    [UnityTest]
+    public IEnumerator TheAttemptCountsFromTheStart_SoACheckStoppedByARecompileStillCounts()
+    {
+        var gate = new TaskCompletionSource<bool>();
+        VersionCheck.Fetch = url => gate.Task.ContinueWith<string>(_ => throw new System.Net.Http.HttpRequestException("No network"));
+        Task check = VersionCheck.StartIfDue(Monday);
+
+        // A recompile now would end the check before it stores anything; the day must still count.
+        Assert.IsFalse(check.IsCompleted);
+        Assert.AreEqual(Monday.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            UnityEditor.EditorPrefs.GetString(TestPrefix + "LastAttempt", ""));
+
+        gate.SetResult(true);
+        yield return Finish(check);
+    }
+
+    [UnityTest]
+    public IEnumerator For_ReadsAChangedProgramAgain_AndAnUnchangedOneNot()
+    {
+        AnswerLikeTheRealAddresses();
+        yield return Finish(VersionCheck.StartIfDue(Monday));
+
+        VersionCheck.NoBackgroundWork = () => false;
+        int reads = 0;
+        Func<string, string> readVersion = VersionCheck.ReadVersion;
+        VersionCheck.ReadVersion = exe => { Interlocked.Increment(ref reads); return readVersion(exe); };
+        string codex = _exes[Program.Codex];
+
+        for (int i = 0; i < 3; i++)
+            Assert.AreEqual(Age.Clearly, VersionCheck.For(Program.Codex, out _, out _));
+        yield return Frames(0.3);
+        Assert.AreEqual(0, reads, "an unchanged program is not read again");
+
+        // An update replaces the file. While drawing, the file is looked at only every few seconds.
+        _versionText[codex] = "codex-cli 0.177.4";
+        File.WriteAllText(codex, "a newer program");
+        Assert.AreEqual(Age.Clearly, VersionCheck.For(Program.Codex, out _, out _));
+
+        VersionCheck.FileCheckInterval = TimeSpan.Zero;
+        Assert.AreEqual(Age.Unknown, VersionCheck.For(Program.Codex, out _, out _));
+        DateTime giveUp = DateTime.UtcNow.AddSeconds(10);
+        string installed = null;
+        while (VersionCheck.For(Program.Codex, out installed, out _) != Age.Current)
+        {
+            if (DateTime.UtcNow > giveUp) Assert.Fail("The changed program was not read again.");
+            yield return null;
+        }
+        Assert.AreEqual("0.177.4", installed);
+        Assert.AreEqual(1, reads);
+    }
+
+    [UnityTest]
+    public IEnumerator CheckNow_IgnoresTheDay()
+    {
+        AnswerLikeTheRealAddresses();
+        yield return Finish(VersionCheck.StartIfDue(DateTime.UtcNow));
+        VersionCheck.NoBackgroundWork = () => false;
+
+        bool changed = false;
+        Action onChanged = () => changed = true;
+        VersionCheck.Changed += onChanged;
+        try
+        {
+            _requests = 0;
+            VersionCheck.CheckNow();
+            DateTime giveUp = DateTime.UtcNow.AddSeconds(30);
+            while (!changed)
+            {
+                if (DateTime.UtcNow > giveUp) Assert.Fail("The check did not finish in 30 seconds.");
+                yield return null;
+            }
+            Assert.Greater(_requests, 0, "asked although the last check was minutes ago");
+        }
+        finally
+        {
+            VersionCheck.Changed -= onChanged;
+        }
+    }
+
+    [UnityTest]
+    public IEnumerator CheckNow_DoesNothingInBatchMode()
+    {
+        if (!Application.isBatchMode) Assert.Ignore("Only meaningful when the tests run in batch mode.");
+        AnswerLikeTheRealAddresses();
+        VersionCheck.CheckNow();
+        yield return Frames(1);
+        Assert.AreEqual(0, _requests);
+    }
+
+    private static IEnumerator Frames(double seconds)
+    {
+        DateTime until = DateTime.UtcNow.AddSeconds(seconds);
+        while (DateTime.UtcNow < until) yield return null;
     }
 }

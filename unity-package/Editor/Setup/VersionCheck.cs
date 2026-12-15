@@ -19,8 +19,9 @@ namespace AgenLink.Setup
     /// of date. Every answer is kept in EditorPrefs, so <see cref="For"/> and <see cref="AgenLinkUpdate"/> read a
     /// cache and never wait. Failures are silent: offline, or a web page instead of data, keeps the last answer.
     /// The requests are plain GETs of public files; nothing about the user or the project is sent.
-    /// EditorPrefs and the program lookup run on the main thread; fetching and "--version" run off it. A script
-    /// recompile in the middle only loses that check: nothing is stored until it finishes, and it runs again.
+    /// EditorPrefs and the program lookup run on the main thread; fetching and "--version" run off it. The attempt is
+    /// remembered when a check starts, so a script recompile in the middle loses that check's answers but still
+    /// counts as the day's check.
     /// </summary>
     internal static class VersionCheck
     {
@@ -67,37 +68,88 @@ namespace AgenLink.Setup
         /// <summary>Start of every EditorPrefs key. Tests use their own, so the user's cache is left alone.</summary>
         internal static string KeyPrefix = "AgenLink.VersionCheck.";
 
+        /// <summary>How often <see cref="For"/> looks at a program's file to see if it changed. Tests use zero.</summary>
+        internal static TimeSpan FileCheckInterval = TimeSpan.FromSeconds(5);
+
+        /// <summary>True where nothing may run in the background: batch mode and asset import workers. Replaced in tests.</summary>
+        internal static Func<bool> NoBackgroundWork = () => Application.isBatchMode || AssetDatabase.IsAssetImportWorkerProcess();
+
         private static bool _running;
         private static readonly HashSet<Program> Rereading = new HashSet<Program>();
         private static string _agenLinkInstalled;
 
+        /// <summary>One program's answer for <see cref="For"/>, worked out once from the stored answers.</summary>
+        private sealed class Known
+        {
+            public string Prefix;             // the KeyPrefix it was read with
+            public string Path, Stamp;        // the program's file, and its stamp when its version was read
+            public string Installed;
+            public Latest Latest;
+            public Age Age;
+            public DateTime FileCheckedUtc;   // when the file was last looked at
+            public bool FileChanged;          // its version is being read again
+        }
+
+        private static readonly Dictionary<Program, Known> Answers = new Dictionary<Program, Known>();
+
         /// <summary>
-        /// How far behind an AI program is, from the cache. Never blocks and never asks the network. When the
-        /// program's file changed since its version was read, this says Unknown and reads it again in the
-        /// background; <see cref="Changed"/> follows.
+        /// How far behind an AI program is. Called while drawing, so it reads a copy kept in memory: no parsing, and
+        /// the program's file is looked at only every <see cref="FileCheckInterval"/>. When the file changed since its
+        /// version was read, this says Unknown and reads it again in the background; <see cref="Changed"/> follows.
+        /// Never blocks and never asks the network.
         /// </summary>
         public static Age For(Program p, out string installed, out Latest latest)
         {
-            installed = null;
-            latest = null;
-
-            JObject have = ReadJson(Get(KeyPrefix, p + ".Installed"));
-            string path = Str(have, "path");
-            if (!string.IsNullOrEmpty(path) && Str(have, "stamp") != Stamp(path))
+            Known k = Remember(p);
+            if (!k.FileChanged && k.Path != null && DateTime.UtcNow - k.FileCheckedUtc >= FileCheckInterval)
             {
-                Reread(p, path);
+                k.FileCheckedUtc = DateTime.UtcNow;
+                if (k.Stamp != Stamp(k.Path))
+                {
+                    k.FileChanged = true;
+                    Reread(p, k.Path);
+                }
+            }
+            if (k.FileChanged)
+            {
+                installed = null;
+                latest = null;
                 return Age.Unknown;
             }
-            string version = Str(have, "version");
-            installed = string.IsNullOrEmpty(version) ? null : version;
+            installed = k.Installed;
+            latest = k.Latest;
+            return k.Age;
+        }
+
+        /// <summary>Main thread. The in-memory answer for one program, read from EditorPrefs when there is none yet.</summary>
+        private static Known Remember(Program p)
+        {
+            if (Answers.TryGetValue(p, out Known k) && k.Prefix == KeyPrefix) return k;
+
+            JObject have = ReadJson(Get(KeyPrefix, p + ".Installed"));
+            string path = Str(have, "path"), version = Str(have, "version");
+            k = new Known
+            {
+                Prefix = KeyPrefix,
+                Path = string.IsNullOrEmpty(path) ? null : path,
+                Stamp = Str(have, "stamp"),
+                Installed = string.IsNullOrEmpty(version) ? null : version,
+            };
 
             JObject cached = ReadJson(Get(KeyPrefix, p + ".Latest"));
             if (cached != null && (Str(cached, "version") != null || Str(cached, "stable") != null))
             {
-                latest = new Latest { Version = Str(cached, "version"), Stable = Str(cached, "stable") };
-                if (p == Program.Codex) NameMissingModel(latest, Versions.Parse(installed), cached["models"] as JArray);
+                k.Latest = new Latest { Version = Str(cached, "version"), Stable = Str(cached, "stable") };
+                if (p == Program.Codex)
+                {
+                    var models = cached["models"] as JArray;
+                    k.Latest.ModelsKnown = models != null;
+                    NameMissingModel(k.Latest, Versions.Parse(k.Installed), models);
+                }
             }
-            return Versions.Judge(p, installed, latest);
+            k.Age = Versions.Judge(p, k.Installed, k.Latest);
+            Answers[p] = k;
+            return k;
         }
 
         /// <summary>Whether a newer Agen-Link is on GitHub, from the cache, with up to three "what's new" lines.</summary>
@@ -123,17 +175,29 @@ namespace AgenLink.Setup
         /// <summary>Starts a check in the background when the last one was 24 hours ago or more. Main thread.</summary>
         public static void RunIfDue()
         {
-            if (Application.isBatchMode || AssetDatabase.IsAssetImportWorkerProcess()) return;
+            if (NoBackgroundWork()) return;
             StartIfDue(DateTime.UtcNow);
+        }
+
+        /// <summary>
+        /// Starts a check at once, however recent the last one was: for use after an update. Never in batch mode.
+        /// Does nothing while a check is already running. Main thread.
+        /// </summary>
+        internal static void CheckNow()
+        {
+            if (NoBackgroundWork()) return;
+            Start(DateTime.UtcNow, true);
         }
 
         /// <summary>
         /// The check itself, without the batch-mode guard, so tests can run it. Main thread. The returned task
         /// ends once the answers are stored; it is already complete when no check was due.
         /// </summary>
-        internal static Task StartIfDue(DateTime nowUtc)
+        internal static Task StartIfDue(DateTime nowUtc) => Start(nowUtc, false);
+
+        private static Task Start(DateTime nowUtc, bool evenIfNotDue)
         {
-            if (_running || !IsDue(nowUtc)) return Task.CompletedTask;
+            if (_running || (!evenIfNotDue && !IsDue(nowUtc))) return Task.CompletedTask;
 
             var snapshot = new Snapshot { Prefix = KeyPrefix, AgenLinkInstalled = InstalledAgenLink() };
             snapshot.AgenLink = Get(snapshot.Prefix, "AgenLink");
@@ -148,10 +212,12 @@ namespace AgenLink.Setup
                 });
             }
 
+            // Remembered now, so a check that a script recompile stops still counts for today.
+            Set(snapshot.Prefix, "LastAttempt", nowUtc.Ticks.ToString(CultureInfo.InvariantCulture));
             _running = true;
             return Task.Run(() => Gather(snapshot))
                 .ContinueWith(t => MainThreadDispatcher.RunAsync(
-                    () => Finish(snapshot, t.Status == TaskStatus.RanToCompletion, nowUtc)), TaskScheduler.Default)
+                    () => Finish(snapshot, t.Status == TaskStatus.RanToCompletion)), TaskScheduler.Default)
                 .Unwrap();
         }
 
@@ -189,7 +255,7 @@ namespace AgenLink.Setup
             await Task.WhenAll(work).ConfigureAwait(false);
         }
 
-        private static void Finish(Snapshot s, bool gathered, DateTime nowUtc)
+        private static void Finish(Snapshot s, bool gathered)
         {
             _running = false;
             if (gathered)
@@ -200,8 +266,8 @@ namespace AgenLink.Setup
                     Set(s.Prefix, e.Program + ".Latest", e.Latest);
                 }
                 Set(s.Prefix, "AgenLink", s.AgenLink);
+                Answers.Clear();
             }
-            Set(s.Prefix, "LastAttempt", nowUtc.Ticks.ToString(CultureInfo.InvariantCulture));
             Changed?.Invoke();
         }
 
@@ -371,7 +437,7 @@ namespace AgenLink.Setup
         /// <summary>Main thread. Reads one program's version again after its file changed.</summary>
         private static void Reread(Program p, string path)
         {
-            if (Application.isBatchMode || AssetDatabase.IsAssetImportWorkerProcess() || !Rereading.Add(p)) return;
+            if (NoBackgroundWork() || !Rereading.Add(p)) return;
             string prefix = KeyPrefix;
             Task.Run(() =>
                 {
@@ -383,6 +449,7 @@ namespace AgenLink.Setup
                     Rereading.Remove(p);
                     if (t.Status == TaskStatus.RanToCompletion && Str(ReadJson(Get(prefix, p + ".Installed")), "path") == path)
                         Set(prefix, p + ".Installed", t.Result);
+                    Answers.Clear();
                     Changed?.Invoke();
                 }), TaskScheduler.Default);
         }
@@ -469,6 +536,7 @@ namespace AgenLink.Setup
         /// <summary>Removes every cached answer and the time of the last attempt.</summary>
         internal static void ForgetAll()
         {
+            Answers.Clear();
             EditorPrefs.DeleteKey(KeyPrefix + "LastAttempt");
             EditorPrefs.DeleteKey(KeyPrefix + "AgenLink");
             foreach (Program p in Checked)

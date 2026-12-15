@@ -147,3 +147,32 @@ test('every expected file is in the shipped folder, stored byte for byte', () =>
   for (const f of expected) assert.ok(fs.existsSync(path.join(shipped, f)), `missing from Helpers~: ${f}`);
   assert.match(fs.readFileSync(path.join(shipped, '.gitattributes'), 'utf8'), /^\* -text$/m);
 });
+
+test('swapping a built folder in keeps the old one complete when it cannot be moved', async () => {
+  const { swapIn } = await import('../swap-folder.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agen-swap-'));
+  const final = path.join(root, 'Helpers~'), fresh = path.join(root, 'Helpers-building~'), backup = path.join(root, 'Helpers-old~');
+  const make = (dir, text) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'a.txt'), text); fs.writeFileSync(path.join(dir, 'b.txt'), text); };
+  let held;
+  try {
+    // A normal swap, with a backup left over from an earlier run.
+    make(final, 'old'); make(fresh, 'new'); make(backup, 'stale');
+    assert.equal(swapIn(fresh, final, backup, { retryMs: 0 }), true);
+    assert.equal(fs.readFileSync(path.join(final, 'a.txt'), 'utf8'), 'new');
+    assert.ok(!fs.existsSync(backup) && !fs.existsSync(fresh));
+
+    // A file in the old folder is held open: the swap fails and the old folder is still whole.
+    make(fresh, 'newer');
+    held = fs.openSync(path.join(final, 'a.txt'), 'r');
+    assert.throws(() => swapIn(fresh, final, backup, { retryMs: 200 }), /EPERM|EACCES|EBUSY/);
+    assert.deepEqual(fs.readdirSync(final).sort(), ['a.txt', 'b.txt']);
+    assert.equal(fs.readFileSync(path.join(final, 'b.txt'), 'utf8'), 'new');
+    assert.ok(fs.existsSync(fresh), 'the new build must survive a failed swap');
+    fs.closeSync(held); held = undefined;
+    assert.equal(swapIn(fresh, final, backup, { retryMs: 0 }), true); // and works once released
+    assert.equal(fs.readFileSync(path.join(final, 'a.txt'), 'utf8'), 'newer');
+  } finally {
+    if (held !== undefined) fs.closeSync(held);
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  }
+});

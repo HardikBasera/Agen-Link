@@ -1366,7 +1366,7 @@ var ring = Buffer.alloc(0);
 var client = null;
 var cols = COLS;
 var rows = ROWS;
-for (const name of Object.keys(process.env)) if (name.startsWith("UBPTY_")) delete process.env[name];
+for (const name of Object.keys(process.env)) if (name.toUpperCase().startsWith("UBPTY_")) delete process.env[name];
 var term = pty.spawn(CMD, ARGS, {
   name: "xterm-256color",
   cols,

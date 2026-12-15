@@ -75,10 +75,11 @@ async function until(fn, ms = 4000) { const end = Date.now() + ms; while (Date.n
 
 test('the program in the terminal does not receive the terminal\'s secret', async () => {
   // Reports only which names are set, never a value. Stays alive so it can be read.
-  const childScript = 'const n=Object.keys(process.env).filter(k=>k.startsWith("UBPTY_"));'
+  const childScript = 'const n=Object.keys(process.env).filter(k=>k.toUpperCase().startsWith("UBPTY_"));'
     + 'console.log("REPORT:"+JSON.stringify({ubpty:n,term:!!process.env.TERM}));setInterval(()=>{},1000);';
   const { child, port } = await startHost({
     UBPTY_TOKEN: 'secret', UBPTY_CMD: process.execPath, UBPTY_ARGS: JSON.stringify(['-e', childScript]),
+    ubpty_lowercase: '1', // Windows ignores case in names
   });
   const c = connectTo(port, 'secret');
   try {

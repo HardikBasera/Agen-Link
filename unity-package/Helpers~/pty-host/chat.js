@@ -1357,7 +1357,9 @@ var require_antigravity = __commonJS({
     function read(call) {
       const a = call.rawInput || call.args || {};
       const diffs = (call.content || []).filter((c) => c.type === "diff");
-      const at = (call.locations || []).map((l) => local(l.path)).filter(Boolean);
+      const sent = (call.locations || []).map((l) => local(l && l.path));
+      const at = sent.filter(Boolean);
+      const place = sent.length > 0 && at.length === sent.length && new Set(at).size === 1 ? at[0] : null;
       switch (call.name) {
         case "run_command":
           return ["Bash", { command: a.CommandLine, description: a.toolSummary }];
@@ -1373,8 +1375,8 @@ var require_antigravity = __commonJS({
         const changes = diffs.length ? diffs.map((d) => ({ path: local(d.path), kind: d.oldText == null ? "add" : "update", diff: d.oldText == null ? d.newText || "" : [lines(d.oldText, "- "), lines(d.newText, "+ ")].filter(Boolean).join("\n") })) : (at.length ? at : [a.Path].filter(Boolean)).map((p) => ({ path: p, kind: call.name === "write_file" && !a.Overwrite && !fs.existsSync(p) ? "add" : "update", diff: a.Content || "" }));
         return ["Patch", { changes }];
       }
-      if (call.kind === "read" && at.length === 1) return ["Read", { file_path: at[0] }];
-      if (call.kind === "search" && at.length === 1) return ["Grep", { path: at[0] }];
+      if (call.kind === "read" && place) return ["Read", { file_path: place }];
+      if (call.kind === "search" && place) return ["Grep", { path: place }];
       return [String(call.name || call.title || "a tool"), a];
     }
     var AntigravitySession2 = class extends RpcSession {

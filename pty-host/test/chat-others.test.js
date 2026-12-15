@@ -265,4 +265,13 @@ test('a Gemini search without one clear place asks first', () => {
   const reads = (...paths) => ({ name: 'x', kind: 'read', locations: paths.map((path) => ({ path })) });
   assert.notEqual(read(reads('/C:/p/a', '/C:/p/b'))[0], 'Read');
   assert.deepEqual(read(reads('/C:/p/a')), ['Read', { file_path: 'C:/p/a' }]);
+
+  // Odd or empty entries are counted as sent, and ask; the same place twice is still one place.
+  const raw = (kind, ...locations) => read({ name: 'x', kind, locations })[0];
+  assert.notEqual(raw('search', { path: '/C:/p/a' }, { path: '' }), 'Grep');
+  assert.notEqual(raw('search', null), 'Grep');
+  assert.notEqual(raw('search', {}), 'Grep');
+  assert.notEqual(raw('read', { path: '/C:/p/a' }, null), 'Read');
+  assert.equal(raw('search', { path: '/C:/p/a' }, { path: '/C:/p/a' }), 'Grep');
+  assert.equal(raw('read', { path: '/C:/p/a' }, { path: '/C:/p/a' }), 'Read');
 });

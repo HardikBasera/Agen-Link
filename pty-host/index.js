@@ -16,7 +16,7 @@ let client = null;
 let cols = COLS, rows = ROWS;
 
 // The terminal's secret and settings are for this helper only; the program inside (and everything it starts) must not see them.
-for (const name of Object.keys(process.env)) if (name.startsWith('UBPTY_')) delete process.env[name];
+for (const name of Object.keys(process.env)) if (name.toUpperCase().startsWith('UBPTY_')) delete process.env[name];
 
 const term = pty.spawn(CMD, ARGS, {
   name: 'xterm-256color', cols, rows, cwd: CWD,

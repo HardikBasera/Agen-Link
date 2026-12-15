@@ -17,6 +17,7 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { swapIn } from './swap-folder.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const mcpDir = path.join(repo, 'mcp-server');
@@ -119,6 +120,5 @@ writeNotices(path.join(ptyOut, 'THIRD-PARTY-NOTICES.txt'), ptyPackages);
   fs.rmSync(outDir, { recursive: true, force: true });
   throw e;
 }
-fs.rmSync(finalDir, { recursive: true, force: true });
-fs.renameSync(outDir, finalDir);
+swapIn(outDir, finalDir, path.join(repo, 'unity-package', 'Helpers-old~'));
 console.log('done:', finalDir);

@@ -31,4 +31,4 @@ CLAUDE.md
 
 # Temporary folders of the helper build
 unity-package/Helpers-building~/
-unity-package/Helpers-old~/
+unity-package/Helpers-old*~/

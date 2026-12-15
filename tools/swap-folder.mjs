@@ -1,5 +1,6 @@
 // Puts a freshly built folder in place of the old one without ever leaving the old one half deleted.
 import fs from 'node:fs';
+import path from 'node:path';
 
 const LOCKED = new Set(['EPERM', 'EACCES', 'EBUSY']);
 
@@ -16,14 +17,29 @@ function renameRetry(from, to, retryMs) {
 
 // fresh -> final. The old final folder is renamed to `backup` first, so any failure leaves a complete folder at `final`.
 // Returns true when the old folder was deleted, false when only that last clean-up failed (the build itself succeeded).
-export function swapIn(fresh, final, backup, { retryMs = 3000, log = console.warn } = {}) {
-  fs.rmSync(backup, { recursive: true, force: true }); // left over from an earlier run
-  const hadOld = fs.existsSync(final);
-  if (hadOld) renameRetry(final, backup, retryMs);
+export function swapIn(fresh, final, backup, { retryMs = 3000, log = console.warn, rename = renameRetry } = {}) {
+  const mv = (from, to) => rename(from, to, retryMs);
+  const name = path.basename(final);
+  // An earlier run that died after moving the old folder away: that backup is the only copy, so it comes back first.
+  if (!fs.existsSync(final) && fs.existsSync(backup)) mv(backup, final);
+  // Anything else left over is of no use. If it is locked, use another name instead of stopping.
   try {
-    renameRetry(fresh, final, retryMs);
+    fs.rmSync(backup, { recursive: true, force: true, maxRetries: Math.ceil(retryMs / 200), retryDelay: 200 });
   } catch (e) {
-    if (hadOld) renameRetry(backup, final, retryMs);
+    const other = backup.replace(/~$/, `-${Date.now()}~`);
+    log(`A leftover folder could not be deleted (${backup}): ${e.code || e.message}. Delete it by hand. Using ${other} for this build.`);
+    backup = other;
+  }
+  const hadOld = fs.existsSync(final);
+  if (hadOld) mv(final, backup);
+  try {
+    mv(fresh, final);
+  } catch (e) {
+    if (hadOld) {
+      try { mv(backup, final); } catch (restore) {
+        throw new Error(`${name} is missing. The previous helpers are in ${backup}. Rename that folder back to ${name}. (${restore.message})`, { cause: e });
+      }
+    }
     throw e;
   }
   try {

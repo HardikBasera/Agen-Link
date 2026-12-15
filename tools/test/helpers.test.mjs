@@ -163,16 +163,77 @@ test('swapping a built folder in keeps the old one complete when it cannot be mo
 
     // A file in the old folder is held open: the swap fails and the old folder is still whole.
     make(fresh, 'newer');
-    held = fs.openSync(path.join(final, 'a.txt'), 'r');
+    held = await holdOpen(path.join(final, 'a.txt'));
     assert.throws(() => swapIn(fresh, final, backup, { retryMs: 200 }), /EPERM|EACCES|EBUSY/);
     assert.deepEqual(fs.readdirSync(final).sort(), ['a.txt', 'b.txt']);
+    assert.equal(fs.readFileSync(path.join(final, 'a.txt'), 'utf8'), 'new');
     assert.equal(fs.readFileSync(path.join(final, 'b.txt'), 'utf8'), 'new');
     assert.ok(fs.existsSync(fresh), 'the new build must survive a failed swap');
-    fs.closeSync(held); held = undefined;
+    await held.release(); held = undefined;
     assert.equal(swapIn(fresh, final, backup, { retryMs: 0 }), true); // and works once released
     assert.equal(fs.readFileSync(path.join(final, 'a.txt'), 'utf8'), 'newer');
   } finally {
-    if (held !== undefined) fs.closeSync(held);
+    if (held) await held.release();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  }
+});
+
+// Holds a file open the way a loaded program does: reading it, and allowing nobody to delete or move it.
+async function holdOpen(file) {
+  const script = path.join(os.tmpdir(), `agen-hold-${process.pid}-${Date.now()}.ps1`);
+  fs.writeFileSync(script, "param($file)\n$f = [IO.File]::Open($file, 'Open', 'Read', 'Read')\n[Console]::Out.WriteLine('READY')\n[Console]::In.ReadLine() | Out-Null\n$f.Close()\n");
+  const ps = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, file],
+  { stdio: ['pipe', 'pipe', 'inherit'] });
+  await new Promise((resolve, reject) => {
+    ps.stdout.on('data', (d) => /READY/.test(String(d)) && resolve());
+    ps.on('exit', () => reject(new Error('the holder exited early')));
+    setTimeout(() => reject(new Error('the holder did not start')), 20000).unref();
+  });
+  return { release: () => new Promise((r) => { ps.removeAllListeners('exit'); ps.once('exit', () => { fs.rmSync(script, { force: true }); r(); }); ps.stdin.write('\n'); }) };
+}
+
+test('a refused restore says where the previous helpers are, and the next run puts them back', async () => {
+  const { swapIn } = await import('../swap-folder.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agen-swap-'));
+  const final = path.join(root, 'Helpers~'), fresh = path.join(root, 'Helpers-building~'), backup = path.join(root, 'Helpers-old~');
+  const make = (dir, text) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'a.txt'), text); };
+  try {
+    make(final, 'old'); make(fresh, 'new');
+    const refuse = Object.assign(new Error('refused'), { code: 'EPERM' });
+    const rename = (from, to) => { if (from === final) return fs.renameSync(from, to); throw refuse; }; // only the first move works
+    assert.throws(() => swapIn(fresh, final, backup, { retryMs: 0, rename }), (e) => {
+      assert.ok(e.message.includes(`Helpers~ is missing. The previous helpers are in ${backup}. Rename that folder back to Helpers~.`), e.message);
+      assert.equal(e.cause, refuse);
+      return true;
+    });
+    assert.ok(!fs.existsSync(final));
+    assert.equal(fs.readFileSync(path.join(backup, 'a.txt'), 'utf8'), 'old');
+
+    // The next run (here one that fails again before it starts) must not delete that backup.
+    fs.rmSync(fresh, { recursive: true, force: true });
+    assert.throws(() => swapIn(fresh, final, backup, { retryMs: 0 }));
+    assert.equal(fs.readFileSync(path.join(final, 'a.txt'), 'utf8'), 'old');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  }
+});
+
+test('a locked leftover backup does not stop the build', async () => {
+  const { swapIn } = await import('../swap-folder.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agen-swap-'));
+  const final = path.join(root, 'Helpers~'), fresh = path.join(root, 'Helpers-building~'), backup = path.join(root, 'Helpers-old~');
+  const make = (dir, text) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'a.txt'), text); };
+  let held;
+  const said = [];
+  try {
+    make(final, 'old'); make(fresh, 'new'); make(backup, 'stale');
+    held = await holdOpen(path.join(backup, 'a.txt'));
+    swapIn(fresh, final, backup, { retryMs: 200, log: (m) => said.push(m) });
+    assert.equal(fs.readFileSync(path.join(final, 'a.txt'), 'utf8'), 'new');
+    assert.ok(said.some((m) => m.includes(backup)), 'the leftover folder should be named');
+    assert.ok(fs.existsSync(backup), 'the locked leftover is still there');
+  } finally {
+    if (held) await held.release();
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
 });

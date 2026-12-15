@@ -239,7 +239,8 @@ public issue for security problems.
 - **"Node.js 20 or newer isn't installed yet"** → open **Window ▸ Agen-Link Setup** and click **Install** next to Node.js.
 - **"Agen-Link's helper files are missing"** → in Package Manager, remove Agen-Link and add the link again.
 - **An install failed** → click **Details** in the setup window to read the log, or use the official download page it links to.
-- **An AI or the GitHub CLI is installed but not found** → set its path in **Settings**. Agen-Link already looks in the usual install folders and in the PATH Windows saved, so restarting Unity is rarely needed.
+- **An AI is installed but not found** → set its path in **Settings**. Agen-Link already looks in the usual install folders and in the PATH Windows saved, so restarting Unity is rarely needed.
+- **The GitHub CLI is installed but not found** → install it from **Window ▸ Agen-Link Setup**, or add the folder that holds `gh.exe` to your Windows PATH. Agen-Link looks in the usual install folders and in that PATH. There is no setting for it.
 - **"Failed to start on port 6577"** → click **Restart bridge** in **Settings**. If it keeps failing, choose another port there and click **Restart bridge** again.
 
 ## Layout

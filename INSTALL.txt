@@ -257,10 +257,15 @@ An install in the setup window failed
     -> Click Details to read the log, or use the download page it links to.
        The log is also in %LOCALAPPDATA%\AgenLink\setup\<program>\log.txt.
 
-An AI or the GitHub CLI is installed but Agen-Link doesn't find it
+An AI is installed but Agen-Link doesn't find it
     -> Agen-Link looks in the usual install folders and in the PATH Windows
        saved, so a restart is rarely needed. If it still isn't found, set
        its path in the Settings tab.
+
+The GitHub CLI is installed but Agen-Link doesn't find it
+    -> Install it from the setup window (Window -> Agen-Link Setup), or add
+       the folder that holds gh.exe to your Windows PATH. Agen-Link looks in
+       the usual install folders and in that PATH. There is no setting for it.
 
 "Failed to start on port 6577" / "Bridge server is not running"
     -> Make sure the Agen-Link window is open, then click "Restart bridge"

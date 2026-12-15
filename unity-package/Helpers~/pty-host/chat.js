@@ -109,6 +109,7 @@ var require_policy = __commonJS({
       }
     }
     function inside(root, p) {
+      if (String(p).startsWith("~")) return false;
       const rel = path.relative(real(root), real(path.resolve(root, p)));
       return rel === "" || rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
     }
@@ -118,9 +119,10 @@ var require_policy = __commonJS({
     };
     var mark = (s, m) => String(s == null ? "" : s).split("\n").map((l) => m + l).join("\n");
     function describeWrite(tool, input, cwd) {
-      const full = path.resolve(cwd, input.file_path || input.notebook_path || ".");
+      const asked = input.file_path || input.notebook_path || ".";
+      const full = path.resolve(cwd, asked);
       const name = path.basename(full);
-      const within = inside(cwd, full);
+      const within = inside(cwd, asked);
       const rel = within ? path.relative(real(cwd), real(full)).replace(/\\/g, "/") : full;
       const folder = path.posix.dirname(rel);
       const exists = fs.existsSync(full);
@@ -129,7 +131,7 @@ var require_policy = __commonJS({
         // Dot folders (.git, .claude) can change what runs later, so "allow for this chat" never covers them.
         key: within && !/(^|\/)\./.test(rel) ? "files" : "file:" + full.toLowerCase(),
         title: exists ? `Change ${name}?` : `Create ${name}?`,
-        detail: !within ? `wants to write outside your project: ${full}` : exists ? `wants to edit ${rel}.` : `wants to add ${name} to ${folder === "." ? "your project folder" : folder}.`,
+        detail: !within ? `wants to write outside your project: ${String(asked).startsWith("~") ? asked : full}` : exists ? `wants to edit ${rel}.` : `wants to add ${name} to ${folder === "." ? "your project folder" : folder}.`,
         code: clip(edits ? edits.map((e) => mark(e.old_string, "- ") + "\n" + mark(e.new_string, "+ ")).join("\n\n") : input.content != null ? input.content : input.new_source)
       };
     }
@@ -155,9 +157,9 @@ ${c.diff || ""}`).join("\n\n"))
       if (WRITERS.has(tool)) return describeWrite(tool, input, cwd);
       if (tool === "Patch") return describePatch(input, cwd);
       if (READERS.has(tool)) {
-        const p = input.file_path || input.path || "another folder";
+        const places = placesOf(input);
         const filters = filtersOf(tool, input);
-        return { key: JSON.stringify([tool, p, filters]), title: "Look outside your project?", detail: `wants to look at ${p}.`, code: clip(filters.map((f) => typeof f === "string" ? f : JSON.stringify(f)).join("\n")) };
+        return { key: JSON.stringify([tool, places, filters]), title: "Look outside your project?", detail: `wants to look at ${places.join(" and ") || "another folder"}.`, code: clip(filters.map((f) => typeof f === "string" ? f : JSON.stringify(f)).join("\n")) };
       }
       if (tool === "Bash" || tool === "PowerShell") {
         return { key: "cmd:" + input.command, title: "Run a command?", detail: "wants to run a command on your computer" + (input.description ? `: ${input.description}` : "."), code: clip(input.command) };
@@ -191,11 +193,12 @@ ${c.diff || ""}`).join("\n\n"))
       return { key: "tool:" + tool, title: `Use ${shown}?`, detail: "wants to use a tool that Agen-Link doesn't know.", code: clip(JSON.stringify(input, null, 2)) };
     }
     var MAX_COMBINATIONS = 64;
+    var placesOf = (input) => [input.file_path, input.path].filter((p) => p != null);
     var filtersOf = (tool, input) => [tool === "Glob" ? input.pattern : input.glob].flat().filter((f) => f != null);
     function staysInside(filter) {
       if (typeof filter !== "string") return false;
       const f = filter.startsWith("!") ? filter.slice(1) : filter;
-      if (/[\[\]():~\u0000-\u001f\u007f]/.test(f)) return false;
+      if (/[\[\]():~\p{Cc}\u2028\u2029]/u.test(f)) return false;
       const parts = [];
       let text = "", options = null;
       for (const ch of f) {
@@ -227,7 +230,8 @@ ${c.diff || ""}`).join("\n\n"))
     function safe(tool, input, cwd) {
       if (INTERNAL.has(tool)) return true;
       if (READERS.has(tool)) {
-        return inside(cwd, input.file_path || input.path || ".") && filtersOf(tool, input).every(staysInside);
+        const places = placesOf(input);
+        return (places.length ? places : ["."]).every((p) => inside(cwd, p)) && filtersOf(tool, input).every(staysInside);
       }
       const mine = ours(tool);
       if (!mine) return false;

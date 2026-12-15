@@ -37,6 +37,7 @@ function real(p) {
   }
 }
 function inside(root, p) {
+  if (String(p).startsWith('~')) return false; // a CLI may read it as the home folder
   const rel = path.relative(real(root), real(path.resolve(root, p)));
   return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
 }
@@ -48,9 +49,10 @@ const clip = (s) => {
 const mark = (s, m) => String(s == null ? '' : s).split('\n').map((l) => m + l).join('\n');
 
 function describeWrite(tool, input, cwd) {
-  const full = path.resolve(cwd, input.file_path || input.notebook_path || '.');
+  const asked = input.file_path || input.notebook_path || '.';
+  const full = path.resolve(cwd, asked);
   const name = path.basename(full);
-  const within = inside(cwd, full);
+  const within = inside(cwd, asked);
   const rel = within ? path.relative(real(cwd), real(full)).replace(/\\/g, '/') : full;
   const folder = path.posix.dirname(rel);
   const exists = fs.existsSync(full);
@@ -59,7 +61,7 @@ function describeWrite(tool, input, cwd) {
     // Dot folders (.git, .claude) can change what runs later, so "allow for this chat" never covers them.
     key: within && !/(^|\/)\./.test(rel) ? 'files' : 'file:' + full.toLowerCase(),
     title: exists ? `Change ${name}?` : `Create ${name}?`,
-    detail: !within ? `wants to write outside your project: ${full}`
+    detail: !within ? `wants to write outside your project: ${String(asked).startsWith('~') ? asked : full}`
       : exists ? `wants to edit ${rel}.`
         : `wants to add ${name} to ${folder === '.' ? 'your project folder' : folder}.`,
     code: clip(edits ? edits.map((e) => mark(e.old_string, '- ') + '\n' + mark(e.new_string, '+ ')).join('\n\n')
@@ -90,10 +92,10 @@ function describe(tool, input, cwd) {
   if (WRITERS.has(tool)) return describeWrite(tool, input, cwd);
   if (tool === 'Patch') return describePatch(input, cwd);
   if (READERS.has(tool)) {
-    const p = input.file_path || input.path || 'another folder';
+    const places = placesOf(input);
     const filters = filtersOf(tool, input);
-    // The key holds the tool, the place and every filter, so "allow for this chat" covers only this exact request.
-    return { key: JSON.stringify([tool, p, filters]), title: 'Look outside your project?', detail: `wants to look at ${p}.`, code: clip(filters.map((f) => (typeof f === 'string' ? f : JSON.stringify(f))).join('\n')) };
+    // The key holds the tool, the places and every filter, so "allow for this chat" covers only this exact request.
+    return { key: JSON.stringify([tool, places, filters]), title: 'Look outside your project?', detail: `wants to look at ${places.join(' and ') || 'another folder'}.`, code: clip(filters.map((f) => (typeof f === 'string' ? f : JSON.stringify(f))).join('\n')) };
   }
   if (tool === 'Bash' || tool === 'PowerShell') {
     return { key: 'cmd:' + input.command, title: 'Run a command?', detail: 'wants to run a command on your computer' + (input.description ? `: ${input.description}` : '.'), code: clip(input.command) };
@@ -126,6 +128,8 @@ function describe(tool, input, cwd) {
 }
 
 const MAX_COMBINATIONS = 64;
+/** Every place a reader names. A call can carry both, and each must be inside the project. */
+const placesOf = (input) => [input.file_path, input.path].filter((p) => p != null);
 /** The filters of a search: Grep's "glob" or Glob's "pattern", each one a text or a list of texts. */
 const filtersOf = (tool, input) => [tool === 'Glob' ? input.pattern : input.glob].flat().filter((f) => f != null);
 
@@ -136,7 +140,7 @@ const filtersOf = (tool, input) => [tool === 'Glob' ? input.pattern : input.glob
 function staysInside(filter) {
   if (typeof filter !== 'string') return false;
   const f = filter.startsWith('!') ? filter.slice(1) : filter; // "!" leaves files out
-  if (/[\[\]():~\u0000-\u001f\u007f]/.test(f)) return false;
+  if (/[\[\]():~\p{Cc}\u2028\u2029]/u.test(f)) return false; // every control character, and the two line breaks outside that set
   // One level of {a,b}: split into fixed parts and option lists, then expand every combination.
   const parts = [];
   let text = '', options = null;
@@ -160,7 +164,8 @@ function staysInside(filter) {
 function safe(tool, input, cwd) {
   if (INTERNAL.has(tool)) return true;
   if (READERS.has(tool)) {
-    return inside(cwd, input.file_path || input.path || '.') && filtersOf(tool, input).every(staysInside);
+    const places = placesOf(input);
+    return (places.length ? places : ['.']).every((p) => inside(cwd, p)) && filtersOf(tool, input).every(staysInside);
   }
   const mine = ours(tool);
   if (!mine) return false;

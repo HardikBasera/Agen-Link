@@ -152,3 +152,31 @@ test('"allow for this chat" on a search covers only that exact request', () => {
   assert.equal(again('Glob', { path: 'Assets', pattern: 'odd[1]' }), false);
   assert.equal(ask('Read', { file_path: '../x.txt' }).code, ''); // no filters: the card looks as before
 });
+
+test('a path starting with ~ is outside the project, even though no folder of that name exists', () => {
+  const { inside } = require('../chat/policy');
+  for (const p of ['~', '~/secret.txt', '~\\secret.txt', '~other/x']) assert.equal(inside(cwd, p), false, p);
+  assert.equal(inside(cwd, 'Assets/Old.cs'), true);
+  assert.equal(ask('Read', { file_path: '~/.ssh/id_rsa' }).allow, false);
+  assert.equal(ask('Grep', { path: '~', glob: '*.txt' }).allow, false);
+  const w = ask('Write', { file_path: '~/x.cs', content: 'x' });
+  assert.match(w.detail, /outside your project/);
+  assert.equal(ask('Write', { file_path: '~/x.cs' }, { allowed: new Set([ask('Write', { file_path: 'Assets/A.cs' }).key]) }).allow, false);
+});
+
+test('a reader call with both file_path and path needs both inside the project', () => {
+  const inProject = path.join(cwd, 'Assets', 'Old.cs');
+  assert.equal(ask('Read', { file_path: inProject, path: cwd }).allow, true);
+  assert.equal(ask('Read', { file_path: inProject, path: path.join(cwd, '..') }).allow, false);
+  assert.equal(ask('Grep', { path: cwd, file_path: path.join(cwd, '..', 'secret.txt') }).allow, false);
+  const d = ask('Read', { file_path: inProject, path: path.join(cwd, '..') });
+  assert.ok(d.detail.endsWith(` and ${path.join(cwd, '..')}.`), d.detail); // the card shows both places
+  const allowed = new Set([d.key]); // allowing one pair covers only that pair
+  assert.equal(ask('Read', { file_path: inProject, path: path.join(cwd, '..', '..') }, { allowed }).allow, false);
+});
+
+test('a search filter with any control character asks', () => {
+  const { staysInside } = require('../chat/policy');
+  for (const ch of ['\u0000', '\u001f', '\u007f', '\u0085', '\u009f', '\u2028', '\u2029']) assert.equal(staysInside(`a${ch}b/*.cs`), false, JSON.stringify(ch));
+  assert.equal(staysInside('Assets/**/*.cs'), true);
+});

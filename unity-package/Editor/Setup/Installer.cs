@@ -157,7 +157,11 @@ namespace AgenLink.Setup
 $ProgressPreference = 'SilentlyContinue'
 $here = $PSScriptRoot
 $log = Join-Path $here 'log.txt'
-function Write-Log([string]$text) { Add-Content -LiteralPath $log -Value $text -Encoding UTF8 }
+# A log line that can't be written, say while a virus scanner holds the file, must not fail the install.
+function Write-Log([string]$text) {
+    try { Add-Content -LiteralPath $log -Value $text -Encoding UTF8 }
+    catch { Start-Sleep -Milliseconds 100; try { Add-Content -LiteralPath $log -Value $text -Encoding UTF8 } catch { } }
+}
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 

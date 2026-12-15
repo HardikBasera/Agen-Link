@@ -255,3 +255,14 @@ test('antigravity: effort changes reach the CLI', async () => {
   assert.equal(c.state().thought_level, 'low');
   assert.equal(c.s.session.effort, 'low');
 });
+
+test('a Gemini search without one clear place asks first', () => {
+  const at = (...paths) => ({ name: 'x', kind: 'search', locations: paths.map((path) => ({ path })) });
+  assert.notEqual(read(at())[0], 'Grep');
+  assert.notEqual(read(at('/C:/p/a', '/C:/p/b'))[0], 'Grep');
+  const one = read(at('/C:/p/a'));
+  assert.deepEqual(one, ['Grep', { path: 'C:/p/a' }]);
+  const reads = (...paths) => ({ name: 'x', kind: 'read', locations: paths.map((path) => ({ path })) });
+  assert.notEqual(read(reads('/C:/p/a', '/C:/p/b'))[0], 'Read');
+  assert.deepEqual(read(reads('/C:/p/a')), ['Read', { file_path: 'C:/p/a' }]);
+});

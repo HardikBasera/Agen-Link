@@ -1366,6 +1366,7 @@ var ring = Buffer.alloc(0);
 var client = null;
 var cols = COLS;
 var rows = ROWS;
+for (const name of Object.keys(process.env)) if (name.startsWith("UBPTY_")) delete process.env[name];
 var term = pty.spawn(CMD, ARGS, {
   name: "xterm-256color",
   cols,
@@ -1394,12 +1395,6 @@ term.onExit(({ exitCode }) => {
   setTimeout(() => process.exit(0), 50);
 });
 var server = net.createServer((sock) => {
-  if (client) {
-    try {
-      client.destroy();
-    } catch (_) {
-    }
-  }
   const dec = new Decoder();
   let authed = false;
   sock.on("data", (chunk) => {
@@ -1407,6 +1402,12 @@ var server = net.createServer((sock) => {
       if (!authed) {
         if (f.type === T.AUTH && f.payload.toString() === TOKEN && TOKEN.length > 0) {
           authed = true;
+          if (client) {
+            try {
+              client.destroy();
+            } catch (_) {
+            }
+          }
           client = sock;
           const hello = Buffer.alloc(4);
           hello.writeUInt16BE(cols, 0);

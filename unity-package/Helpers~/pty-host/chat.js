@@ -1373,8 +1373,8 @@ var require_antigravity = __commonJS({
         const changes = diffs.length ? diffs.map((d) => ({ path: local(d.path), kind: d.oldText == null ? "add" : "update", diff: d.oldText == null ? d.newText || "" : [lines(d.oldText, "- "), lines(d.newText, "+ ")].filter(Boolean).join("\n") })) : (at.length ? at : [a.Path].filter(Boolean)).map((p) => ({ path: p, kind: call.name === "write_file" && !a.Overwrite && !fs.existsSync(p) ? "add" : "update", diff: a.Content || "" }));
         return ["Patch", { changes }];
       }
-      if (call.kind === "read" && at.length) return ["Read", { file_path: at[0] }];
-      if (call.kind === "search") return ["Grep", { path: at[0] || "." }];
+      if (call.kind === "read" && at.length === 1) return ["Read", { file_path: at[0] }];
+      if (call.kind === "search" && at.length === 1) return ["Grep", { path: at[0] }];
       return [String(call.name || call.title || "a tool"), a];
     }
     var AntigravitySession2 = class extends RpcSession {

@@ -30,8 +30,8 @@ function read(call) {
       : (at.length ? at : [a.Path].filter(Boolean)).map((p) => ({ path: p, kind: call.name === 'write_file' && !a.Overwrite && !fs.existsSync(p) ? 'add' : 'update', diff: a.Content || '' }));
     return ['Patch', { changes }];
   }
-  if (call.kind === 'read' && at.length) return ['Read', { file_path: at[0] }];
-  if (call.kind === 'search') return ['Grep', { path: at[0] || '.' }];
+  if (call.kind === 'read' && at.length === 1) return ['Read', { file_path: at[0] }];
+  if (call.kind === 'search' && at.length === 1) return ['Grep', { path: at[0] }]; // no place, or several: it asks
   return [String(call.name || call.title || 'a tool'), a];
 }
 

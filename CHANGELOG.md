@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- The terminal’s secret is no longer passed on to the AI program and the commands it runs.
+- A program that merely connects to the terminal port no longer disconnects the real terminal; only a correct sign-in replaces it.
+- Gemini (Antigravity) now asks before a search or read that does not name exactly one place.
+
 ## [0.4.5] - 2026-12-13
 
 ### Added

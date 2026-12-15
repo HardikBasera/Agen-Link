@@ -22,6 +22,7 @@ namespace AgenLink.Chat
         private readonly Button _account;
         private ChatClient _client;
         private bool _started;
+        private int _attempt; // a start still waiting for Node is dropped when a newer one begins
         private string _setupShown, _theme;
 
         public ChatView()
@@ -76,13 +77,22 @@ namespace AgenLink.Chat
         {
             if (_started) return;
             _started = true;
-            if (!ChatHostLauncher.Alive() || BridgeSettings.ChatHostPort == 0)
-            {
-                _model.Phase = "starting";
-                Refresh();
-                if (!ChatHostLauncher.Start(CliRegistry.Find(BridgeSettings.ChatCli), out string error)) { Fail(error); return; }
-            }
-            Connect();
+            if (!ChatHostLauncher.Alive() || BridgeSettings.ChatHostPort == 0) StartHelper(null);
+            else Connect();
+        }
+
+        /// <summary>
+        /// Starts a helper and connects to it. Right after Unity starts, Node's version may still be being checked; the chat
+        /// then stays on "Connecting" until the answer is in, instead of giving up.
+        /// </summary>
+        private void StartHelper(string resume)
+        {
+            int attempt = ++_attempt;
+            _model.Phase = "starting";
+            Refresh();
+            ChatHostLauncher.StartWhenReady(CliRegistry.Find(BridgeSettings.ChatCli), resume,
+                error => { if (error != null) Fail(error); else Connect(); },
+                () => attempt == _attempt);
         }
 
         private void Connect()
@@ -103,10 +113,7 @@ namespace AgenLink.Chat
             string conversation = _model.Conversation;
             _client.Disconnect();
             ChatHostLauncher.Stop();
-            _model.Phase = "starting";
-            Refresh();
-            if (!ChatHostLauncher.Start(CliRegistry.Find(BridgeSettings.ChatCli), out string error, conversation)) { Fail(error); return; }
-            Connect();
+            StartHelper(conversation);
         }
 
         /// <summary>Lets go of the helper but leaves it running, so a recompile doesn't interrupt the conversation.</summary>

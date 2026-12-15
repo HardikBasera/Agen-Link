@@ -1,9 +1,11 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using UnityEngine.TestTools;
 using AgenLink;
 using AgenLink.Cli;
 using AgenLink.Setup;
@@ -268,6 +270,36 @@ public class HelperStoreTests
         // The check carries on in the background, and its answer is used next time.
         HelperStore.NodeWaitMs = 5000;
         Assert.AreEqual(slow, HelperStore.Node);
+    }
+
+    [UnityTest]
+    public IEnumerator WhenNodeKnown_WaitsForASlowCheckWithoutBlocking()
+    {
+        string slow = FakeNode("slow", "v22.0.0");
+        HelperStore.FindNodes = () => new List<string> { slow };
+        HelperStore.ReadVersion = exe => { System.Threading.Thread.Sleep(1500); return File.ReadAllText(exe); };
+        HelperStore.NodeWaitMs = 100;
+
+        string found = "not called";
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        HelperStore.WhenNodeKnown(() => found = HelperStore.Node);
+        Assert.Less(watch.ElapsedMilliseconds, 500);
+        Assert.AreEqual("not called", found, "it must wait for the answer, not give up");
+
+        while (found == "not called" && watch.ElapsedMilliseconds < 15000) yield return null;
+        Assert.AreEqual(slow, found);
+    }
+
+    [Test]
+    public void WhenNodeKnown_RunsAtOnceWhenTheAnswerIsKnown()
+    {
+        Write(Path.Combine(HelperStore.NodeRoot(), "22.11.0"), "node.exe", "");
+        HelperStore.ReadVersion = exe => { throw new Exception("a private Node needs no version check"); };
+
+        bool ran = false;
+        HelperStore.WhenNodeKnown(() => ran = true);
+
+        Assert.IsTrue(ran);
     }
 
     [Test]

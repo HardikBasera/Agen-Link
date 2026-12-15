@@ -230,12 +230,24 @@ namespace AgenLink
                 GUI.FocusControl(TermFocusSink);
         }
 
+        private bool _termWaitingForNode; // right after Unity starts, Node's version may still be being checked
+
         private void StartTerminal()
         {
             EnsureTerminalObjects();
             _termExited = false; _termStatus = "starting…"; Repaint();
-            string err;
-            if (!PtyHostLauncher.Start(_termBuffer.Cols, _termBuffer.Rows, out err))
+            if (_termWaitingForNode) return;   // a second click while waiting
+            _termWaitingForNode = true;
+            PtyHostLauncher.StartWhenReady(_termBuffer.Cols, _termBuffer.Rows, error =>
+            {
+                _termWaitingForNode = false;
+                if (this != null) TerminalStarted(error);
+            });
+        }
+
+        private void TerminalStarted(string err)
+        {
+            if (err != null)
             {
                 _termStatus = "failed";
                 EditorUtility.DisplayDialog("Terminal", "Could not start session:\n" + err, "OK");

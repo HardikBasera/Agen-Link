@@ -81,13 +81,62 @@ namespace AgenLink.Setup
             if (PrivateNode() == null) FoundNode(0, out _);
         }
 
+        /// <summary>True while Node's version is still being asked in the background. Never waits.</summary>
+        public static bool CheckingNode
+        {
+            get
+            {
+                if (PrivateNode() != null) return false;
+                FoundNode(0, out bool stillChecking);
+                return stillChecking;
+            }
+        }
+
+        /// <summary>
+        /// Runs <paramref name="then"/> on the main thread as soon as Node's version is known: straight away in the usual
+        /// case, a moment later right after Unity starts, when the check may still be running. Never blocks.
+        /// </summary>
+        public static void WhenNodeKnown(Action then)
+        {
+            if (!CheckingNode) { then(); return; }
+            WaitingForNode.Add(then);
+            if (WaitingForNode.Count == 1) EditorApplication.update += PollNode;
+        }
+
+        // Callers waiting for Node's version. Lost on a script recompile, which also rebuilds every caller.
+        private static readonly List<Action> WaitingForNode = new List<Action>();
+        private static double _nextPoll;
+
+        /// <summary>Each version check has its own time limit, so this always ends.</summary>
+        private static void PollNode()
+        {
+            double now = EditorApplication.timeSinceStartup;
+            if (now < _nextPoll) return;
+            _nextPoll = now + 0.25;
+            if (CheckingNode) return;
+            EditorApplication.update -= PollNode;
+            Action[] ready = WaitingForNode.ToArray();
+            WaitingForNode.Clear();
+            foreach (Action then in ready)
+            {
+                try { then(); }
+                catch (Exception e) { UnityEngine.Debug.LogException(e); }
+            }
+        }
+
         /// <summary>Forgets every cached answer. For tests.</summary>
         internal static void Forget()
         {
             _folder = _id = _helperProblem = _nodeProblem = null;
             _failedAt = DateTime.MinValue;
             lock (NodeChecks) NodeChecks.Clear();
+            EditorApplication.update -= PollNode;
+            WaitingForNode.Clear();
+            // Answers kept in SessionState are filed under a generation, so a new one hides them all.
+            SessionState.SetString(GenerationKey, Guid.NewGuid().ToString("N"));
         }
+
+        private const string GenerationKey = "AgenLink.HelperStore.Generation";
 
         /// <summary>
         /// Copies <paramref name="source"/> into &lt;root&gt;\&lt;id&gt; unless a complete copy is already there, and returns
@@ -271,7 +320,7 @@ namespace AgenLink.Setup
         /// <summary>Main thread. Node's major version, 0 when it can't be read; remembered for the whole Editor session.</summary>
         private static Task<int> Check(string exe)
         {
-            string stamp = Stamp(exe), key = "AgenLink.HelperStore.Node." + exe;
+            string stamp = Stamp(exe), key = "AgenLink.HelperStore.Node." + SessionState.GetString(GenerationKey, "") + "." + exe;
             string saved = SessionState.GetString(key, "");
             int bar = saved.LastIndexOf('|');
             if (bar > 0 && saved.Substring(0, bar) == stamp && int.TryParse(saved.Substring(bar + 1), out int known))

@@ -24,6 +24,15 @@ namespace AgenLink.Terminal
             catch { return false; }
         }
 
+        /// <summary>
+        /// <see cref="Start"/>, once Node's version is known. Right after Unity starts that check may still be running, and
+        /// starting at once would fail for no real reason. <paramref name="done"/> gets null on success, or the reason.
+        /// </summary>
+        public static void StartWhenReady(int cols, int rows, Action<string> done)
+        {
+            HelperStore.WhenNodeKnown(() => done(Start(cols, rows, out string error) ? null : error));
+        }
+
         /// <summary>Start a new host. On success, port/token are stored in BridgeSettings (SessionState).</summary>
         public static bool Start(int cols, int rows, out string error)
         {

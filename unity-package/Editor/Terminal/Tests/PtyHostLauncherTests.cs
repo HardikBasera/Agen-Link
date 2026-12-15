@@ -1,8 +1,12 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using NUnit.Framework;
+using UnityEngine.TestTools;
 using AgenLink;
+using AgenLink.Chat;
+using AgenLink.Cli;
 using AgenLink.Setup;
 using AgenLink.Terminal;
 
@@ -11,9 +15,10 @@ public class PtyHostLauncherTests
 {
     private Func<string> _savedSource, _savedRoot, _savedNodeRoot;
     private Func<List<string>> _savedFindNodes;
+    private Func<string, string> _savedReadVersion;
     private Func<int> _savedBuild;
-    private int _savedLimit, _savedWait;
-    private string _savedCli, _savedCodexPath;
+    private int _savedLimit, _savedWait, _savedTermPid, _savedTermPort, _savedChatPid, _savedChatPort;
+    private string _savedCli, _savedCodexPath, _savedTermToken, _savedTermHelpers, _savedChatToken, _savedChatHelpers;
     private string _temp;
 
     [SetUp]
@@ -23,11 +28,20 @@ public class PtyHostLauncherTests
         _savedRoot = HelperStore.Root;
         _savedNodeRoot = HelperStore.NodeRoot;
         _savedFindNodes = HelperStore.FindNodes;
+        _savedReadVersion = HelperStore.ReadVersion;
         _savedWait = HelperStore.NodeWaitMs;
         _savedBuild = PtyHostLauncher.WindowsBuild;
         _savedLimit = PtyHostLauncher.StartLimitMs;
         _savedCli = BridgeSettings.TerminalCli;
         _savedCodexPath = BridgeSettings.CodexPath;
+        _savedTermPid = BridgeSettings.TerminalHostPid;
+        _savedTermPort = BridgeSettings.TerminalHostPort;
+        _savedTermToken = BridgeSettings.TerminalHostToken;
+        _savedTermHelpers = BridgeSettings.TerminalHostHelpers;
+        _savedChatPid = BridgeSettings.ChatHostPid;
+        _savedChatPort = BridgeSettings.ChatHostPort;
+        _savedChatToken = BridgeSettings.ChatHostToken;
+        _savedChatHelpers = BridgeSettings.ChatHostHelpers;
 
         _temp = Path.Combine(Path.GetTempPath(), "agenlink-terminal-" + Guid.NewGuid().ToString("N"));
         HelperStore.Root = () => Path.Combine(_temp, "helpers");
@@ -45,10 +59,23 @@ public class PtyHostLauncherTests
     [TearDown]
     public void TearDown()
     {
+        // A stand-in helper that a test started is stopped, then the earlier values come back.
+        if (BridgeSettings.TerminalHostPid != _savedTermPid) PtyHostLauncher.Stop();
+        if (BridgeSettings.ChatHostPid != _savedChatPid) ChatHostLauncher.Stop();
+        BridgeSettings.TerminalHostPid = _savedTermPid;
+        BridgeSettings.TerminalHostPort = _savedTermPort;
+        BridgeSettings.TerminalHostToken = _savedTermToken;
+        BridgeSettings.TerminalHostHelpers = _savedTermHelpers;
+        BridgeSettings.ChatHostPid = _savedChatPid;
+        BridgeSettings.ChatHostPort = _savedChatPort;
+        BridgeSettings.ChatHostToken = _savedChatToken;
+        BridgeSettings.ChatHostHelpers = _savedChatHelpers;
+
         HelperStore.Source = _savedSource;
         HelperStore.Root = _savedRoot;
         HelperStore.NodeRoot = _savedNodeRoot;
         HelperStore.FindNodes = _savedFindNodes;
+        HelperStore.ReadVersion = _savedReadVersion;
         HelperStore.NodeWaitMs = _savedWait;
         HelperStore.Forget();
         PtyHostLauncher.WindowsBuild = _savedBuild;
@@ -59,8 +86,11 @@ public class PtyHostLauncherTests
         try { Directory.Delete(_temp, true); } catch { /* a locked temp folder is harmless */ }
     }
 
-    /// <summary>Helpers whose terminal host is <paramref name="script"/>, run by this PC's Node (never changed).</summary>
-    private void FakeHelpers(string script)
+    /// <summary>
+    /// Helpers whose terminal host is <paramref name="script"/> and whose chat host is <paramref name="chatScript"/>,
+    /// run by this PC's Node (never changed).
+    /// </summary>
+    private void FakeHelpers(string script, string chatScript = "")
     {
         string node = ProgramFinder.Find("node.exe", @"C:\Program Files\nodejs");
         if (node == null) Assert.Ignore("Node.js is needed to run a stand-in helper.");
@@ -68,11 +98,10 @@ public class PtyHostLauncherTests
         HelperStore.NodeWaitMs = 10000;
 
         string source = Path.Combine(_temp, "Helpers~");
-        foreach (string file in new[] { "mcp-server/index.cjs", "pty-host/chat.js" })
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(source, file)));
-            File.WriteAllText(Path.Combine(source, file), "");
-        }
+        Directory.CreateDirectory(Path.Combine(source, "mcp-server"));
+        Directory.CreateDirectory(Path.Combine(source, "pty-host"));
+        File.WriteAllText(Path.Combine(source, "mcp-server", "index.cjs"), "");
+        File.WriteAllText(Path.Combine(source, "pty-host", "chat.js"), chatScript);
         File.WriteAllText(Path.Combine(source, "pty-host", "index.js"), script);
         HelperStore.Source = () => source;
     }
@@ -109,5 +138,57 @@ public class PtyHostLauncherTests
         Assert.IsFalse(PtyHostLauncher.Start(80, 24, out string error));
 
         Assert.AreEqual("The terminal needs Windows 10 version 1903 or newer.", error);
+    }
+
+    /// <summary>
+    /// Right after Unity starts, nothing has asked Node for its version yet, and the chat starts itself at once. A slow
+    /// answer (a busy disk, a virus scan) must not leave the chat offline with "still checking".
+    /// </summary>
+    [UnityTest]
+    public IEnumerator ChatStart_WaitsForASlowNodeCheck()
+    {
+        FakeHelpers("", "console.log('UBCHAT_PORT=4321'); setInterval(() => {}, 1000);");
+        SlowNodeCheck();
+
+        string error = "not called";
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        ChatHostLauncher.StartWhenReady(CliRegistry.Find("codex"), null, e => error = e);
+        Assert.Less(watch.ElapsedMilliseconds, 1000, "the window must not wait for Node");
+
+        yield return Finished(() => error != "not called");
+
+        Assert.IsNull(error);
+        Assert.AreEqual(4321, BridgeSettings.ChatHostPort);
+    }
+
+    [UnityTest]
+    public IEnumerator TerminalStart_WaitsForASlowNodeCheck()
+    {
+        FakeHelpers("console.log('UBPTY_PORT=4322'); setInterval(() => {}, 1000);");
+        SlowNodeCheck();
+
+        string error = "not called";
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        PtyHostLauncher.StartWhenReady(80, 24, e => error = e);
+        Assert.Less(watch.ElapsedMilliseconds, 1000, "the window must not wait for Node");
+
+        yield return Finished(() => error != "not called");
+
+        Assert.IsNull(error);
+        Assert.AreEqual(4322, BridgeSettings.TerminalHostPort);
+    }
+
+    /// <summary>Node's version takes longer to read than the main thread may wait for it.</summary>
+    private static void SlowNodeCheck()
+    {
+        HelperStore.NodeWaitMs = 100;
+        HelperStore.ReadVersion = exe => { System.Threading.Thread.Sleep(1500); return "v22.0.0"; };
+    }
+
+    private static IEnumerator Finished(Func<bool> done)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        while (!done() && watch.ElapsedMilliseconds < 15000) yield return null;
+        Assert.IsTrue(done(), "it never finished");
     }
 }

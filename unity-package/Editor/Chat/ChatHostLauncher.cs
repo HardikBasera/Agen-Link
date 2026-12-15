@@ -25,6 +25,20 @@ namespace AgenLink.Chat
         /// <summary>True when the running helper is from before an Agen-Link update.</summary>
         public static bool Outdated() => Alive() && HelperStore.Id.Length > 0 && BridgeSettings.ChatHostHelpers != HelperStore.Id;
 
+        /// <summary>
+        /// <see cref="Start"/>, once Node's version is known. Right after Unity starts that check may still be running, and
+        /// starting at once would fail for no real reason. <paramref name="done"/> gets null on success, or the reason.
+        /// When <paramref name="wanted"/> says no by then, nothing is started and <paramref name="done"/> isn't called.
+        /// </summary>
+        public static void StartWhenReady(CliProvider cli, string resume, Action<string> done, Func<bool> wanted = null)
+        {
+            HelperStore.WhenNodeKnown(() =>
+            {
+                if (wanted != null && !wanted()) return;
+                done(Start(cli, out string error, resume) ? null : error);
+            });
+        }
+
         /// <param name="resume">The conversation to continue, or null for a new one.</param>
         public static bool Start(CliProvider cli, out string error, string resume = null)
         {

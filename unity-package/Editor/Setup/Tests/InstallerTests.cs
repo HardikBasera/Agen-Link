@@ -46,6 +46,7 @@ public class InstallerTests
             _sleeper.Dispose();
             _sleeper = null;
         }
+        StopLeftoverRuns();
         Installer.Root = _savedRoot;
         Recipes.EnvironmentKey = _savedKey;
         Installer.IsFound = _savedIsFound;
@@ -58,15 +59,59 @@ public class InstallerTests
         }
     }
 
-    /// <summary>Waits until the run ends, at most a minute, and returns how it ended.</summary>
-    private static Installer.State WaitForEnd(Program p)
+    /// <summary>Waits until the run ends, at most <paramref name="seconds"/>, and returns how it ended.</summary>
+    private static Installer.State WaitForEnd(Program p, int seconds = 60)
     {
         var clock = Stopwatch.StartNew();
         Installer.State state;
-        while ((state = Installer.Check(p)) == Installer.State.Running && clock.Elapsed < TimeSpan.FromSeconds(60))
+        while ((state = Installer.Check(p)) == Installer.State.Running && clock.Elapsed < TimeSpan.FromSeconds(seconds))
             Thread.Sleep(200);
         return state;
     }
+
+    /// <summary>
+    /// Stops a run this test started that is still going, with everything it started, so a test that fails by
+    /// waiting forever leaves nothing behind. Only runs in this test's own root folder are touched.
+    /// </summary>
+    private void StopLeftoverRuns()
+    {
+        foreach (Program p in Enum.GetValues(typeof(Program)))
+        {
+            if (Installer.Check(p) != Installer.State.Running) continue;
+            string pid = File.ReadAllText(Path.Combine(RunFolder(p), "pid.txt")).Trim().Split(' ')[0];
+            using (System.Diagnostics.Process kill = System.Diagnostics.Process.Start(new ProcessStartInfo
+                   {
+                       FileName = "taskkill.exe",
+                       Arguments = "/T /F /PID " + pid,
+                       UseShellExecute = false,
+                       CreateNoWindow = true,
+                   }))
+                kill.WaitForExit(10000);
+        }
+    }
+
+    /// <summary>
+    /// Script lines that make the run's standard input its own hidden console, as it is when Unity was started from
+    /// the Hub. Unity started from a terminal or a script often passes an empty input instead, which hides the problem.
+    /// </summary>
+    private const string UseHiddenConsoleAsInput = @"Add-Type -Namespace AgenLinkTest -Name Input -MemberDefinition @'
+[DllImport(""kernel32.dll"", SetLastError = true, CharSet = CharSet.Unicode)]
+public static extern IntPtr CreateFile(string name, uint access, uint share, ref SECURITY_ATTRIBUTES sa, uint creation, uint flags, IntPtr template);
+[DllImport(""kernel32.dll"", SetLastError = true)]
+public static extern bool SetStdHandle(int which, IntPtr handle);
+[StructLayout(LayoutKind.Sequential)]
+public struct SECURITY_ATTRIBUTES { public int Length; public IntPtr Descriptor; public bool Inherit; }
+public static void UseConsole() {
+    SECURITY_ATTRIBUTES sa = new SECURITY_ATTRIBUTES();
+    sa.Length = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES));
+    sa.Inherit = true;
+    IntPtr input = CreateFile(""CONIN$"", 0xC0000000, 3, ref sa, 3, 0, IntPtr.Zero);
+    if (input == new IntPtr(-1)) throw new Exception(""This run has no console, error "" + Marshal.GetLastWin32Error());
+    if (!SetStdHandle(-10, input)) throw new Exception(""SetStdHandle failed, error "" + Marshal.GetLastWin32Error());
+}
+'@
+[AgenLinkTest.Input]::UseConsole()
+";
 
     private string RunFolder(Program p) => Path.Combine(_root, "setup", p.ToString());
 
@@ -171,6 +216,45 @@ public class InstallerTests
         Installer.Start(Program.Claude, new Recipe { Script = "Save-Script 'http://127.0.0.1:9/install.ps1' (Join-Path $here 'install.ps1')" });
         Assert.AreEqual(Installer.State.Failed, WaitForEnd(Program.Claude));
         StringAssert.Contains("Downloading http://127.0.0.1:9/install.ps1", Installer.Log(Program.Claude));
+    }
+
+    // ----- questions nobody can answer -----
+    // Nobody sees the run's console, so anything that waited for an answer would wait for good.
+
+    [Test]
+    public void Start_AQuestionInARecipeFailsInsteadOfWaiting()
+    {
+        Installer.Start(Program.Codex, new Recipe { Script = UseHiddenConsoleAsInput + "Read-Host 'Continue?'\nWrite-Output 'answered'" });
+        Assert.AreEqual(Installer.State.Failed, WaitForEnd(Program.Codex, 20), Installer.Log(Program.Codex));
+        string log = Installer.Log(Program.Codex);
+        StringAssert.Contains("NonInteractive", log);
+        StringAssert.DoesNotContain("answered", log);
+    }
+
+    [Test]
+    public void Start_AProgramThatReadsInputGetsNoneInsteadOfWaiting()
+    {
+        // sort.exe reads all of its input before it ends.
+        Installer.Start(Program.Claude, new Recipe
+        {
+            Script = UseHiddenConsoleAsInput + "Invoke-Native (Join-Path $env:SystemRoot 'System32\\sort.exe') @()\nWrite-Output 'sort ended'",
+        });
+        Assert.AreEqual(Installer.State.Done, WaitForEnd(Program.Claude, 20), Installer.Log(Program.Claude));
+        StringAssert.Contains("sort ended", Installer.Log(Program.Claude));
+    }
+
+    [Test]
+    public void Start_AQuestionInAnInstallScriptDoesNotWait()
+    {
+        string script = Path.Combine(_root, "install.ps1");
+        File.WriteAllText(script, "Read-Host 'Continue?'\r\n", new System.Text.UTF8Encoding(true));
+        Installer.Start(Program.Antigravity, new Recipe
+        {
+            Script = UseHiddenConsoleAsInput + "Invoke-Script '" + script.Replace("'", "''") + "'",
+        });
+        Assert.AreNotEqual(Installer.State.Running, WaitForEnd(Program.Antigravity, 20), Installer.Log(Program.Antigravity));
+        // The log says why the script got no answer.
+        StringAssert.Contains("NonInteractive", Installer.Log(Program.Antigravity));
     }
 
     [Test]

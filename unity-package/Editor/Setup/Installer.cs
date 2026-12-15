@@ -63,7 +63,8 @@ namespace AgenLink.Setup
                 var start = new ProcessStartInfo
                 {
                     FileName = PowerShellExe(),
-                    Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\"",
+                    // Nobody sees this console, so a question must fail at once instead of waiting for good.
+                    Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script + "\"",
                     WorkingDirectory = folder,
                     UseShellExecute = false,
                     CreateNoWindow = true,
@@ -177,10 +178,11 @@ function Save-Script([string]$url, [string]$file) {
     if ($text.TrimStart().StartsWith('<')) { throw ('The address gave a web page, not an install script: ' + $url) }
 }
 
-# Runs a program, logs what it prints, and fails when it ends with an error code.
+# Runs a program, logs what it prints, and fails when it ends with an error code. Its input is empty and closed:
+# otherwise it reads this run's console, which nobody sees, and a question would wait for good.
 function Invoke-Native([string]$exe, [string[]]$arguments) {
     $ErrorActionPreference = 'Continue'
-    & $exe @arguments 2>&1 | ForEach-Object { Write-Log ([string]$_) }
+    $null | & $exe @arguments 2>&1 | ForEach-Object { Write-Log ([string]$_) }
     if ($LASTEXITCODE -ne 0) { throw ('{0} ended with code {1}.' -f [IO.Path]::GetFileName($exe), $LASTEXITCODE) }
 }
 
@@ -188,7 +190,7 @@ function Invoke-Native([string]$exe, [string[]]$arguments) {
 function Invoke-Script([string]$file) {
     $quoted = $file -replace '[''‘’‚‛]', '$0$0'
     $command = ""`$ProgressPreference = 'SilentlyContinue'; & '"" + $quoted + ""'; exit `$LASTEXITCODE""
-    Invoke-Native (Join-Path $PSHOME 'powershell.exe') @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $command)
+    Invoke-Native (Join-Path $PSHOME 'powershell.exe') @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', $command)
 }
 
 $code = 1

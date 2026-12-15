@@ -13,7 +13,7 @@ namespace AgenLink.Terminal
             UnityEngine.Debug.LogError(
                 "[Agen-Link] Unity tools NOT loaded — the CLI is starting without the agen_* MCP tools (" +
                 reason + "). It cannot see or edit the Editor and will fall back to asking you / writing " +
-                "scripts. Fix that, then Restart the session.");
+                "scripts. Open Window ▸ Agen-Link Setup to fix it, then restart the session.");
         }
     }
 }

@@ -255,6 +255,19 @@ public class HelperStoreTests
     }
 
     [Test]
+    public void Node_InstalledWhileUnityRunsIsFoundAtOnce()
+    {
+        // The installer asks HelperStore, so both agree, and a fresh install counts without restarting Unity.
+        Assert.IsFalse(Installer.IsFound(Program.Node));
+        Assert.IsNull(HelperStore.Node);
+
+        Write(Path.Combine(HelperStore.NodeRoot(), Recipes.NodeVersion), "node.exe", "");
+
+        Assert.IsTrue(Installer.IsFound(Program.Node));
+        Assert.AreEqual(Path.Combine(HelperStore.NodeRoot(), Recipes.NodeVersion, "node.exe"), HelperStore.Node);
+    }
+
+    [Test]
     public void Node_NeverWaitsLongForAVersion()
     {
         string slow = FakeNode("slow", "v22.0.0");

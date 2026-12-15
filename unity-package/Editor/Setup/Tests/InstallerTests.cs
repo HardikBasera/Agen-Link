@@ -16,7 +16,8 @@ public class InstallerTests
 {
     private string _savedRoot, _savedKey;
     private Func<Program, bool> _savedIsFound;
-    private string _root, _testKey;
+    private TimeSpan _savedLimit;
+    private string _root, _testKey, _plain;
     private bool _found;
     private System.Diagnostics.Process _sleeper;
 
@@ -26,6 +27,7 @@ public class InstallerTests
         _savedRoot = Installer.Root;
         _savedKey = Recipes.EnvironmentKey;
         _savedIsFound = Installer.IsFound;
+        _savedLimit = Installer.Limit;
 
         // Spaces, an apostrophe, ö and Hindi letters: the scripts must cope with all of them.
         _root = Path.Combine(Path.GetTempPath(), "agenlink-installer-" + Guid.NewGuid().ToString("N"), "Agen L'ink ö हिंदी");
@@ -40,21 +42,39 @@ public class InstallerTests
     [TearDown]
     public void TearDown()
     {
-        if (_sleeper != null)
+        // Each step on its own, so one that fails can't leave the others undone.
+        Try(() =>
         {
+            if (_sleeper == null) return;
             try { if (!_sleeper.HasExited) _sleeper.Kill(); } catch { /* already gone */ }
             _sleeper.Dispose();
             _sleeper = null;
-        }
-        StopLeftoverRuns();
-        Installer.Root = _savedRoot;
-        Recipes.EnvironmentKey = _savedKey;
-        Installer.IsFound = _savedIsFound;
-        try { Registry.CurrentUser.DeleteSubKeyTree(_testKey, false); } catch { /* never created */ }
-        // A run writes its exit code just before its process ends, and that process works in the run folder.
-        for (int attempt = 0; attempt < 20 && Directory.Exists(Path.GetDirectoryName(_root)); attempt++)
+        });
+        Try(StopLeftoverRuns);
+        Try(() =>
         {
-            try { Directory.Delete(Path.GetDirectoryName(_root), true); }
+            Installer.Root = _savedRoot;
+            Recipes.EnvironmentKey = _savedKey;
+            Installer.IsFound = _savedIsFound;
+            Installer.Limit = _savedLimit;
+        });
+        Try(() => Registry.CurrentUser.DeleteSubKeyTree(_testKey, false));
+        Try(() => DeleteFolder(Path.GetDirectoryName(_root)));
+        Try(() => DeleteFolder(_plain));
+    }
+
+    private static void Try(Action step)
+    {
+        try { step(); }
+        catch (Exception e) { UnityEngine.Debug.LogException(e); }
+    }
+
+    /// <summary>A run writes its exit code just before its process ends, and that process works in the run folder.</summary>
+    private static void DeleteFolder(string folder)
+    {
+        for (int attempt = 0; attempt < 20 && folder != null && Directory.Exists(folder); attempt++)
+        {
+            try { Directory.Delete(folder, true); }
             catch { Thread.Sleep(100); }
         }
     }
@@ -312,7 +332,170 @@ public static void UseConsole() {
         Assert.AreEqual(Installer.State.Failed, Installer.Check(Program.Node));
     }
 
+    /// <summary>A fake install that starts a second program, writes its id to child.txt, then waits a minute.</summary>
+    private const string StartsAChildAndWaits =
+        "$child = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile', '-Command', 'Start-Sleep -Seconds 60') -PassThru -WindowStyle Hidden\n" +
+        "Set-Content -LiteralPath (Join-Path $here 'child.txt') -Value $child.Id\n" +
+        "Start-Sleep -Seconds 60\n";
+
+    /// <summary>Starts <see cref="StartsAChildAndWaits"/> for Claude and returns the child's id, waiting at most 20 s.</summary>
+    private int StartRunWithChild()
+    {
+        Installer.Start(Program.Claude, new Recipe { Name = "Claude", Script = StartsAChildAndWaits });
+        string file = Path.Combine(RunFolder(Program.Claude), "child.txt");
+        var clock = Stopwatch.StartNew();
+        while (!File.Exists(file) && clock.Elapsed < TimeSpan.FromSeconds(20)) Thread.Sleep(100);
+        Assert.IsTrue(File.Exists(file), "the fake run started its child: " + Installer.Log(Program.Claude));
+        Thread.Sleep(200);   // let it finish writing
+        return int.Parse(File.ReadAllText(file).Trim());
+    }
+
+    private static bool Runs(int id)
+    {
+        try { using (System.Diagnostics.Process p = System.Diagnostics.Process.GetProcessById(id)) return !p.HasExited; }
+        catch { return false; }
+    }
+
+    private static bool EndsWithin(int id, int seconds)
+    {
+        var clock = Stopwatch.StartNew();
+        while (Runs(id) && clock.Elapsed < TimeSpan.FromSeconds(seconds)) Thread.Sleep(100);
+        return !Runs(id);
+    }
+
+    [Test]
+    public void Stop_EndsTheRunAndEverythingItStarted()
+    {
+        int child = StartRunWithChild();
+        Assert.AreEqual(Installer.State.Running, Installer.Check(Program.Claude));
+
+        Installer.Stop(Program.Claude);
+
+        Assert.IsTrue(EndsWithin(child, 10), "the program the run started was ended too");
+        Assert.AreEqual(Installer.State.Failed, WaitForEnd(Program.Claude, 10));
+        StringAssert.Contains("You stopped the install.", Installer.Log(Program.Claude));
+    }
+
+    [Test]
+    public void Check_EndsARunThatTakesTooLong()
+    {
+        Installer.Limit = TimeSpan.FromSeconds(1);
+        int child = StartRunWithChild();
+
+        Assert.AreEqual(Installer.State.Failed, WaitForEnd(Program.Claude, 20));
+        Assert.IsTrue(EndsWithin(child, 10), "the program the run started was ended too");
+        StringAssert.Contains("took longer than 15 minutes, so Agen-Link stopped it", Installer.Log(Program.Claude));
+    }
+
+    [Test]
+    public void Stop_LeavesAProcessWithAnotherStartTimeAlone()
+    {
+        _sleeper = System.Diagnostics.Process.Start(new ProcessStartInfo
+        {
+            FileName = "powershell.exe",
+            Arguments = "-NoProfile -Command Start-Sleep -Seconds 60",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        });
+        string folder = RunFolder(Program.Codex);
+        Directory.CreateDirectory(folder);
+        // Windows gave our old run's id to this process: same id, other start time.
+        File.WriteAllText(Path.Combine(folder, "pid.txt"), _sleeper.Id + " " + (_sleeper.StartTime.ToUniversalTime().Ticks - TimeSpan.TicksPerHour));
+
+        Installer.Stop(Program.Codex);
+        Installer.Limit = TimeSpan.Zero;
+        Installer.Check(Program.Codex);
+        Thread.Sleep(1000);
+
+        Assert.IsFalse(_sleeper.HasExited, "a process that isn't our run is never ended");
+    }
+
+    [Test]
+    public void Log_SaysWhenARunEndedWithoutAnExitCode()
+    {
+        _sleeper = System.Diagnostics.Process.Start(new ProcessStartInfo
+        {
+            FileName = "powershell.exe",
+            Arguments = "-NoProfile -Command exit 0",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        });
+        long started = _sleeper.StartTime.ToUniversalTime().Ticks;
+        _sleeper.WaitForExit(10000);
+        string folder = RunFolder(Program.Node);
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "log.txt"), "Downloading\n");
+        File.WriteAllText(Path.Combine(folder, "pid.txt"), _sleeper.Id + " " + started);
+
+        Assert.AreEqual(Installer.State.Failed, Installer.Check(Program.Node));
+        StringAssert.Contains("The install stopped before it finished, and didn't say why.", Installer.Log(Program.Node));
+    }
+
+    /// <summary>A stand-in program in a plain folder that prints <paramref name="text"/> and ends with code 1.</summary>
+    private string FailingProgram(string text)
+    {
+        _plain = _plain ?? Path.Combine(Path.GetTempPath(), "agenlink-plain-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_plain);
+        string exe = Path.Combine(_plain, "claude-" + Guid.NewGuid().ToString("N").Substring(0, 6) + ".cmd");
+        File.WriteAllText(exe, "@echo " + text + "\r\n@exit /b 1\r\n");
+        return exe;
+    }
+
+    [Test]
+    public void Update_SaysCloseItOnlyWhenAFileIsInUse()
+    {
+        Installer.Start(Program.Claude, Recipes.Update(Program.Claude, FailingProgram("EBUSY: resource busy or locked, unlink claude.exe")));
+        Assert.AreEqual(Installer.State.Failed, WaitForEnd(Program.Claude));
+        StringAssert.Contains("close it and try again", Installer.Log(Program.Claude));
+
+        Installer.Start(Program.Claude, Recipes.Update(Program.Claude, FailingProgram("Could not reach the update server")));
+        Assert.AreEqual(Installer.State.Failed, WaitForEnd(Program.Claude));
+        StringAssert.Contains("Could not reach the update server", Installer.Log(Program.Claude));
+        StringAssert.DoesNotContain("close it and try again", Installer.Log(Program.Claude));
+    }
+
+    [Test]
+    public void AddToPath_SeesAnUnexpandedUserProfileEntry()
+    {
+        string bin = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin");
+        string current = @"C:\Tools;%USERPROFILE%\.local\bin;D:\Other";
+        Assert.AreEqual(current, Installer.AddToPath(current, bin));
+    }
+
+    [Test]
+    public void PathScript_SeesAnUnexpandedUserProfileEntryInAThrowawayKey()
+    {
+        string bin = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin");
+        string value = @"C:\Tools;%USERPROFILE%\.local\bin;D:\Other";
+        using (RegistryKey key = Registry.CurrentUser.CreateSubKey(_testKey))
+            key.SetValue("Path", value, RegistryValueKind.ExpandString);
+
+        Installer.Start(Program.Claude, new Recipe { Name = "Claude", Script = Recipes.AddToUserPath(bin) });
+        Assert.AreEqual(Installer.State.Done, WaitForEnd(Program.Claude), Installer.Log(Program.Claude));
+        StringAssert.Contains("already on your PATH", Installer.Log(Program.Claude));
+        using (RegistryKey key = Registry.CurrentUser.OpenSubKey(_testKey))
+        {
+            Assert.AreEqual(RegistryValueKind.ExpandString, key.GetValueKind("Path"));
+            Assert.AreEqual(value, key.GetValue("Path", null, RegistryValueOptions.DoNotExpandEnvironmentNames));
+        }
+    }
+
     // ----- Node -----
+
+    [Test]
+    public void Node_DoesNotDownloadWhenThatVersionIsThere()
+    {
+        string target = Path.Combine(_root, "node", Recipes.NodeVersion);
+        Directory.CreateDirectory(target);
+        File.WriteAllText(Path.Combine(target, "node.exe"), "already here");
+        string missing = FileUrl(Path.Combine(_root, "no-such-download.zip"));
+
+        Installer.Start(Program.Node, new Recipe { Script = Recipes.NodeScript(missing, new string('0', 64), "x64") });
+
+        Assert.AreEqual(Installer.State.Done, WaitForEnd(Program.Node), Installer.Log(Program.Node));
+        StringAssert.Contains("already installed", Installer.Log(Program.Node));
+        StringAssert.DoesNotContain("Downloading", Installer.Log(Program.Node));
+    }
 
     private static string Sha256(string file)
     {

@@ -179,8 +179,9 @@ if ($changed) {
         }
 
         /// <summary>
-        /// Downloads Node's zip, checks it against <paramref name="sha256"/> (a mismatch deletes it and fails), unpacks
-        /// it beside the target, then renames it to AgenLink\node\&lt;version&gt;. Other versions are left alone.
+        /// Does nothing when that Node version is already there. Otherwise downloads Node's zip, checks it against
+        /// <paramref name="sha256"/> (a mismatch deletes it and fails), unpacks it beside the target, then renames it to
+        /// AgenLink\node\&lt;version&gt;. Other versions are left alone.
         /// </summary>
         internal static string NodeScript(string url, string sha256, string arch)
         {
@@ -188,15 +189,14 @@ if ($changed) {
             return "$zip = Join-Path $here 'node.zip'\n" +
                    "$target = " + Quote(target) + "\n" +
                    "$inner = " + Quote("node-v" + NodeVersion + "-win-" + arch) + "\n" +
+                   "if (Test-Path -LiteralPath (Join-Path $target 'node.exe')) {\n" +
+                   "    Write-Log 'This Node.js version is already installed.'\n" +
+                   "    return\n" +
+                   "}\n" +
                    "Save-File " + Quote(url) + " $zip\n" +
                    "if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne " + Quote(sha256) + ") {\n" +
 @"    Remove-Item -LiteralPath $zip -Force
     throw 'The Node.js download was damaged: its checksum is wrong. It was deleted. Please try again.'
-}
-if (Test-Path -LiteralPath (Join-Path $target 'node.exe')) {
-    Write-Log 'This Node.js version is already installed.'
-    Remove-Item -LiteralPath $zip -Force
-    return
 }
 $parent = Split-Path -Parent $target
 New-Item -ItemType Directory -Force -Path $parent | Out-Null
@@ -243,12 +243,24 @@ Write-Log 'Node.js is ready.'
                    "Invoke-Script $script\n";
         }
 
-        /// <summary>An update fails when the program's file is in use, so a failure says what to close.</summary>
+        /// <summary>
+        /// An update fails when the program's file is in use. Only then, judged by what the run printed, the failure
+        /// says what to close.
+        /// </summary>
         private static string ClosedFirst(string name, string script)
         {
             return "try {\n" + script + "} catch {\n" +
-                   "    throw ($_.Exception.Message + ' ' + " + Quote("If " + name + " is open in another window or terminal, close it and try again.") + ")\n}\n";
+                   "    $err = $_\n" +
+                   "    $said = $err.Exception.Message\n" +
+                   "    try { $said = [IO.File]::ReadAllText($log) + ' ' + $said } catch { }\n" +
+                   "    if ($said -match " + Quote(InUsePattern) + ") {\n" +
+                   "        throw ($err.Exception.Message + ' ' + " + Quote("If " + name + " is open in another window or terminal, close it and try again.") + ")\n" +
+                   "    }\n" +
+                   "    throw $err\n}\n";
         }
+
+        /// <summary>What Windows, Node and npm print when a file can't be replaced because a program has it open.</summary>
+        private const string InUsePattern = "being used by another process|EBUSY|resource busy or locked|ETXTBSY|text file busy";
 
         private static bool IsWinget(string exe) =>
             exe != null && exe.IndexOf(@"\Microsoft\WinGet\", StringComparison.OrdinalIgnoreCase) >= 0;

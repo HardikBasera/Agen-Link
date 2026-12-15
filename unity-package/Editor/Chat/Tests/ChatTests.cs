@@ -262,5 +262,20 @@ namespace AgenLink.Chat.Tests
             m.Apply("{\"t\":\"session\",\"session\":{\"phase\":\"ready\",\"conversation\":\"c-1\"}}");
             Assert.AreEqual(ChatView.UpdateStep.Continue, ChatView.NextUpdateStep(m));
         }
+
+        [Test]
+        public void Retry_AfterAFailedMoveToAnUpdatedHelperKeepsTheConversation()
+        {
+            var move = new ChatView.HelperStart { Conversation = "c-1", Items = new Newtonsoft.Json.Linq.JArray("item") };
+
+            ChatView.HelperStart again = ChatView.RetryStart(move, "offline");
+            Assert.AreSame(move, again, "the same conversation and items again, not an empty chat");
+
+            Assert.IsNull(ChatView.RetryStart(null, "offline"), "no move under way: a new chat");
+            Assert.IsNull(ChatView.RetryStart(move, "error"), "the helper runs, so Restart asks it, as before");
+            Assert.IsNull(ChatView.MoveStillPending(move, "ready"), "a move is over once the new helper is ready");
+            Assert.AreSame(move, ChatView.MoveStillPending(move, "offline"));
+            Assert.AreSame(move, ChatView.MoveStillPending(move, "starting"));
+        }
     }
 }

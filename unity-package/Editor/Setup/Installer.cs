@@ -26,6 +26,12 @@ namespace AgenLink.Setup
 
         private const string LockName = "start.lock";
 
+        /// <summary>How long a run may take. Then it and everything it started are ended. Replaced in tests.</summary>
+        internal static TimeSpan Limit = TimeSpan.FromMinutes(15);
+
+        private const string TooLong = "The install took longer than 15 minutes, so Agen-Link stopped it. Please try again.";
+        private const string NoExitCode = "The install stopped before it finished, and didn't say why. Please try again.";
+
         /// <summary>
         /// Starts <paramref name="r"/>'s script for <paramref name="p"/>. Does nothing while a run for it is going,
         /// also one started by another Editor. Takes well under half a second.
@@ -86,7 +92,8 @@ namespace AgenLink.Setup
 
         /// <summary>
         /// How the last run for <paramref name="p"/> went, from its files alone. Done only when the script ended with
-        /// 0 and the program is found; a run whose process is gone without an exit code failed.
+        /// 0 and the program is found; a run whose process is gone without an exit code failed. A run older than
+        /// <see cref="Limit"/> is ended here, with everything it started, and fails.
         /// </summary>
         public static State Check(Program p)
         {
@@ -95,10 +102,30 @@ namespace AgenLink.Setup
 
             string pid = ReadText(Path.Combine(folder, "pid.txt"));
             if (pid == null) return State.Idle;
-            if (IsAlive(pid)) return State.Running;
+            if (IsAlive(pid))
+            {
+                DateTime? started = StartedAt(p);
+                if (started == null || DateTime.UtcNow - started.Value < Limit) return State.Running;
+                End(folder, TooLong);
+                return State.Failed;
+            }
 
             // The script writes its exit code just before it ends, so look once more before calling it lost.
             return ReadExitCode(folder, out code) ? Ended(p, code) : State.Failed;
+        }
+
+        /// <summary>
+        /// Ends the run for <paramref name="p"/> and everything it started; it then counts as failed. Works after a
+        /// script recompile and from another Editor. Does nothing when no run is going.
+        /// </summary>
+        public static void Stop(Program p) => End(RunFolder(p), "You stopped the install.");
+
+        /// <summary>When the run for <paramref name="p"/> started, in UTC, from pid.txt. Null when there is none.</summary>
+        public static DateTime? StartedAt(Program p)
+        {
+            string pid = ReadText(Path.Combine(RunFolder(p), "pid.txt"));
+            if (pid == null || !ParsePid(pid, out _, out long started)) return null;
+            return new DateTime(started, DateTimeKind.Utc);
         }
 
         /// <summary>What the last run for <paramref name="p"/> printed, for the Details view. Empty when none.</summary>
@@ -106,13 +133,22 @@ namespace AgenLink.Setup
         {
             string folder = RunFolder(p);
             string log = ReadText(Path.Combine(folder, "log.txt")) ?? "";
-            if (ReadExitCode(folder, out int code) && code == 0 && !IsFound(p))
+            string note = null;
+            if (ReadExitCode(folder, out int code))
             {
-                if (log.Length > 0 && !log.EndsWith("\n")) log += Environment.NewLine;
-                log += "The install finished, but Agen-Link can't find " + Recipes.NameOf(p) +
-                       ". Try again, or install it from its download page.";
+                if (code == 0 && !IsFound(p))
+                    note = "The install finished, but Agen-Link can't find " + Recipes.NameOf(p) +
+                           ". Try again, or install it from its download page.";
             }
-            return log;
+            else
+            {
+                string pid = ReadText(Path.Combine(folder, "pid.txt"));
+                // Look once more: the script writes its exit code just before it ends.
+                if (pid != null && !IsAlive(pid) && !ReadExitCode(folder, out code)) note = NoExitCode;
+            }
+            if (note == null) return log;
+            if (log.Length > 0 && !log.EndsWith("\n")) log += Environment.NewLine;
+            return log + note;
         }
 
         /// <summary>
@@ -207,6 +243,71 @@ exit $code
 ";
         }
 
+        /// <summary>
+        /// Ends the run in <paramref name="folder"/> with every process it started, after writing <paramref name="reason"/>
+        /// to its log and a failed exit code. Only when the process in pid.txt is still the run: the same id and the same
+        /// start time. Waits at most 0.4 s.
+        /// </summary>
+        private static void End(string folder, string reason)
+        {
+            string pidText = ReadText(Path.Combine(folder, "pid.txt"));
+            if (pidText == null || !ParsePid(pidText, out int id, out long started)) return;
+            System.Diagnostics.Process process;
+            try { process = System.Diagnostics.Process.GetProcessById(id); }
+            catch { return; }   // gone already
+            // While this handle is open, Windows can't give the id to another process, so taskkill finds our run.
+            using (process)
+            {
+                try
+                {
+                    if (process.HasExited || process.StartTime.ToUniversalTime().Ticks != started) return;
+                }
+                catch { return; }   // not ours to look at
+
+                try { AppendLine(Path.Combine(folder, "log.txt"), reason); }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { /* the exit code still says it failed */ }
+                File.WriteAllText(Path.Combine(folder, "exit.txt"), "1");
+                try
+                {
+                    using (System.Diagnostics.Process kill = System.Diagnostics.Process.Start(new ProcessStartInfo
+                           {
+                               FileName = TaskKillExe(),
+                               Arguments = "/T /F /PID " + id.ToString(CultureInfo.InvariantCulture),
+                               UseShellExecute = false,
+                               CreateNoWindow = true,
+                           }))
+                        kill?.WaitForExit(400);
+                }
+                catch (Exception e)
+                {
+                    UnityEngine.Debug.LogWarning("[Agen-Link] Could not stop the install: " + e.Message);
+                }
+            }
+        }
+
+        private static void AppendLine(string path, string line)
+        {
+            using (var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+            using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
+                writer.WriteLine(line);
+        }
+
+        private static string TaskKillExe()
+        {
+            string exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "taskkill.exe");
+            return File.Exists(exe) ? exe : "taskkill.exe";
+        }
+
+        private static bool ParsePid(string pidText, out int id, out long started)
+        {
+            id = 0;
+            started = 0;
+            string[] parts = pidText.Trim().Split(' ');
+            return parts.Length == 2
+                   && int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out id)
+                   && long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out started);
+        }
+
         private static bool ReadExitCode(string folder, out int code)
         {
             code = 0;
@@ -217,11 +318,7 @@ exit $code
         /// <summary>Whether the process in pid.txt still runs: the same id and the same start time.</summary>
         private static bool IsAlive(string pidText)
         {
-            string[] parts = pidText.Trim().Split(' ');
-            if (parts.Length != 2
-                || !int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int id)
-                || !long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out long started))
-                return false;
+            if (!ParsePid(pidText, out int id, out long started)) return false;
             try
             {
                 using (System.Diagnostics.Process process = System.Diagnostics.Process.GetProcessById(id))
@@ -250,17 +347,15 @@ exit $code
         }
 
         /// <summary>
-        /// The private Node folder, then ProgramFinder, for Node; the Cli providers for the three AIs; GitIntegration's
-        /// lookup for GitHub.
+        /// HelperStore for Node, which looks again each time, so a fresh install counts at once; the Cli providers for
+        /// the three AIs; GitIntegration's lookup for GitHub.
         /// </summary>
         private static bool FindProgram(Program p)
         {
             switch (p)
             {
                 case Program.Node:
-                    if (File.Exists(Path.Combine(Root, "node", Recipes.NodeVersion, "node.exe"))) return true;
-                    return ProgramFinder.Find("node.exe",
-                        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs")) != null;
+                    return HelperStore.Node != null;
                 case Program.GitHub:
                     string gh = GitIntegration.GhExePath();
                     return Path.IsPathRooted(gh) && File.Exists(gh);

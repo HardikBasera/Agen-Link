@@ -191,3 +191,31 @@ Label { padding: 0; margin: 0; }
 .setup-col { width: 100%; max-width: 460px; }
 .setup-error { margin-bottom: 8px; }
 .code-field { width: 190px; margin: 7px 7px 0 0; }
+
+/* Setup list: what Agen-Link needs, shown in the setup window and in the Chat and Terminal tabs. */
+.chat { --ok: #86d493; }
+.chat.light { --ok: #1f6e33; }
+.chat.setup-window { top: 0; }
+.setup-view { flex-grow: 1; }
+.setup-scroll { flex-grow: 1; }
+.setup-scroll .unity-scroll-view__content-container { padding: 18px 20px; max-width: 640px; }
+.setup-head { font-size: 17px; -unity-font-style: bold; margin-bottom: 4px; }
+.setup-intro { color: var(--mute); margin-bottom: 12px; }
+.setup-item { border-bottom-width: 1px; border-color: var(--soft); padding: 8px 0; }
+.setup-row { flex-direction: row; align-items: center; }
+.setup-row.setup-sub { padding-left: 74px; }
+.setup-mark { width: 66px; margin-right: 8px; flex-shrink: 0; font-size: 12px; -unity-font-style: bold; color: var(--mute); }
+.setup-mark.ok { color: var(--ok); }
+.setup-mark.bad { color: var(--bad); }
+.setup-main { flex-grow: 1; flex-shrink: 1; min-width: 120px; margin-right: 8px; }
+.setup-name { -unity-font-style: bold; white-space: normal; }
+.setup-note { color: var(--mute); font-size: 12px; margin-top: 2px; }
+.setup-side { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-end; flex-shrink: 0; max-width: 60%; }
+.setup-side > .b { margin-left: 6px; margin-top: 2px; margin-bottom: 2px; }
+.setup-status { margin-left: 6px; color: var(--step); }
+.setup-status.ok { color: var(--ok); -unity-font-style: bold; }
+.setup-status.bad { color: var(--bad); }
+.setup-reason { margin: 4px 0 0 74px; font-size: 12px; }
+.setup-log { margin: 6px 0 0 74px; padding: 6px 8px; border-radius: 5px; background-color: var(--code); }
+.setup-log Label { font-size: 11px; }
+.setup-foot { flex-direction: row; justify-content: flex-end; margin-top: 14px; }

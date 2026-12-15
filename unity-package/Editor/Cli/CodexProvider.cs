@@ -36,7 +36,7 @@ namespace AgenLink.Cli
         public override string SettingsHeading => "Codex CLI";
         public override string ExeFileName => "codex.exe";
         public override string AutoDetectHint =>
-            "Auto-detected from npm global / the Windows installer / PATH. Set only if Codex isn't found.";
+            "Auto-detected from OpenAI's installer folder (%LOCALAPPDATA%\\Programs\\OpenAI\\Codex\\bin) / npm global / PATH. Set only if Codex isn't found.";
         public override string ResumeHint =>
             "Reopen it with \u201ccodex resume\u201d in the Terminal.";
         public override Color AccentColor => new Color(0x6E / 255f, 0xC1 / 255f, 0x7C / 255f); // green
@@ -78,13 +78,11 @@ namespace AgenLink.Cli
             // npm puts codex.cmd/codex (shell shims) on PATH, never codex.exe. pty-host spawns an argv
             // array through CreateProcess, which cannot execute a .cmd, so a shim is not a usable
             // answer — say so, or "codex runs in my terminal but Agen-Link cannot find it" is baffling.
-            string shim = ProgramFinder.Find("codex.cmd");
-            if (shim != null)
+            if (ProgramFinder.Find("codex.cmd") != null)
             {
                 throw new Exception(
-                    "Found the npm shim at " + shim + " but not codex.exe itself. The real binary lives " +
-                    "under @openai/codex-win32-x64/vendor/<triple>/bin — point Agen-Link \u25b8 Settings " +
-                    "\u25b8 Codex CLI at it.");
+                    "ChatGPT (Codex) was installed with npm, and Agen-Link can't start that copy. Open Window ▸ " +
+                    "Agen-Link Setup and install ChatGPT (Codex) there. Your npm copy keeps working in other terminals.");
             }
 
             throw new Exception(NotInstalledMessage);

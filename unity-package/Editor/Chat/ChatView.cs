@@ -5,6 +5,7 @@ using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
 using AgenLink.Cli;
+using AgenLink.Setup;
 using static AgenLink.Chat.ChatUi;
 
 namespace AgenLink.Chat
@@ -24,6 +25,9 @@ namespace AgenLink.Chat
         private bool _started, _updateWaiting;
         private int _attempt; // a start still waiting for Node is dropped when a newer one begins
         private string _setupShown, _theme;
+        private readonly SetupView _needs; // what to install, while something required is missing
+        private bool _wanted;              // the tab asked to start while something was missing
+        private HelperStart _move;         // a move to an updated helper that isn't ready yet
 
         public ChatView()
         {
@@ -37,6 +41,7 @@ namespace AgenLink.Chat
             _account.clicked += () => Open(_account, true, m => ChatMenus.FillAccount(m, _model, Send, Close));
             Add(_head = Box("head", _title, _unity, _account, Button("pen", "New chat", "btn", () => Send(new JObject { ["t"] = "newChat" }))));
             Add(_setup = Box("setup"));
+            Add(_needs = new SetupView(null));
             Add(_thread = new ChatThread(_model, Send, text => _composer.SetDraft(text)));
             Add(_update = Box("setup inline", Text(UpdatedNotice, "card-detail wrap"), Box("buttons", Button(null, "Restart chat", "btn primary", RestartForUpdate))));
             Add(_composer = new ChatComposer(_model, Send,
@@ -67,7 +72,8 @@ namespace AgenLink.Chat
             };
             ChatUndo.Changed = _thread.RefreshChanges;
             schedule.Execute(ApplyTheme).Every(1000); // Unity's theme can be switched while the chat is open
-            _model.SessionChanged = () => { Refresh(); MoveToUpdatedHelper(); };
+            _model.SessionChanged = () => { _move = MoveStillPending(_move, _model.Phase); Refresh(); MoveToUpdatedHelper(); };
+            schedule.Execute(CheckSetup).Every(500);
             _model.Rejected = (why, command) => _composer.Restore(why, command);
             _thread.Rebuild();
             Refresh();
@@ -87,6 +93,23 @@ namespace AgenLink.Chat
 
         internal enum UpdateStep { Restart, Continue, AskFirst }
 
+        /// <summary>What a new helper starts with: a conversation to continue and the items to show again.</summary>
+        internal sealed class HelperStart
+        {
+            public string Conversation;
+            public JArray Items;
+        }
+
+        /// <summary>
+        /// What Restart starts once the chat stopped. When a move to an updated helper never got going, the same
+        /// conversation and items again, so nothing on screen is lost; otherwise null, a new chat. While a helper still
+        /// runs, Restart asks it instead, so this is null too.
+        /// </summary>
+        internal static HelperStart RetryStart(HelperStart move, string phase) => phase == "offline" ? move : null;
+
+        /// <summary>A move to an updated helper is over once the new helper is ready.</summary>
+        internal static HelperStart MoveStillPending(HelperStart move, string phase) => phase == "ready" ? null : move;
+
         /// <summary>
         /// How the chat moves to an updated helper. Nothing sent yet: just restart. Otherwise the new helper continues the
         /// conversation, which needs its id; a helper from v0.4.5 never gives one, so the user decides when to start anew.
@@ -101,6 +124,13 @@ namespace AgenLink.Chat
         public void EnsureStarted()
         {
             if (_started) return;
+            if (!SetupState.Ready)
+            {
+                _wanted = true;   // starts as soon as everything is there; until then the tab shows what to install
+                SetupState.KeepLooking();
+                Refresh();
+                return;
+            }
             _started = true;
             if (!ChatHostLauncher.Alive() || BridgeSettings.ChatHostPort == 0) StartHelper(null);
             else Connect();
@@ -142,16 +172,30 @@ namespace AgenLink.Chat
                 if (!_updateWaiting) { _updateWaiting = true; Refresh(); }   // the old helper keeps working until then
                 return;
             }
-            JArray items = step == UpdateStep.Continue ? new JArray(_model.Items.Select(i => i.Data)) : null;
-            string conversation = step == UpdateStep.Continue ? _model.Conversation : null;
+            _move = step == UpdateStep.Continue
+                ? new HelperStart { Conversation = _model.Conversation, Items = new JArray(_model.Items.Select(i => i.Data)) }
+                : null;
             _client.Disconnect();
             ChatHostLauncher.Stop();
-            StartHelper(conversation, items);
+            StartHelper(_move?.Conversation, _move?.Items);
         }
+
+        /// <summary>Shows what to install while something required is missing, and starts the chat once it is all there.</summary>
+        private void CheckSetup()
+        {
+            if (_started || style.display == DisplayStyle.None) return;
+            SetupState.KeepLooking();
+            bool shown = _needs.style.display == DisplayStyle.Flex;
+            if (shown != NeedsSetup) Refresh();
+            if (_wanted && SetupState.Ready) { _wanted = false; EnsureStarted(); }
+        }
+
+        private bool NeedsSetup => !SetupState.Ready && !(_model.Phase == "ready" || _model.Busy);
 
         /// <summary>The user's go-ahead to leave a helper from v0.4.5 behind. The new helper starts a new conversation.</summary>
         private void RestartForUpdate()
         {
+            _move = null;
             _client?.Disconnect();
             ChatHostLauncher.Stop();
             StartHelper(null);
@@ -172,10 +216,11 @@ namespace AgenLink.Chat
         private void Retry()
         {
             if (_model.Phase != "offline") { Send(new JObject { ["t"] = "restart" }); return; }
+            HelperStart again = RetryStart(_move, _model.Phase);
             _client?.Disconnect();
             ChatHostLauncher.Stop();
-            _started = false;
-            EnsureStarted();
+            _started = true;
+            StartHelper(again?.Conversation, again?.Items);
         }
 
         /// <summary>Starts a new chat with another AI. The helper runs one at a time, so the old one is let go.</summary>
@@ -183,6 +228,7 @@ namespace AgenLink.Chat
         {
             Close();
             if (id == _model.CliId) return;
+            _move = null;
             _client?.Disconnect();
             ChatHostLauncher.Stop();
             BridgeSettings.ChatCli = id;
@@ -218,6 +264,14 @@ namespace AgenLink.Chat
             string phase = _model.Phase;
             if (_model.CliId == "claude" && _model.Email.Length > 0 && BridgeSettings.ChatLastEmail != _model.Email) BridgeSettings.ChatLastEmail = _model.Email;
             bool talking = phase == "ready" || _model.Busy, hasChat = _model.Items.Count > 0;
+            bool needs = !_started && NeedsSetup;
+            Show(_needs, needs);
+            if (needs)
+            {
+                foreach (VisualElement e in new[] { _setup, _thread, _composer, _update, _head }) Show(e, false);
+                _setupShown = null;
+                return;
+            }
             // A problem in the middle of a conversation sits above the message box and leaves the conversation readable.
             bool setup = !talking && !(hasChat && (phase == "error" || phase == "offline" || phase == "starting"));
             Show(_setup, setup || !talking);

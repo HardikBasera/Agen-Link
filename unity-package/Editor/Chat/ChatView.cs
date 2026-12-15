@@ -111,6 +111,18 @@ namespace AgenLink.Chat
         internal static HelperStart MoveStillPending(HelperStart move, string phase) => phase == "ready" ? null : move;
 
         /// <summary>
+        /// Whether the tab shows the setup list: only once every lookup answered and something required is missing. After
+        /// a script recompile nothing is known for a moment, and a helper that still runs means setup was done.
+        /// </summary>
+        internal static bool ShowSetup(bool known, bool ready, bool helperAlive) => known && !ready && !helperAlive;
+
+        /// <summary>Whether the chat may start: everything is there, or a helper still runs from before a recompile.</summary>
+        internal static bool StartNow(bool ready, bool helperAlive) => ready || helperAlive;
+
+        /// <summary>A helper from before a script recompile that the chat can connect to again.</summary>
+        private static bool HelperRunning => BridgeSettings.ChatHostPort != 0 && ChatHostLauncher.Alive();
+
+        /// <summary>
         /// How the chat moves to an updated helper. Nothing sent yet: just restart. Otherwise the new helper continues the
         /// conversation, which needs its id; a helper from v0.4.5 never gives one, so the user decides when to start anew.
         /// </summary>
@@ -124,15 +136,19 @@ namespace AgenLink.Chat
         public void EnsureStarted()
         {
             if (_started) return;
-            if (!SetupState.Ready)
+            bool running = HelperRunning;
+            if (!StartNow(SetupState.Ready, running))
             {
-                _wanted = true;   // starts as soon as everything is there; until then the tab shows what to install
+                // Starts as soon as everything is there. Until the lookups answer, the tab says it is connecting;
+                // then, if something is missing, it shows what to install.
+                _wanted = true;
+                if (_model.Phase == "offline" && _model.Error.Length == 0) _model.Phase = "starting";
                 SetupState.KeepLooking();
                 Refresh();
                 return;
             }
             _started = true;
-            if (!ChatHostLauncher.Alive() || BridgeSettings.ChatHostPort == 0) StartHelper(null);
+            if (!running) StartHelper(null);
             else Connect();
         }
 
@@ -190,7 +206,8 @@ namespace AgenLink.Chat
             if (_wanted && SetupState.Ready) { _wanted = false; EnsureStarted(); }
         }
 
-        private bool NeedsSetup => !SetupState.Ready && !(_model.Phase == "ready" || _model.Busy);
+        // Only asked while the chat hasn't started.
+        private bool NeedsSetup => ShowSetup(SetupState.Known, SetupState.Ready, HelperRunning) && !(_model.Phase == "ready" || _model.Busy);
 
         /// <summary>The user's go-ahead to leave a helper from v0.4.5 behind. The new helper starts a new conversation.</summary>
         private void RestartForUpdate()

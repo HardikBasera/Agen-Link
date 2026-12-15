@@ -97,8 +97,19 @@ namespace AgenLink.Setup
         /// </summary>
         public static State Check(Program p)
         {
+            State state = RunState(p);
+            return state == State.Done && !IsFound(p) ? State.Failed : state;
+        }
+
+        /// <summary>
+        /// Like <see cref="Check"/>, from the run's files and process alone, with no program lookup, so an open list can
+        /// ask it often. Done here only means the script ended with 0; whether the program is there is the caller's to
+        /// know (the setup list takes SetupState's answer).
+        /// </summary>
+        public static State RunState(Program p)
+        {
             string folder = RunFolder(p);
-            if (ReadExitCode(folder, out int code)) return Ended(p, code);
+            if (ReadExitCode(folder, out int code)) return code == 0 ? State.Done : State.Failed;
 
             string pid = ReadText(Path.Combine(folder, "pid.txt"));
             if (pid == null) return State.Idle;
@@ -111,7 +122,7 @@ namespace AgenLink.Setup
             }
 
             // The script writes its exit code just before it ends, so look once more before calling it lost.
-            return ReadExitCode(folder, out code) ? Ended(p, code) : State.Failed;
+            return ReadExitCode(folder, out code) && code == 0 ? State.Done : State.Failed;
         }
 
         /// <summary>
@@ -129,14 +140,22 @@ namespace AgenLink.Setup
         }
 
         /// <summary>What the last run for <paramref name="p"/> printed, for the Details view. Empty when none.</summary>
-        public static string Log(Program p)
+        public static string Log(Program p) => Log(p, () => IsFound(p));
+
+        /// <summary>
+        /// <see cref="Log(Program)"/> with no program lookup: <paramref name="found"/> says whether the program is there,
+        /// for the note on a run that ended with 0. For the setup list, which asks it while it is open.
+        /// </summary>
+        public static string Log(Program p, bool found) => Log(p, () => found);
+
+        private static string Log(Program p, Func<bool> found)
         {
             string folder = RunFolder(p);
             string log = ReadText(Path.Combine(folder, "log.txt")) ?? "";
             string note = null;
             if (ReadExitCode(folder, out int code))
             {
-                if (code == 0 && !IsFound(p))
+                if (code == 0 && !found())
                     note = "The install finished, but Agen-Link can't find " + Recipes.NameOf(p) +
                            ". Try again, or install it from its download page.";
             }
@@ -171,8 +190,6 @@ namespace AgenLink.Setup
         }
 
         private static string Normalize(string entry) => entry.Trim().TrimEnd('\\').ToLowerInvariant();
-
-        private static State Ended(Program p, int code) => code == 0 && IsFound(p) ? State.Done : State.Failed;
 
         private static string RunFolder(Program p) => Path.Combine(Root, "setup", p.ToString());
 

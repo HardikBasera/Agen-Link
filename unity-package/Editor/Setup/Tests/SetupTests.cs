@@ -206,6 +206,71 @@ public class SetupTests
     }
 
     [Test]
+    public void SetupView_RefreshLooksForNoProgram()
+    {
+        // Every program has a run that ended with 0, as after installs through the window. Run folders stay for good.
+        LookEverywhere();
+        foreach (Program p in SetupState.Programs)
+        {
+            string folder = Path.Combine(_root, "setup", p.ToString());
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, "log.txt"), "done\n");
+            File.WriteAllText(Path.Combine(folder, "exit.txt"), "0");
+        }
+        int looks = 0;
+        Installer.IsFound = p => { looks++; return false; };
+
+        var view = new SetupView(null);   // the constructor refreshes too
+        view.Refresh();
+        view.Refresh();
+
+        Assert.AreEqual(0, looks, "an open list only reads the run folders; lookups are SetupState's, one per tick");
+        VisualElement row = view.Q("row-" + Program.Codex);
+        StringAssert.Contains("Didn't install", AllText(row), "ended with 0, but the last look didn't find it");
+        StringAssert.Contains("can't find ChatGPT (Codex)", AllText(row));
+    }
+
+    [Test]
+    public void SetupView_ARunThatJustEndedSaysLookingUntilTheNextLook()
+    {
+        LookEverywhere();   // Claude not found yet
+        System.Diagnostics.Process sleeper = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = "powershell.exe",
+            Arguments = "-NoProfile -Command Start-Sleep -Seconds 30",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        });
+        try
+        {
+            string folder = Path.Combine(_root, "setup", Program.Claude.ToString());
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, "pid.txt"), sleeper.Id + " " + sleeper.StartTime.ToUniversalTime().Ticks);
+            var view = new SetupView(null);
+            view.Refresh();
+            StringAssert.Contains("Installing…", AllText(view.Q("row-" + Program.Claude)));
+
+            sleeper.Kill();
+            sleeper.WaitForExit(5000);
+            File.WriteAllText(Path.Combine(folder, "exit.txt"), "0");
+            _has[Program.Claude] = true;
+            view.Refresh();
+            string text = AllText(view.Q("row-" + Program.Claude));
+            StringAssert.Contains("Looking…", text, "the answer from before the install is old");
+            StringAssert.DoesNotContain("Didn't install", text);
+
+            LookEverywhere();
+            view.Refresh();
+            StringAssert.Contains("Installed", AllText(view.Q("row-" + Program.Claude)));
+        }
+        finally
+        {
+            try { if (!sleeper.HasExited) sleeper.Kill(); } catch { /* already gone */ }
+            sleeper.Dispose();
+        }
+    }
+
+    [Test]
     public void SetupView_ARunningInstallShowsTimeDetailsAndStop()
     {
         LookEverywhere();

@@ -277,5 +277,24 @@ namespace AgenLink.Chat.Tests
             Assert.AreSame(move, ChatView.MoveStillPending(move, "offline"));
             Assert.AreSame(move, ChatView.MoveStillPending(move, "starting"));
         }
+
+        [Test]
+        public void SetupList_ShowsOnlyOnceKnownThatSomethingIsMissing()
+        {
+            // After every script recompile nothing is known for a moment. That must not look like setup was lost.
+            Assert.IsFalse(ChatView.ShowSetup(known: false, ready: false, helperAlive: false), "still looking: the normal connecting state");
+            Assert.IsFalse(ChatView.ShowSetup(known: false, ready: false, helperAlive: true));
+            Assert.IsTrue(ChatView.ShowSetup(known: true, ready: false, helperAlive: false), "known to be missing: the list");
+            Assert.IsFalse(ChatView.ShowSetup(known: true, ready: true, helperAlive: false));
+            Assert.IsFalse(ChatView.ShowSetup(known: true, ready: false, helperAlive: true), "a helper that still runs was set up");
+        }
+
+        [Test]
+        public void Start_ReconnectsAtOnceToAHelperThatStillRuns()
+        {
+            Assert.IsTrue(ChatView.StartNow(ready: false, helperAlive: true), "no wait for the lookups after a recompile");
+            Assert.IsTrue(ChatView.StartNow(ready: true, helperAlive: false));
+            Assert.IsFalse(ChatView.StartNow(ready: false, helperAlive: false), "nothing to connect to, and not known to be ready");
+        }
     }
 }

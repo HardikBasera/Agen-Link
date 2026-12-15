@@ -174,7 +174,8 @@ namespace AgenLink
 
         private void DrawTerminal()
         {
-            if (TerminalNeedsSetup) { SyncTerminalSetup(); return; }   // the setup list covers the tab
+            // The setup list covers the tab. It is built and shown from OnInspectorUpdate, never while drawing.
+            if (TerminalNeedsSetup) return;
 
             // Terminal owns the keyboard while its tab is focused: tell Unity's ShortcutManager a
             // text field is being edited, so editor shortcuts (F = frame selected, W/E/R = gizmos,

@@ -30,6 +30,7 @@ namespace AgenLink.Setup
         internal const int Steps = 6;
 
         private static readonly Dictionary<Program, bool> Found = new Dictionary<Program, bool>();
+        private static readonly Dictionary<Program, int> Answers = new Dictionary<Program, int>();
         private static bool? _helpers;
         private static int _next;
         private static double _nextAt, _wantedUntil;
@@ -46,6 +47,9 @@ namespace AgenLink.Setup
 
         /// <summary>Whether <paramref name="p"/> is installed; null before its first answer.</summary>
         public static bool? Has(Program p) => Found.TryGetValue(p, out bool found) ? found : (bool?)null;
+
+        /// <summary>How many answers <paramref name="p"/> has had, so a list can tell an answer from before an install.</summary>
+        public static int Answered(Program p) => Answers.TryGetValue(p, out int n) ? n : 0;
 
         /// <summary>Keeps looking for the next few seconds. Called while something shows the list. Never in batch mode.</summary>
         public static void KeepLooking()
@@ -89,7 +93,11 @@ namespace AgenLink.Setup
                 bool? found;
                 try { found = Look(p); }
                 catch { found = false; }
-                if (found.HasValue) Found[p] = found.Value;
+                if (found.HasValue)
+                {
+                    Found[p] = found.Value;
+                    Answers[p] = Answered(p) + 1;
+                }
             }
             _next = (_next + 1) % Steps;
         }
@@ -98,6 +106,7 @@ namespace AgenLink.Setup
         internal static void Forget()
         {
             Found.Clear();
+            Answers.Clear();
             _helpers = null;
             _next = 0;
             _nextAt = 0;
@@ -131,6 +140,8 @@ namespace AgenLink.Setup
         private readonly HashSet<Program> _details = new HashSet<Program>();
         private readonly Dictionary<Program, string> _errors = new Dictionary<Program, string>();
         private Dictionary<Program, Installer.State> _states = new Dictionary<Program, Installer.State>();
+        // Runs that ended while the list was open, with SetupState's answer count then: older answers are from before.
+        private readonly Dictionary<Program, int> _endedAt = new Dictionary<Program, int>();
         private string _drawn;
 
         /// <param name="start">What Start chatting does once everything required is there. Null: no such button.</param>
@@ -206,26 +217,33 @@ namespace AgenLink.Setup
             return text;
         }
 
-        /// <summary>Redraws the list when anything on it changed. Reads the run folders, so it isn't called while drawing.</summary>
+        /// <summary>
+        /// Redraws the list when anything on it changed. Reads the run folders only and looks for no program: that is
+        /// SetupState's job, one item per editor tick. Not called while drawing.
+        /// </summary>
         internal void Refresh()
         {
             var states = new Dictionary<Program, Installer.State>();
             foreach (Program p in SetupState.Programs)
             {
-                states[p] = Installer.Check(p);
+                states[p] = Installer.RunState(p);
                 // An install that just ended: look again at once, so the list doesn't wait to show the program.
                 if (_states.TryGetValue(p, out Installer.State was) && was == Installer.State.Running && states[p] != Installer.State.Running)
+                {
+                    _endedAt[p] = SetupState.Answered(p);
                     SetupState.LookAgain();
+                }
+                if (_endedAt.TryGetValue(p, out int at) && SetupState.Answered(p) > at) _endedAt.Remove(p);
             }
             _states = states;
 
             var rows = new List<VisualElement>();
             var said = new StringBuilder();
             rows.Add(HelpersRow(said));
-            rows.Add(ProgramRow(Program.Node, "Node.js", "Needed to run Agen-Link", Mark(SetupState.Has(Program.Node), "Needed"), said));
+            rows.Add(ProgramRow(Program.Node, "Node.js", "Needed to run Agen-Link", Mark(Has(Program.Node), "Needed"), said));
             rows.Add(AiGroup(said));
             foreach (Program p in SetupState.Ais) rows.Add(ProgramRow(p, Recipes.NameOf(p), null, null, said));
-            rows.Add(ProgramRow(Program.GitHub, "GitHub CLI", "Optional, for the GitHub tab", Mark(SetupState.Has(Program.GitHub), "Optional"), said));
+            rows.Add(ProgramRow(Program.GitHub, "GitHub CLI", "Optional, for the GitHub tab", Mark(Has(Program.GitHub), "Optional"), said));
             _startButton?.SetEnabled(SetupState.Ready);
 
             if (said.ToString() == _drawn) return;   // redrawing would undo a hover and move the focus
@@ -233,6 +251,9 @@ namespace AgenLink.Setup
             _list.Clear();
             foreach (VisualElement row in rows) _list.Add(row);
         }
+
+        /// <summary>Whether <paramref name="p"/> is installed; null while looking, also right after its install ended.</summary>
+        private bool? Has(Program p) => _endedAt.ContainsKey(p) ? null : SetupState.Has(p);
 
         private static string Mark(bool? found, string missing) => found == null ? "" : found.Value ? "Ready" : missing;
 
@@ -247,8 +268,8 @@ namespace AgenLink.Setup
 
         private VisualElement AiGroup(StringBuilder said)
         {
-            bool known = SetupState.Ais.All(p => SetupState.Has(p) != null);
-            bool any = SetupState.Ais.Any(p => SetupState.Has(p) == true);
+            bool known = SetupState.Ais.All(p => Has(p) != null);
+            bool any = SetupState.Ais.Any(p => Has(p) == true);
             string mark = any ? "Ready" : known ? "Needed" : "";
             said.Append("ai ").Append(mark).Append('\n');
             return Item("Ai", Row("Ai", mark, "An AI, pick one", "You need at least one. You can add the others later."));
@@ -265,7 +286,7 @@ namespace AgenLink.Setup
             VisualElement item = Item(p.ToString(), row);
 
             Installer.State state = _states[p];
-            bool? found = SetupState.Has(p);
+            bool? found = Has(p);
             said.Append(p).Append(' ').Append(state).Append(' ').Append(found).Append(' ').Append(mark);
 
             if (state == Installer.State.Running)
@@ -279,13 +300,14 @@ namespace AgenLink.Setup
                 side.Add(Named(Button(null, "Stop", "btn", () => { Installer.Stop(p); Redraw(); }, "Stops the install and everything it started."), "stop-" + p));
                 said.Append(' ').Append(time);
             }
-            else if (state == Installer.State.Failed && found != true)
+            // A run that ended with 0 but whose program the last look didn't find failed as well.
+            else if ((state == Installer.State.Failed && found != true) || (state == Installer.State.Done && found == false))
             {
                 side.Add(Text("Didn't install", "setup-status bad"));
                 side.Add(InstallButton(p, "Try again"));
                 side.Add(DetailsButton(p));
                 side.Add(Named(Button(null, "Download page", "btn quiet", () => OpenPage(r.Page), "Opens " + r.Page + " in your browser."), "page-" + p));
-                string reason = Reason(Installer.Log(p));
+                string reason = Reason(Installer.Log(p, found == true));
                 if (reason.Length > 0) item.Add(Text(reason, "setup-reason bad wrap"));
                 said.Append(' ').Append(reason);
             }
@@ -309,7 +331,7 @@ namespace AgenLink.Setup
             }
             if (_details.Contains(p))
             {
-                string log = Tail(Installer.Log(p));
+                string log = Tail(Installer.Log(p, found != false));
                 item.Add(Box("setup-log", Text(log.Length > 0 ? log : "Nothing written yet.", "code-text wrap")));
                 said.Append(' ').Append(log);
             }

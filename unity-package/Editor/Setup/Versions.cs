@@ -17,7 +17,7 @@ namespace AgenLink.Setup
         /// <summary>Codex only: the newest listed model this Codex is missing, and the version it needs.</summary>
         public string NeededFor, NeededVersion;
 
-        /// <summary>Agen-Link only: up to three "what's new" lines.</summary>
+        /// <summary>For Agen-Link's "what's new" lines. Not filled yet: VersionCheck.AgenLinkUpdate returns them itself.</summary>
         public string[] News;
     }
 
@@ -51,6 +51,7 @@ namespace AgenLink.Setup
         /// with an Update button, "Slightly" only a small label, so the limits keep daily releases quiet:
         /// Claude older than its stable version; Codex older than a listed model needs, or 5 or more minor
         /// versions behind; Antigravity a minor version behind, or 10 or more behind in the last number.
+        /// Programs that aren't checked (Node, GitHub CLI) are always Unknown.
         /// </summary>
         public static Age Judge(Program p, string installed, Latest latest)
         {

@@ -123,15 +123,14 @@ namespace AgenLink.Cli
                 // -c/--config is core, documented Codex CLI surface, so it is used unconditionally.
                 // Deliberately NOT sniffed via --help: that would spawn a process on every launch and
                 // make this method require an installed Codex, which no unit test should need.
-                string mcpPath = ConfigBuilder.ResolveMcpServerPath();
-                if (mcpPath == null)
+                if (!ConfigBuilder.FindMcpServer(out string node, out string mcpPath))
                 {
-                    TerminalConfigBuilder.ReportMcpFailure("mcp-server/build/index.js was not found.");
+                    TerminalConfigBuilder.ReportMcpFailure(HelperStore.Problem);
                     return args;
                 }
 
                 string prefix = "mcp_servers." + ServerId + ".";
-                Add(args, prefix + "command", Toml.Str("node"));
+                Add(args, prefix + "command", Toml.Str(node));
                 Add(args, prefix + "args", Toml.StrArray(mcpPath.Replace("\\", "/")));
                 Add(args, prefix + "env", Toml.InlineTable(
                     // AGEN_LINK_PROJECT_ROOT + AGEN_LINK_CLI let the MCP server's memory tools locate

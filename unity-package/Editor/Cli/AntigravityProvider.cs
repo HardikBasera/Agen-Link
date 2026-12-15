@@ -57,7 +57,7 @@ namespace AgenLink.Cli
             try
             {
                 if (ConfigBuilder.WriteAntigravityMcpConfig()) LaunchDiagnostics.McpFailure = null;
-                else TerminalConfigBuilder.ReportMcpFailure("mcp-server/build/index.js was not found.");
+                else TerminalConfigBuilder.ReportMcpFailure(HelperStore.Problem);
             }
             catch (Exception e) { TerminalConfigBuilder.ReportMcpFailure(e.Message); }
             return new List<string>();
@@ -74,11 +74,10 @@ namespace AgenLink.Cli
                 ["prompt"] = ChatPrompt,
                 ["home"] = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgenLink", "antigravity"),
             };
-            string server = ConfigBuilder.ResolveMcpServerPath();
-            if (server != null)
+            if (ConfigBuilder.FindMcpServer(out string node, out string server))
                 config["mcp"] = new JObject
                 {
-                    ["command"] = "node",
+                    ["command"] = node,
                     ["args"] = new JArray(server.Replace("\\", "/")),
                     ["env"] = new JObject
                     {

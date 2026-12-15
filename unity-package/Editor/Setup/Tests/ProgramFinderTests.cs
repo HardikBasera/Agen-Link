@@ -111,6 +111,44 @@ public class ProgramFinderTests
     }
 
     [Test]
+    public void Find_UserPathWinsOverMachinePath()
+    {
+        string machine = FakeProgram("machine", "tool.exe");
+        string user = FakeProgram("user", "tool.exe");
+        _path[EnvironmentVariableTarget.Machine] = machine;
+        _path[EnvironmentVariableTarget.User] = user;
+
+        Assert.AreEqual(Path.Combine(user, "tool.exe"), ProgramFinder.Find("tool.exe"));
+    }
+
+    [Test]
+    public void Find_TreatsAnUnreadablePathAsEmpty()
+    {
+        string machine = FakeProgram("machine", "tool.exe");
+        ProgramFinder.ReadPath = (name, target) =>
+        {
+            if (target == EnvironmentVariableTarget.User) throw new System.Security.SecurityException("no access");
+            return target == EnvironmentVariableTarget.Machine ? machine : "";
+        };
+
+        Assert.AreEqual(Path.Combine(machine, "tool.exe"), ProgramFinder.Find("tool.exe"));
+        Assert.AreEqual(machine, ProgramFinder.FreshPath());
+    }
+
+    [Test]
+    public void FindAll_ListsEveryCopyOnceInSearchOrder()
+    {
+        string given = FakeProgram("given", "tool.exe");
+        string user = FakeProgram("user", "tool.exe");
+        _path[EnvironmentVariableTarget.Process] = given + ";" + user;
+        _path[EnvironmentVariableTarget.User] = user + "\\";
+
+        CollectionAssert.AreEqual(
+            new[] { Path.Combine(given, "tool.exe"), Path.Combine(user, "tool.exe") },
+            ProgramFinder.FindAll("tool.exe", given));
+    }
+
+    [Test]
     public void Find_SkipsMalformedEntries()
     {
         string good = FakeProgram("good", "tool.exe");

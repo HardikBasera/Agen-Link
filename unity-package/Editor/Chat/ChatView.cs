@@ -65,7 +65,7 @@ namespace AgenLink.Chat
             };
             ChatUndo.Changed = _thread.RefreshChanges;
             schedule.Execute(ApplyTheme).Every(1000); // Unity's theme can be switched while the chat is open
-            _model.SessionChanged = Refresh;
+            _model.SessionChanged = () => { Refresh(); MoveToUpdatedHelper(); };
             _model.Rejected = (why, command) => _composer.Restore(why, command);
             _thread.Rebuild();
             Refresh();
@@ -82,8 +82,31 @@ namespace AgenLink.Chat
                 Refresh();
                 if (!ChatHostLauncher.Start(CliRegistry.Find(BridgeSettings.ChatCli), out string error)) { Fail(error); return; }
             }
+            Connect();
+        }
+
+        private void Connect()
+        {
             _client = new ChatClient { OnEvent = _model.Apply, OnDisconnected = () => Fail("The chat helper stopped.") };
             if (!_client.Connect(BridgeSettings.ChatHostPort, BridgeSettings.ChatHostToken, out string why)) { ChatHostLauncher.Stop(); Fail(why); }
+        }
+
+        /// <summary>
+        /// After an Agen-Link update the running helper is the old one. Once no reply is running, a new helper takes over
+        /// and continues the same conversation.
+        /// </summary>
+        private void MoveToUpdatedHelper()
+        {
+            string phase = _model.Phase;
+            if (_client == null || _model.Busy || phase == "starting" || phase == "signingIn" || phase == "offline") return;
+            if (!ChatHostLauncher.Outdated()) return;
+            string conversation = _model.Conversation;
+            _client.Disconnect();
+            ChatHostLauncher.Stop();
+            _model.Phase = "starting";
+            Refresh();
+            if (!ChatHostLauncher.Start(CliRegistry.Find(BridgeSettings.ChatCli), out string error, conversation)) { Fail(error); return; }
+            Connect();
         }
 
         /// <summary>Lets go of the helper but leaves it running, so a recompile doesn't interrupt the conversation.</summary>

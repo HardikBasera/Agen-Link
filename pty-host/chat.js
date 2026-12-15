@@ -41,6 +41,6 @@ const server = net.createServer((sock) => {
 const quit = () => { session.kill(); if (session.login) session.login.cancel(); process.exit(0); };
 server.listen(0, '127.0.0.1', () => {
   process.stdout.write(`UBCHAT_PORT=${server.address().port}\n`);
-  session.start();
+  session.start(CONFIG.resume || undefined); // given after an update, to carry on the conversation the old helper had
 });
 if (PARENT_PID) setInterval(() => { try { process.kill(PARENT_PID, 0); } catch (_) { quit(); } }, 3000);

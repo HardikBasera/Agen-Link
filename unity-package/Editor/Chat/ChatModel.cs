@@ -32,6 +32,8 @@ namespace AgenLink.Chat
         public readonly List<ChatModelInfo> Models = new List<ChatModelInfo>();
         public string Phase = "offline", Error = "", Title = "", Model = "default", Effort = "", Mode = "ask";
         public string Email = "", Plan = "", LoginUrl = "", Unity = "";
+        /// <summary>The AI's own id for this conversation, so a new helper can continue it.</summary>
+        public string Conversation = "";
 
         /// <summary>What to call the AI. The helper says which one it is running; before that, the one chosen.</summary>
         public string Ai => Cli.CliRegistry.Find(CliId)?.ChatName ?? "Claude";
@@ -42,7 +44,7 @@ namespace AgenLink.Chat
         public void Clear()
         {
             Items.Clear(); Models.Clear();
-            _cli = Error = Title = Email = Plan = LoginUrl = Unity = "";
+            _cli = Error = Title = Email = Plan = LoginUrl = Unity = Conversation = "";
             Reset?.Invoke();
         }
 
@@ -106,7 +108,7 @@ namespace AgenLink.Chat
             if (s == null) return;
             string S(JToken t) => t == null || t.Type == JTokenType.Null ? "" : (string)t;
             Phase = S(s["phase"]); Error = S(s["error"]); Title = S(s["title"]); Unity = S(s["unity"]);
-            CliId = S(s["cli"]);
+            CliId = S(s["cli"]); Conversation = S(s["conversation"]);
             Model = S(s["model"]); Effort = S(s["effort"]); Mode = S(s["mode"]);
             Email = S(s["account"]?["email"]); Plan = S(s["account"]?["plan"]);
             LoginUrl = s["login"] is JObject login ? S(login["url"]) : "";

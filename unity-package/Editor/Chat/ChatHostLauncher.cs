@@ -1,25 +1,16 @@
 using System;
 using System.Diagnostics;
-using System.IO;
 using System.Text;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 using AgenLink.Cli;
-using AgenLink.Terminal;
+using AgenLink.Setup;
 
 namespace AgenLink.Chat
 {
-    /// <summary>Starts pty-host/chat.js and remembers it across script recompiles.</summary>
+    /// <summary>Starts the chat helper from HelperStore's copy and remembers it across script recompiles.</summary>
     internal static class ChatHostLauncher
     {
-        public static string ResolveEntry()
-        {
-            string terminal = PtyHostLauncher.ResolvePtyHostEntry();
-            if (terminal == null) return null;
-            string chat = Path.Combine(Path.GetDirectoryName(terminal), "chat.js");
-            return File.Exists(chat) ? chat : null;
-        }
-
         /// <summary>Windows reuses process numbers, so a remembered one may belong to something else by now.</summary>
         private static bool IsHelper(Process p) => !p.HasExited && p.ProcessName.Equals("node", StringComparison.OrdinalIgnoreCase);
 
@@ -31,11 +22,17 @@ namespace AgenLink.Chat
             catch { return false; }
         }
 
-        public static bool Start(CliProvider cli, out string error)
+        /// <summary>True when the running helper is from before an Agen-Link update.</summary>
+        public static bool Outdated() => Alive() && HelperStore.Id.Length > 0 && BridgeSettings.ChatHostHelpers != HelperStore.Id;
+
+        /// <param name="resume">The conversation to continue, or null for a new one.</param>
+        public static bool Start(CliProvider cli, out string error, string resume = null)
         {
             error = null;
-            string entry = ResolveEntry();
-            if (entry == null) { error = "The chat helper is missing. Run install/setup.cmd in the Agen-Link folder, then restart Unity."; return false; }
+            string entry = HelperStore.ChatHost;
+            string node = entry == null ? null : HelperStore.Node;
+            if (node == null) { error = HelperStore.Problem; return false; }
+            string helpers = HelperStore.Id;
             string root = ConfigBuilder.ProjectRoot();
             try { ConfigBuilder.EnsureProjectMemoryFiles(); } catch { /* not essential */ }
 
@@ -51,13 +48,14 @@ namespace AgenLink.Chat
                 config["model"] = BridgeSettings.ChatModel;
                 config["effort"] = BridgeSettings.ChatEffort;
                 config["mode"] = BridgeSettings.ChatMode;
+                if (!string.IsNullOrEmpty(resume)) config["resume"] = resume;
             }
             catch (Exception e) { error = e.Message; return false; }
 
             string token = Guid.NewGuid().ToString("N");
             var psi = new ProcessStartInfo
             {
-                FileName = PtyHostLauncher.ResolveNodeExe(),
+                FileName = node,
                 Arguments = "\"" + entry + "\"",
                 WorkingDirectory = root,
                 UseShellExecute = false,
@@ -65,6 +63,7 @@ namespace AgenLink.Chat
                 RedirectStandardOutput = true,
                 StandardOutputEncoding = new UTF8Encoding(false),
             };
+            psi.EnvironmentVariables["PATH"] = ProgramFinder.FreshPath();   // sees AI programs installed after Unity started
             psi.EnvironmentVariables["UBCHAT_TOKEN"] = token;
             psi.EnvironmentVariables["UBCHAT_CONFIG"] = config.ToString(Newtonsoft.Json.Formatting.None);
             psi.EnvironmentVariables["UBCHAT_PARENT_PID"] = Process.GetCurrentProcess().Id.ToString();
@@ -79,12 +78,13 @@ namespace AgenLink.Chat
             if (!line.Wait(8000) || line.Result == null || !line.Result.StartsWith(key) || !int.TryParse(line.Result.Substring(key.Length), out int port))
             {
                 try { proc.Kill(); } catch { /* already gone */ }
-                error = "The chat helper didn't start. Check that Node.js 20 or newer is installed.";
+                error = "The chat helper didn't start. Restart to try again.";
                 return false;
             }
             BridgeSettings.ChatHostPid = proc.Id;
             BridgeSettings.ChatHostPort = port;
             BridgeSettings.ChatHostToken = token;
+            BridgeSettings.ChatHostHelpers = helpers;
             return true;
         }
 
@@ -95,6 +95,7 @@ namespace AgenLink.Chat
             BridgeSettings.ChatHostPid = 0;
             BridgeSettings.ChatHostPort = 0;
             BridgeSettings.ChatHostToken = "";
+            BridgeSettings.ChatHostHelpers = "";
         }
     }
 }

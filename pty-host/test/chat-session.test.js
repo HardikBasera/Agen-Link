@@ -126,6 +126,19 @@ test('a crash is reported, and restart continues the same conversation', async (
   const { args } = h.state(); assert.equal(args[args.indexOf('--resume') + 1], 'sess-1');
   assert.equal(c.find('user').length, 2);
 });
+test('a new helper continues the conversation it is given', async () => {
+  // Unity starts a new helper after an Agen-Link update and hands it the conversation the old one had.
+  const rpc = { exeArgs: [path.join(__dirname, '..', 'fixtures', 'fake-rpc.js')], home: path.join(cwd, 'agy-home'), mcp: { command: 'node', args: ['x.js'], env: {} } };
+  for (const [cli, extra] of [['claude', {}], ['codex', rpc], ['antigravity', rpc]]) {
+    const { h, c } = await ready({ config: { cli, resume: 'old-chat', ...extra } });
+    const { args, resumed } = h.state();
+    if (cli === 'claude') assert.equal(args[args.indexOf('--resume') + 1], 'old-chat');
+    else assert.equal(resumed, 'old-chat', cli);
+    assert.equal(c.session.conversation, 'old-chat', cli); // so the next update can hand it on again
+    c.close();
+  }
+});
+
 test('a CLI that dies while stopping does not take the next reply down with it', async () => {
   const { c } = await ready({ config: { stopTimeout: 1200 } });
   c.say('slow stopcrash'); await c.until(() => c.find('text').length === 1, 'text');

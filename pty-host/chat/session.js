@@ -40,9 +40,13 @@ class ChatSession {
       cli: cfg.cli || 'claude', name: this.ai,
       phase: 'starting', error: '', title: '', account: { email: '', plan: '', method: '' }, models: [],
       model: cfg.model || 'default', effort: cfg.effort || '', mode: cfg.mode === 'auto' ? 'auto' : 'ask', login: null, unity: '',
+      conversation: '',
     };
     this.resetRun();
   }
+  /** The CLI's id for this conversation. Unity keeps it, so a new helper can continue the same conversation. */
+  get sid() { return this.session.conversation || null; }
+  set sid(id) { if ((id || '') !== this.session.conversation) this.set({ conversation: id || '' }); }
   resetRun() {
     clearTimeout(this.stopTimer); // it must never fire at the next run
     for (const done of (this.ctl || new Map()).values()) done({ subtype: 'error' });
@@ -83,7 +87,7 @@ class ChatSession {
       '--include-partial-messages', '--permission-prompt-tool', 'stdio', ...(this.cfg.args || [])];
     if (s.model && s.model !== 'default') args.push('--model', s.model);
     if (s.effort) args.push('--effort', s.effort);
-    if (resume) args.push('--resume', resume);
+    if (resume) { args.push('--resume', resume); this.sid = resume; }
     const child = this.spawnCli(args);
     const init = await this.control({ subtype: 'initialize' });
     if (this.child !== child) return;

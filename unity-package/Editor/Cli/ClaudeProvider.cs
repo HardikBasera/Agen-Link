@@ -51,8 +51,8 @@ namespace AgenLink.Cli
         /// <summary>
         /// ConfigBuilder.WriteMcpConfigTemp() writes a %TEMP% file describing the Unity MCP server.
         /// Passing it via --mcp-config ADDS it to the user's configured servers (additive by default;
-        /// not --strict-mcp-config), so their own servers/skills/login all still apply. If the MCP
-        /// server isn't built we launch claude anyway rather than failing the whole session — but
+        /// not --strict-mcp-config), so their own servers/skills/login all still apply. If Node or the MCP
+        /// server is missing we launch claude anyway rather than failing the whole session — but
         /// LOUDLY, because without it the CLI has zero agen_* tools and silently falls back to asking
         /// the user / writing editor scripts.
         /// </summary>
@@ -61,24 +61,15 @@ namespace AgenLink.Cli
             var args = new List<string>();
             try
             {
-                string mcp = ConfigBuilder.ResolveMcpServerPath() != null
-                    ? ConfigBuilder.WriteMcpConfigTemp()
-                    : null;
-                if (!string.IsNullOrEmpty(mcp))
+                string mcp = ConfigBuilder.WriteMcpConfigTemp();   // throws with the reason when Node or the helpers are missing
+                args.Add("--mcp-config");
+                args.Add(mcp);
+                LaunchDiagnostics.McpFailure = null;
+                // Only steer the model toward the tools when the tools are actually wired up.
+                if (HelpMentions(ResolveExe(), "--append-system-prompt", "AgenLink.Claude.AppendSysPrompt"))
                 {
-                    args.Add("--mcp-config");
-                    args.Add(mcp);
-                    LaunchDiagnostics.McpFailure = null;
-                    // Only steer the model toward the tools when the tools are actually wired up.
-                    if (HelpMentions(ResolveExe(), "--append-system-prompt", "AgenLink.Claude.AppendSysPrompt"))
-                    {
-                        args.Add("--append-system-prompt");
-                        args.Add(SystemPrompt);
-                    }
-                }
-                else
-                {
-                    TerminalConfigBuilder.ReportMcpFailure("mcp-server/build/index.js was not found.");
+                    args.Add("--append-system-prompt");
+                    args.Add(SystemPrompt);
                 }
             }
             catch (Exception e)

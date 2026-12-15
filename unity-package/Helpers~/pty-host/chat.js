@@ -608,9 +608,17 @@ var require_session = __commonJS({
           effort: cfg.effort || "",
           mode: cfg.mode === "auto" ? "auto" : "ask",
           login: null,
-          unity: ""
+          unity: "",
+          conversation: ""
         };
         this.resetRun();
+      }
+      /** The CLI's id for this conversation. Unity keeps it, so a new helper can continue the same conversation. */
+      get sid() {
+        return this.session.conversation || null;
+      }
+      set sid(id) {
+        if ((id || "") !== this.session.conversation) this.set({ conversation: id || "" });
       }
       resetRun() {
         clearTimeout(this.stopTimer);
@@ -676,7 +684,10 @@ var require_session = __commonJS({
         ];
         if (s.model && s.model !== "default") args.push("--model", s.model);
         if (s.effort) args.push("--effort", s.effort);
-        if (resume) args.push("--resume", resume);
+        if (resume) {
+          args.push("--resume", resume);
+          this.sid = resume;
+        }
         const child = this.spawnCli(args);
         const init = await this.control({ subtype: "initialize" });
         if (this.child !== child) return;
@@ -1625,7 +1636,7 @@ var quit = () => {
 server.listen(0, "127.0.0.1", () => {
   process.stdout.write(`UBCHAT_PORT=${server.address().port}
 `);
-  session.start();
+  session.start(CONFIG.resume || void 0);
 });
 if (PARENT_PID) setInterval(() => {
   try {

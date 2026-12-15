@@ -79,6 +79,7 @@ namespace AgenLink
 
         private void OnEnable()
         {
+            Setup.HelperStore.CheckNodeSoon();   // so starting a session doesn't wait for it
             TryReconnectTerminal();
             SyncChat();
         }
@@ -169,28 +170,29 @@ namespace AgenLink
             using (new EditorGUI.DisabledScope(!PtyHostLauncher.HostAlive()))
                 if (GUILayout.Button("■ Stop", EditorStyles.toolbarButton, GUILayout.Width(70))) StopTerminal();
             GUILayout.FlexibleSpace();
+            if (PtyHostLauncher.HostOutdated()) GUILayout.Label("Restart to finish updating", EditorStyles.miniBoldLabel);
             EditorGUILayout.LabelField("status: " + _termStatus, EditorStyles.miniLabel, GUILayout.Width(180));
             EditorGUILayout.EndHorizontal();
 
             // Loud warning when the CLI has (or will have) no agen_* tools. Without them the CLI can't see or
             // edit the Editor and quietly falls back to asking the user / writing scripts — so make it visible.
             string mcpIssue = LaunchDiagnostics.McpFailure;
-            if (string.IsNullOrEmpty(mcpIssue) && ConfigBuilder.ResolveMcpServerPath() == null)
-                mcpIssue = "mcp-server/build/index.js was not found.";
+            if (string.IsNullOrEmpty(mcpIssue) && Setup.HelperStore.McpServer == null)
+                mcpIssue = Setup.HelperStore.Problem;
             if (!string.IsNullOrEmpty(mcpIssue))
             {
                 EditorGUILayout.HelpBox(
                     "Unity tools NOT loaded — the CLI is running without the agen_* tools, so it cannot see or " +
                     "edit the Editor and will fall back to asking you / writing scripts. (" + mcpIssue + ") " +
-                    "Run install/setup.cmd (or `npm run build` in mcp-server), then Restart the session.",
+                    "Fix that, then Restart the session.",
                     MessageType.Error);
                 if (GUILayout.Button("Open Settings", GUILayout.Width(120)))
                     _tab = System.Array.IndexOf(Tabs, "Settings");
             }
 
-            if (PtyHostLauncher.ResolvePtyHostEntry() == null)
+            if (Setup.HelperStore.TerminalHost == null)
             {
-                EditorGUILayout.HelpBox("pty-host is not built. Run install/setup.cmd (installs node-pty), then restart Unity.", MessageType.Warning);
+                EditorGUILayout.HelpBox(Setup.HelperStore.Problem, MessageType.Warning);
                 return;
             }
 
@@ -602,16 +604,7 @@ namespace AgenLink
 
             EditorGUILayout.Space(8);
             EditorGUILayout.LabelField("MCP server", EditorStyles.boldLabel);
-            string resolved = ConfigBuilder.ResolveMcpServerPath();
-            EditorGUILayout.LabelField("Resolved path:", resolved ?? "(not found — build mcp-server)", EditorStyles.wordWrappedMiniLabel);
-            EditorGUILayout.BeginHorizontal();
-            BridgeSettings.McpServerPath = EditorGUILayout.TextField("Override", BridgeSettings.McpServerPath);
-            if (GUILayout.Button("Browse", GUILayout.Width(70)))
-            {
-                string p = EditorUtility.OpenFilePanel("Select mcp-server/build/index.js", "", "js");
-                if (!string.IsNullOrEmpty(p)) BridgeSettings.McpServerPath = p;
-            }
-            EditorGUILayout.EndHorizontal();
+            EditorGUILayout.LabelField("Resolved path:", Setup.HelperStore.McpServer ?? Setup.HelperStore.Problem, EditorStyles.wordWrappedMiniLabel);
 
             foreach (var provider in Cli.CliRegistry.All)
             {

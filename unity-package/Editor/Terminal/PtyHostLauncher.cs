@@ -2,33 +2,19 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Threading.Tasks;
 using AgenLink.Setup;
 
 namespace AgenLink.Terminal
 {
-    /// <summary>Locates node + the pty-host, launches the detached broker, and tracks it across domain reloads.</summary>
+    /// <summary>Launches the detached terminal helper from HelperStore's copy, and tracks it across domain reloads.</summary>
     internal static class PtyHostLauncher
     {
-        public static string ResolveNodeExe()
-        {
-            return ProgramFinder.Find("node.exe", @"C:\Program Files\nodejs") ?? "node";
-        }
-
-        /// <summary>pty-host/index.js, found as a sibling of the package (same approach as the MCP server).</summary>
-        public static string ResolvePtyHostEntry()
-        {
-            try
-            {
-                var pi = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(BridgeSettings).Assembly);
-                if (pi != null && !string.IsNullOrEmpty(pi.resolvedPath))
-                {
-                    string cand = Path.GetFullPath(Path.Combine(pi.resolvedPath, "..", "pty-host", "index.js"));
-                    if (File.Exists(cand)) return cand;
-                }
-            }
-            catch { /* not installed as a package */ }
-            return null;
-        }
+        internal static Func<int> WindowsBuild = () => Environment.OSVersion.Version.Build;
+        /// <summary>How long the helper has to report its port, in total.</summary>
+        internal static int StartLimitMs = 8000;
+        /// <summary>ConPTY, which the terminal is built on, arrived in Windows 10 version 1903.</summary>
+        private const int MinimumWindowsBuild = 18309;
 
         public static bool HostAlive()
         {
@@ -42,9 +28,11 @@ namespace AgenLink.Terminal
         public static bool Start(int cols, int rows, out string error)
         {
             error = null;
-            string node = ResolveNodeExe();
-            string entry = ResolvePtyHostEntry();
-            if (entry == null) { error = "pty-host not found. Run install/setup.cmd to build it."; return false; }
+            if (WindowsBuild() < MinimumWindowsBuild) { error = "The terminal needs Windows 10 version 1903 or newer."; return false; }
+            string entry = HelperStore.TerminalHost;
+            string node = entry == null ? null : HelperStore.Node;
+            if (node == null) { error = HelperStore.Problem; return false; }
+            string helpers = HelperStore.Id;
 
             // Shared project memory files for whichever CLI runs (AGENTS.md + CLAUDE.md/GEMINI.md + .gitignore).
             try { ConfigBuilder.EnsureProjectMemoryFiles(); } catch { /* non-fatal: launch anyway */ }
@@ -71,8 +59,11 @@ namespace AgenLink.Terminal
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
+                RedirectStandardError = true,
                 StandardOutputEncoding = new UTF8Encoding(false),
+                StandardErrorEncoding = new UTF8Encoding(false),
             };
+            psi.EnvironmentVariables["PATH"] = ProgramFinder.FreshPath();   // sees AI programs installed after Unity started
             psi.EnvironmentVariables["UBPTY_TOKEN"] = token;
             psi.EnvironmentVariables["UBPTY_CMD"] = cmd;
             psi.EnvironmentVariables["UBPTY_ARGS"] = SerializeArgs(args);
@@ -83,28 +74,19 @@ namespace AgenLink.Terminal
 
             Process proc;
             try { proc = Process.Start(psi); }
-            catch (Exception e) { error = "Failed to start node: " + e.Message; return false; }
+            catch (Exception e) { error = "Node.js couldn't be started: " + e.Message; return false; }
 
-            // Read the chosen port from stdout (blocks briefly until the host reports it).
-            int port = 0;
-            var deadline = DateTime.UtcNow.AddSeconds(8);
-            while (DateTime.UtcNow < deadline)
-            {
-                string line = proc.StandardOutput.ReadLine();
-                if (line == null) break;
-                int idx = line.IndexOf("UBPTY_PORT=", StringComparison.Ordinal);
-                if (idx >= 0 && int.TryParse(line.Substring(idx + "UBPTY_PORT=".Length).Trim(), out port)) break;
-            }
+            int port = WaitForPort(proc, out string why);
             if (port == 0)
             {
-                error = "pty-host did not report a port (is node-pty installed? run install/setup.cmd).";
-                try { proc.Kill(); } catch { }
+                error = "The terminal helper didn't start. " + why.Replace(token, "…");
                 return false;
             }
 
             BridgeSettings.TerminalHostPid = proc.Id;
             BridgeSettings.TerminalHostPort = port;
             BridgeSettings.TerminalHostToken = token;
+            BridgeSettings.TerminalHostHelpers = helpers;
             // Session log feeds the History tab (some CLIs keep their content in their own store,
             // but the session itself is always recorded).
             History.SessionLog.Append(ConfigBuilder.ProjectRoot(), cli.Id);
@@ -121,6 +103,51 @@ namespace AgenLink.Terminal
             BridgeSettings.TerminalHostPid = 0;
             BridgeSettings.TerminalHostPort = 0;
             BridgeSettings.TerminalHostToken = "";
+            BridgeSettings.TerminalHostHelpers = "";
+        }
+
+        /// <summary>True when the running helper is from before an Agen-Link update; a restart picks up the new one.</summary>
+        public static bool HostOutdated() => HostAlive() && HelperStore.Id.Length > 0 && BridgeSettings.TerminalHostHelpers != HelperStore.Id;
+
+        /// <summary>
+        /// The port the helper reports on its first lines, or 0 after <see cref="StartLimitMs"/> in total or when it exits.
+        /// On 0 the helper is stopped and <paramref name="why"/> holds the last lines of its error output.
+        /// </summary>
+        private static int WaitForPort(Process proc, out string why)
+        {
+            const string key = "UBPTY_PORT=";
+            // Read on its own, so a helper that writes many errors can't block on a full pipe.
+            Task<string> errors = proc.StandardError.ReadToEndAsync();
+            var deadline = DateTime.UtcNow.AddMilliseconds(StartLimitMs);
+            while (true)
+            {
+                int left = (int)(deadline - DateTime.UtcNow).TotalMilliseconds;
+                if (left <= 0) break;
+                Task<string> line = proc.StandardOutput.ReadLineAsync();
+                if (!line.Wait(left) || line.Result == null) break;   // silent for too long, or exited
+                int idx = line.Result.IndexOf(key, StringComparison.Ordinal);
+                if (idx >= 0 && int.TryParse(line.Result.Substring(idx + key.Length).Trim(), out int port)) { why = null; return port; }
+            }
+
+            try { proc.Kill(); } catch { /* already gone */ }
+            string tail = errors.Wait(1000) ? LastLines(errors.Result, 5) : "";
+            why = tail.Length > 0 ? "It said: " + tail : "It gave no reason.";
+            return 0;
+        }
+
+        /// <summary>The last non-blank lines, joined, with control characters removed (Unity's log stops at a NUL).</summary>
+        private static string LastLines(string text, int count)
+        {
+            var lines = new System.Collections.Generic.List<string>();
+            foreach (string raw in (text ?? "").Split('\n'))
+            {
+                var sb = new StringBuilder();
+                foreach (char c in raw) sb.Append(char.IsControl(c) ? ' ' : c);
+                string clean = sb.ToString().Trim();
+                if (clean.Length > 0) lines.Add(clean);
+            }
+            if (lines.Count > count) lines.RemoveRange(0, lines.Count - count);
+            return string.Join(" / ", lines);
         }
 
         // JSON array of strings (matches JSON.parse on the node side).

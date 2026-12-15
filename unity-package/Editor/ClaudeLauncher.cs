@@ -3,16 +3,16 @@ using System.IO;
 using System.Text;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
-using UnityEditor.PackageManager;
 using UnityEngine;
 using UnityEngine.Rendering;
+using AgenLink.Setup;
 
 namespace AgenLink
 {
     /// <summary>
     /// Builds the MCP config for each CLI (Claude: %TEMP% file passed via --mcp-config; Antigravity: the
-    /// HOME-level config agy reads), generates the shared project-memory files, and resolves the MCP
-    /// server path.
+    /// HOME-level config agy reads) and generates the shared project-memory files. Node and the MCP
+    /// server come from HelperStore.
     /// </summary>
     internal static class ConfigBuilder
     {
@@ -22,40 +22,27 @@ namespace AgenLink
             return Directory.GetParent(Application.dataPath).FullName;
         }
 
-        /// <summary>Find mcp-server/build/index.js (manual override first, then the package's sibling folder).</summary>
-        public static string ResolveMcpServerPath()
+        /// <summary>
+        /// Node and the MCP server, both full paths, for an AI's config. False when either is missing; then
+        /// <see cref="HelperStore.Problem"/> says why. AIs get the full Node path, as a plain `node` may be an old one or none.
+        /// </summary>
+        public static bool FindMcpServer(out string node, out string server)
         {
-            string custom = BridgeSettings.McpServerPath;
-            if (!string.IsNullOrEmpty(custom) && File.Exists(custom)) return custom;
-
-            try
-            {
-                var pi = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(BridgeSettings).Assembly);
-                if (pi != null && !string.IsNullOrEmpty(pi.resolvedPath))
-                {
-                    string candidate = Path.GetFullPath(Path.Combine(pi.resolvedPath, "..", "mcp-server", "build", "index.js"));
-                    if (File.Exists(candidate)) return candidate;
-                }
-            }
-            catch { /* not installed as a package */ }
-
-            return null;
+            server = HelperStore.McpServer;
+            node = server == null ? null : HelperStore.Node;
+            return node != null;
         }
 
         public static string WriteMcpConfigTemp()
         {
-            string mcpPath = ResolveMcpServerPath();
-            if (mcpPath == null)
-                throw new Exception(
-                    "Could not find mcp-server/build/index.js. Build it (run install/setup.cmd or `npm run build` " +
-                    "in mcp-server) and/or set the path in Agen-Link ▸ Settings.");
+            if (!FindMcpServer(out string node, out string mcpPath)) throw new Exception(HelperStore.Problem);
 
             string jsonPath = mcpPath.Replace("\\", "/");
             int port = BridgeSettings.Port;
             string root = ProjectRoot().Replace("\\", "/");
             // AGEN_LINK_PROJECT_ROOT + AGEN_LINK_CLI let the MCP server's memory tools locate the
             // shared store and tag who wrote each note. Same env goes to the Antigravity config below.
-            string json = "{\"mcpServers\":{\"agenlink\":{\"command\":\"node\",\"args\":[" + Json.Str(jsonPath) +
+            string json = "{\"mcpServers\":{\"agenlink\":{\"command\":" + Json.Str(node) + ",\"args\":[" + Json.Str(jsonPath) +
                           "],\"env\":{\"AGEN_LINK_PORT\":" + Json.Str(port.ToString()) +
                           ",\"AGEN_LINK_PROJECT_ROOT\":" + Json.Str(root) +
                           ",\"AGEN_LINK_CLI\":" + Json.Str("claude") + "}}}}";
@@ -89,10 +76,9 @@ namespace AgenLink
         /// </summary>
         public static bool WriteAntigravityMcpConfig()
         {
-            string mcpPath = ResolveMcpServerPath();
-            if (mcpPath == null) return false;
+            if (!FindMcpServer(out string node, out string mcpPath)) return false;
 
-            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string home = Cli.CliProvider.SpecialFolder(Environment.SpecialFolder.UserProfile);
             // agy kept its Gemini-CLI predecessor's ".gemini" directory — this path is correct, don't "fix" it.
             string dir = Path.Combine(home, ".gemini", "config");
             Directory.CreateDirectory(dir);
@@ -110,7 +96,7 @@ namespace AgenLink
             if (!(cfg["mcpServers"] is JObject servers)) { servers = new JObject(); cfg["mcpServers"] = servers; }
             servers["agenlink"] = new JObject
             {
-                ["command"] = "node",
+                ["command"] = node,
                 ["args"] = new JArray(mcpPath.Replace("\\", "/")),
                 ["env"] = new JObject
                 {

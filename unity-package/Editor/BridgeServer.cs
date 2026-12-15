@@ -69,6 +69,21 @@ namespace AgenLink
         /// <summary>Whether a bind failure that has been retrying for this long is a real problem.</summary>
         internal static bool BindFailureIsPersistent(double failingForSec) => failingForSec >= BindFailurePersistentSec;
 
+        /// <summary>
+        /// What the bind error tells the reader once the bind has kept failing. Start binds the session port,
+        /// which is chosen once per Editor session, so a new Port setting only counts after "Restart bridge"
+        /// (or an Editor restart). Restarting just the AI session would hand it the same blocked port.
+        /// </summary>
+        internal static string PersistentBindAdvice(int port, double failingForSec) =>
+            $"Still failing after {failingForSec:0}s, so the bridge is down and " +
+            $"tool calls will not reach the Editor. Run  netstat -ano | findstr :{port}  " +
+            "to see who holds it: this Unity's own PID means a socket leaked from an " +
+            "earlier session and only restarting the Editor frees it; another PID means " +
+            "a second Editor or an unrelated program; no row at all means the port is " +
+            "reserved by Windows (Hyper-V/WSL reserve ranges at boot). For the last two, " +
+            "pick another port in Agen-Link ▸ Settings, click \"Restart bridge\", then " +
+            "restart the AI session so it uses the new port.";
+
 #if UNITY_EDITOR_WIN
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -281,14 +296,7 @@ namespace AgenLink
                         // likely holds the port", which was wrong on the very case that produced it — one
                         // Editor, holding the port itself — and sent us hunting a second Unity that did not
                         // exist. Say what is observable and let the reader see which case they are in.
-                        Debug.LogError($"{detail} Still failing after {failingFor:0}s, so the bridge is down and " +
-                                       $"tool calls will not reach the Editor. Run  netstat -ano | findstr :{port}  " +
-                                       "to see who holds it: this Unity's own PID means a socket leaked from an " +
-                                       "earlier session and only restarting the Editor frees it; another PID means " +
-                                       "a second Editor or an unrelated program; no row at all means the port is " +
-                                       "reserved by Windows (Hyper-V/WSL reserve ranges at boot). For the last two, " +
-                                       "pick another port in Agen-Link ▸ Settings, then restart the terminal " +
-                                       "session so the CLI picks up the new port.");
+                        Debug.LogError($"{detail} {PersistentBindAdvice(port, failingFor)}");
                     else
                         Debug.LogWarning($"{detail} That is normally the previous socket not yet released " +
                                          "after a domain reload; retrying every few seconds.");

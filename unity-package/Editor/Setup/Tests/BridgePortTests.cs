@@ -54,6 +54,20 @@ public class BridgePortTests
     }
 
     [Test]
+    public void BindError_SaysToClickRestartBridgeAfterChangingThePort()
+    {
+        // The port is chosen once per Editor session, so a new Port setting only counts after "Restart bridge".
+        // Restarting just the AI session would hand it the same old, still-blocked port.
+        string advice = BridgeServer.PersistentBindAdvice(6577, 75.0);
+
+        StringAssert.Contains("Restart bridge", advice);
+        StringAssert.Contains("6577", advice);
+        Assert.Less(advice.IndexOf("Restart bridge", StringComparison.Ordinal),
+                    advice.IndexOf("restart the AI session", StringComparison.Ordinal),
+                    "the bridge must move to the new port before the AI session is restarted");
+    }
+
+    [Test]
     public void Request_ForAnotherProjectIsRefused()
     {
         string reply = Send("{\"id\":\"r1\",\"command\":\"ping\",\"params\":{},\"project\":\"D:/Games/OtherGame\"}");

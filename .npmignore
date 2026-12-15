@@ -1,7 +1,6 @@
 # What Unity leaves out when it installs Agen-Link from the git link.
 # The package is the root package.json plus unity-package/; everything below is for contributors.
 /docs
-/install
 /mcp-server
 /pty-host
 /tools

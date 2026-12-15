@@ -13,7 +13,7 @@ This opens a private advisory visible only to you and the maintainer.
 Include, where possible:
 
 - a description of the issue and its impact,
-- the affected component (`unity-package/`, `pty-host/`, `mcp-server/`, or `install/`),
+- the affected component (`unity-package/`, `pty-host/`, `mcp-server/`, or `tools/`),
 - steps to reproduce or a proof of concept,
 - the version / commit you tested.
 
@@ -28,31 +28,72 @@ given in the advisory unless you prefer to remain anonymous.
 
 ## Supported versions
 
-This project is pre-1.0 and ships from `main`. Security fixes are applied to the latest
-release and `main` only.
+This project is pre-1.0. `main` holds released versions only, and the git link installs from it.
+Security fixes go into the next release.
 
 | Version | Supported |
 |--------:|:---------:|
-| latest `0.1.x` / `main` | ✅ |
+| latest release (`main`) | ✅ |
 | older   | ❌ |
 
 ## Security model (what to keep in mind)
 
 Agen-Link runs a real AI CLI and a bridge into the live Unity Editor on your machine. Its
-design keeps that local:
+design keeps that local.
 
-- **Localhost only.** The Editor bridge listens on `127.0.0.1` (default port `6577`) and the
-  terminal host on an ephemeral `127.0.0.1` port. Nothing binds to a network-facing interface.
-  **Do not reconfigure the bridge to bind to `0.0.0.0` or any non-loopback address** — that
-  would expose the Editor to your network with no authentication.
-- **Terminal-host auth.** The pty-host requires a per-session token (a fresh GUID) before it
-  accepts a client.
-- **The CLI has your access.** The embedded terminal runs the *real* Claude / Antigravity CLI
-  with your own login and configuration. The Unity bridge only **adds** live-editor awareness;
-  it does not sandbox the CLI. If your CLI account or machine is compromised, the bridge is too.
-- **One write-capable tool.** Most `agen_*` tools are read-only. `agen_apply_fixes` applies
-  whitelisted scene/asset optimization fixes — review audit findings before applying. Scene
-  changes are Undo-able and not auto-saved; asset-import changes reimport immediately.
+### The local connection
+
+- **Localhost only.** The Editor bridge listens on `127.0.0.1` (port `6577` by default). The
+  terminal host and the chat helper listen on a random `127.0.0.1` port. Nothing binds to a
+  network-facing interface. **Do not reconfigure the bridge to bind to `0.0.0.0` or any
+  non-loopback address** — that would expose the Editor to your network with no authentication.
+- **A token for the helpers.** The terminal host and the chat helper accept a client only after it
+  sends a per-session token (a fresh GUID).
+- **One port per project.** Each open Unity Editor keeps its own bridge port. If another project's
+  Editor already answers on the configured port, the next free one is used, and the AI programs are
+  given the port in use. The MCP server sends its project folder with each request, and the Editor
+  refuses a request meant for another project. Requests without a project folder, from helpers older
+  than 0.5, are still accepted.
+
+### The setup scripts
+
+- **Nothing installs without a click.** The setup window runs an install or update only when you
+  click its button. It never runs in batch mode or in Unity's asset import workers.
+- **Official sources only.** Node.js comes from `nodejs.org` as the official zip and is checked
+  against a SHA-256 checksum written in Agen-Link's source; a mismatch deletes the download. Claude,
+  ChatGPT (Codex) and Gemini (Antigravity) are installed with their makers' own install scripts, from
+  their makers' addresses. The GitHub CLI is installed with `winget`, for the current Windows account.
+- **Saved, then run.** Each script is downloaded to a file and then run, never piped straight into
+  PowerShell. It runs as a separate, hidden Windows PowerShell process with your account's rights
+  (`-ExecutionPolicy Bypass`, so Windows doesn't block the downloaded file). The script and its log
+  stay in `%LOCALAPPDATA%\AgenLink\setup\<program>\` so you can read what ran.
+- **PATH is kept as it was.** When a folder is added to your user PATH (Claude's installer doesn't add
+  its own), the existing value and its registry type are kept exactly, including unexpanded `%VARS%`.
+- **Version checks send nothing about you.** Once a day Agen-Link downloads public version files from
+  each AI's maker, the npm registry, OpenAI's GitHub repository and this repository, with plain
+  requests. Nothing about the user or the project is sent.
+- **Agen-Link never updates itself.** A new version is installed by Unity's own Update button.
+
+### How the helpers are copied
+
+- **Built from this repository.** The two Node helpers ship ready to run in `unity-package/Helpers~`.
+  They are built from `mcp-server/` and `pty-host/` by `tools/build-helpers.mjs`, and CI fails if
+  the committed files don't match a fresh build. Nothing is downloaded and no `npm install` runs on
+  your PC.
+- **Copied once per version.** On first use the helpers are copied to
+  `%LOCALAPPDATA%\AgenLink\helpers\<hash of the files>\`: first into a temporary folder, then renamed
+  into place. An existing version folder is never overwritten or deleted. The folder is in your user
+  profile, so it is protected like your other files.
+
+### What the AI can do
+
+- **The CLI has your access.** The embedded terminal and the chat run the *real* Claude, Codex or
+  Antigravity CLI with your own login and configuration. The Unity bridge only **adds** live-editor
+  awareness; it does not sandbox the CLI. If your CLI account or machine is compromised, the bridge
+  is too.
+- **Write tools, backed by Undo.** The `agen_*` tools can edit the scene, objects, components and
+  assets. Scene changes are Undo-able and not auto-saved; asset changes are permanent.
+  `agen_execute_code` is off by default (Settings ▸ "Allow code execution").
 - **Don't put secrets where the bridge can read them.** The bridge can read the Unity Console;
   avoid logging API keys or tokens. Keep secrets in git-ignored `.env`-style files loaded at
   runtime.
@@ -60,5 +101,6 @@ design keeps that local:
 ## Scope
 
 In scope: the code in this repository (`unity-package/`, `pty-host/`, `mcp-server/`,
-`install/`). Out of scope: vulnerabilities in third-party dependencies (report those upstream;
-we track them via Dependabot), in the Claude / Antigravity CLIs themselves, or in Unity.
+`tools/`), including the scripts Agen-Link writes to install and update programs. Out of scope:
+vulnerabilities in third-party dependencies (report those upstream; we track them via Dependabot),
+in the Claude, Codex or Antigravity CLIs and their makers' install scripts, or in Unity.

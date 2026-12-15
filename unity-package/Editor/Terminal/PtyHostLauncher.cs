@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using AgenLink.Setup;
 
 namespace AgenLink.Terminal
 {
@@ -10,16 +11,7 @@ namespace AgenLink.Terminal
     {
         public static string ResolveNodeExe()
         {
-            string pathVar = Environment.GetEnvironmentVariable("PATH") ?? "";
-            foreach (var dir in pathVar.Split(Path.PathSeparator))
-            {
-                if (string.IsNullOrWhiteSpace(dir)) continue;
-                try { string p = Path.Combine(dir.Trim(), "node.exe"); if (File.Exists(p)) return p; }
-                catch { /* malformed PATH entry */ }
-            }
-            foreach (var c in new[] { @"C:\Program Files\nodejs\node.exe" })
-                if (File.Exists(c)) return c;
-            return "node";
+            return ProgramFinder.Find("node.exe", @"C:\Program Files\nodejs") ?? "node";
         }
 
         /// <summary>pty-host/index.js, found as a sibling of the package (same approach as the MCP server).</summary>

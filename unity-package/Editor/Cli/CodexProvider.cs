@@ -4,6 +4,7 @@ using System.IO;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 using AgenLink.History;
+using AgenLink.Setup;
 using AgenLink.Terminal;
 
 namespace AgenLink.Cli
@@ -51,50 +52,33 @@ namespace AgenLink.Cli
             string custom = PathOverride;
             if (!string.IsNullOrEmpty(custom) && File.Exists(custom)) return custom;
 
-            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            string npmRoot = Path.Combine(appData, "npm", "node_modules");
+            // The official Windows installer's folder comes first, so with both installed the native one wins.
+            var folders = new List<string>
+            {
+                Path.Combine(SpecialFolder(Environment.SpecialFolder.LocalApplicationData), "Programs", "OpenAI", "Codex", "bin"),
+            };
+
+            string npmRoot = Path.Combine(SpecialFolder(Environment.SpecialFolder.ApplicationData), "npm", "node_modules");
 
             // The npm package's own bin/ holds only a JS shim (bin/codex.js) — VERIFIED against
-            // @openai/codex 0.151.0, where this path does NOT exist. Kept in case a future release
+            // @openai/codex 0.151.0, where no codex.exe exists there. Kept in case a future release
             // ships a real exe there.
-            string npmBin = Path.Combine(npmRoot, "@openai", "codex", "bin", "codex.exe");
-            if (File.Exists(npmBin)) return npmBin;
+            folders.Add(Path.Combine(npmRoot, "@openai", "codex", "bin"));
 
             // The native binary ships in a per-platform package, @openai/codex-win32-<arch>, under
             // vendor/<target triple>/bin. npm 11 nests that inside the codex package; other npm
             // versions hoist it to the global root, and the triple differs on arm64 — so enumerate
             // both parents rather than hardcoding one layout.
-            foreach (string parent in new[]
-                     {
-                         Path.Combine(npmRoot, "@openai", "codex", "node_modules", "@openai"),
-                         Path.Combine(npmRoot, "@openai"),
-                     })
-            {
-                string vendored = FindVendoredExe(parent);
-                if (vendored != null) return vendored;
-            }
+            AddVendoredFolders(folders, Path.Combine(npmRoot, "@openai", "codex", "node_modules", "@openai"));
+            AddVendoredFolders(folders, Path.Combine(npmRoot, "@openai"));
 
-            // Standalone Windows installer. These candidates are unverified — npm is the documented
-            // route and the only one confirmed live.
-            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-            foreach (string candidate in new[]
-                     {
-                         Path.Combine(local, "Programs", "codex", "codex.exe"),
-                         Path.Combine(local, "codex", "bin", "codex.exe"),
-                         Path.Combine(programFiles, "Codex", "codex.exe"),
-                     })
-            {
-                if (File.Exists(candidate)) return candidate;
-            }
-
-            string onPath = ScanPath(ExeFileName);
-            if (onPath != null) return onPath;
+            string found = ProgramFinder.Find(ExeFileName, folders.ToArray());
+            if (found != null) return found;
 
             // npm puts codex.cmd/codex (shell shims) on PATH, never codex.exe. pty-host spawns an argv
             // array through CreateProcess, which cannot execute a .cmd, so a shim is not a usable
             // answer — say so, or "codex runs in my terminal but Agen-Link cannot find it" is baffling.
-            string shim = ScanPath("codex.cmd");
+            string shim = ProgramFinder.Find("codex.cmd");
             if (shim != null)
             {
                 throw new Exception(
@@ -103,34 +87,27 @@ namespace AgenLink.Cli
                     "\u25b8 Codex CLI at it.");
             }
 
-            throw new Exception(
-                "Could not find codex.exe. Install the Codex CLI (npm i -g @openai/codex, or the Windows " +
-                "installer from https://developers.openai.com/codex/cli), or set its path in " +
-                "Agen-Link \u25b8 Settings \u25b8 Codex CLI.");
+            throw new Exception(NotInstalledMessage);
         }
 
         /// <summary>
-        /// Look for &lt;parent&gt;/codex-win32-*/vendor/&lt;triple&gt;/bin/codex.exe — the layout the npm
-        /// package uses to ship its native binary.
+        /// Add every &lt;parent&gt;/codex-win32-*/vendor/&lt;triple&gt;/bin — the layout the npm package uses
+        /// to ship its native binary.
         /// </summary>
-        private string FindVendoredExe(string parent)
+        private static void AddVendoredFolders(List<string> folders, string parent)
         {
             try
             {
-                if (!Directory.Exists(parent)) return null;
+                if (!Directory.Exists(parent)) return;
                 foreach (string platformPkg in Directory.GetDirectories(parent, "codex-win32-*"))
                 {
                     string vendor = Path.Combine(platformPkg, "vendor");
                     if (!Directory.Exists(vendor)) continue;
                     foreach (string triple in Directory.GetDirectories(vendor))
-                    {
-                        string exe = Path.Combine(triple, "bin", ExeFileName);
-                        if (File.Exists(exe)) return exe;
-                    }
+                        folders.Add(Path.Combine(triple, "bin"));
                 }
             }
             catch { /* unreadable node_modules */ }
-            return null;
         }
 
         /// <summary>

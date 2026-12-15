@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.IO;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
@@ -25,7 +24,7 @@ namespace AgenLink.Cli
         /// <summary>Settings section heading, e.g. "Antigravity CLI (agy)".</summary>
         public abstract string SettingsHeading { get; }
 
-        /// <summary>Executable file name — used for the Browse dialog title and the PATH scan.</summary>
+        /// <summary>Executable file name — used for the Browse dialog title and the search for it.</summary>
         public abstract string ExeFileName { get; }
 
         /// <summary>Manual path override from Settings (empty = auto-detect).</summary>
@@ -84,22 +83,12 @@ namespace AgenLink.Cli
         /// <summary>Drop the cached resolution — call after the user edits the path override.</summary>
         public void InvalidateResolveCache() { _displayCache = null; }
 
-        /// <summary>First match for <paramref name="exeFileName"/> on PATH, or null.</summary>
-        protected static string ScanPath(string exeFileName)
-        {
-            string pathVar = Environment.GetEnvironmentVariable("PATH") ?? "";
-            foreach (var dir in pathVar.Split(Path.PathSeparator))
-            {
-                if (string.IsNullOrWhiteSpace(dir)) continue;
-                try
-                {
-                    string candidate = Path.Combine(dir.Trim(), exeFileName);
-                    if (File.Exists(candidate)) return candidate;
-                }
-                catch { /* malformed PATH entry */ }
-            }
-            return null;
-        }
+        /// <summary>Where Windows keeps a user's folders. Replaceable in tests, so they never see this PC's installs.</summary>
+        internal static Func<Environment.SpecialFolder, string> SpecialFolder = Environment.GetFolderPath;
+
+        /// <summary>The message <see cref="ResolveExe"/> throws when the program is nowhere to be found.</summary>
+        protected string NotInstalledMessage =>
+            ChatName + " isn't installed yet. Open Window ▸ Agen-Link Setup to install it.";
 
         /// <summary>
         /// Whether <c>&lt;exe&gt; --help</c> mentions <paramref name="needle"/>. Old CLIs abort on an

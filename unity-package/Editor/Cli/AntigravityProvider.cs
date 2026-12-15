@@ -4,6 +4,7 @@ using System.IO;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 using AgenLink.History;
+using AgenLink.Setup;
 using AgenLink.Terminal;
 
 namespace AgenLink.Cli
@@ -37,16 +38,11 @@ namespace AgenLink.Cli
             if (!string.IsNullOrEmpty(custom) && File.Exists(custom)) return custom;
 
             // Standard install location: %LOCALAPPDATA%\agy\bin\agy.exe
-            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string primary = Path.Combine(local, "agy", "bin", "agy.exe");
-            if (File.Exists(primary)) return primary;
+            string found = ProgramFinder.Find(ExeFileName,
+                Path.Combine(SpecialFolder(Environment.SpecialFolder.LocalApplicationData), "agy", "bin"));
+            if (found != null) return found;
 
-            string onPath = ScanPath(ExeFileName);
-            if (onPath != null) return onPath;
-
-            throw new Exception(
-                "Could not find the Antigravity CLI (agy.exe). Install it from " +
-                "https://antigravity.google/docs/cli-install, or set its path in Agen-Link ▸ Settings ▸ Antigravity CLI.");
+            throw new Exception(NotInstalledMessage);
         }
 
         /// <summary>

@@ -3,12 +3,14 @@ using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
 using AgenLink.History;
+using AgenLink.Setup;
 using AgenLink.Terminal;
 
 namespace AgenLink.Cli
 {
     /// <summary>
-    /// Anthropic's Claude Code CLI. The npm global install ships a native exe at
+    /// Anthropic's Claude Code CLI. The official installer puts claude.exe in %USERPROFILE%\.local\bin and does
+    /// not add that folder to PATH. The npm global install ships a native exe at
     /// %APPDATA%\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe (claude.cmd just calls it);
     /// launching the exe directly avoids shell-quoting issues.
     /// </summary>
@@ -20,7 +22,7 @@ namespace AgenLink.Cli
         public override string SettingsHeading => "Claude CLI";
         public override string ExeFileName => "claude.exe";
         public override string AutoDetectHint =>
-            "Auto-detected from npm global / PATH. Set only if Claude isn't found.";
+            "Auto-detected from %USERPROFILE%\\.local\\bin / npm global / PATH. Set only if Claude isn't found.";
         public override string ResumeHint =>
             "Reopen it with “claude --continue” in the Terminal.";
         public override Color AccentColor => new Color(0xE0 / 255f, 0x8A / 255f, 0x66 / 255f); // coral
@@ -36,16 +38,14 @@ namespace AgenLink.Cli
             string custom = PathOverride;
             if (!string.IsNullOrEmpty(custom) && File.Exists(custom)) return custom;
 
-            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            string primary = Path.Combine(appData, "npm", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
-            if (File.Exists(primary)) return primary;
+            // The official installer's folder comes first: with both installed, it is the one that updates itself.
+            string found = ProgramFinder.Find(ExeFileName,
+                Path.Combine(SpecialFolder(Environment.SpecialFolder.UserProfile), ".local", "bin"),
+                Path.Combine(SpecialFolder(Environment.SpecialFolder.ApplicationData),
+                    "npm", "node_modules", "@anthropic-ai", "claude-code", "bin"));
+            if (found != null) return found;
 
-            string onPath = ScanPath(ExeFileName);
-            if (onPath != null) return onPath;
-
-            throw new Exception(
-                "Could not find claude.exe. Install Claude Code (npm i -g @anthropic-ai/claude-code) " +
-                "or make sure it is on PATH.");
+            throw new Exception(NotInstalledMessage);
         }
 
         /// <summary>

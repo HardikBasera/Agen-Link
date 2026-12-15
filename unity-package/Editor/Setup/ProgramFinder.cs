@@ -1,0 +1,90 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+
+namespace AgenLink.Setup
+{
+    /// <summary>
+    /// Finds programs, including ones installed after Unity started. Unity keeps the PATH it started with, so a fresh
+    /// install is only on the User or Machine PATH that Windows keeps in the registry.
+    /// </summary>
+    internal static class ProgramFinder
+    {
+        /// <summary>Reads an environment variable with any %VARS% in it expanded. Replaceable in tests.</summary>
+        internal static Func<string, EnvironmentVariableTarget, string> ReadPath = ReadExpanded;
+
+        private static readonly EnvironmentVariableTarget[] PathOrder =
+        {
+            EnvironmentVariableTarget.Process, EnvironmentVariableTarget.User, EnvironmentVariableTarget.Machine,
+        };
+
+        /// <summary>
+        /// First <paramref name="exe"/> in <paramref name="folders"/>, then on the process, User and Machine PATH.
+        /// Null if none. Blank and malformed folders are skipped.
+        /// </summary>
+        public static string Find(string exe, params string[] folders)
+        {
+            string found = FindIn(exe, folders);
+            if (found != null) return found;
+            foreach (EnvironmentVariableTarget target in PathOrder)
+            {
+                found = FindIn(exe, Split(ReadPath("PATH", target)));
+                if (found != null) return found;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// The process PATH plus the User and Machine entries it lacks, for starting a helper that must see programs
+        /// installed after Unity started. Each folder appears once, compared ignoring case and a trailing backslash.
+        /// </summary>
+        public static string FreshPath()
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var entries = new List<string>();
+            foreach (EnvironmentVariableTarget target in PathOrder)
+            {
+                foreach (string entry in Split(ReadPath("PATH", target)))
+                {
+                    if (seen.Add(entry.TrimEnd('\\'))) entries.Add(entry);
+                }
+            }
+            return string.Join(";", entries);
+        }
+
+        private static string FindIn(string exe, IEnumerable<string> folders)
+        {
+            if (folders == null) return null;
+            foreach (string folder in folders)
+            {
+                if (string.IsNullOrWhiteSpace(folder)) continue;
+                try
+                {
+                    string candidate = Path.Combine(folder.Trim(), exe);
+                    if (File.Exists(candidate)) return candidate;
+                }
+                catch { /* malformed folder, such as one with a | in it */ }
+            }
+            return null;
+        }
+
+        /// <summary>The non-blank entries of a PATH value, trimmed.</summary>
+        private static List<string> Split(string pathValue)
+        {
+            var entries = new List<string>();
+            if (string.IsNullOrEmpty(pathValue)) return entries;
+            foreach (string raw in pathValue.Split(';'))
+            {
+                string entry = raw.Trim();
+                if (entry.Length > 0) entries.Add(entry);
+            }
+            return entries;
+        }
+
+        private static string ReadExpanded(string name, EnvironmentVariableTarget target)
+        {
+            string value = Environment.GetEnvironmentVariable(name, target);
+            return value == null ? null : Environment.ExpandEnvironmentVariables(value);
+        }
+    }
+}

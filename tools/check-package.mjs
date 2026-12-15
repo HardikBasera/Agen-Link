@@ -4,6 +4,8 @@
 //   - every file and folder under unity-package/ has a .meta (except names starting with . or ending with ~,
 //     which Unity ignores)
 //   - no two .meta files share a guid
+//   - unity-package/Third Party Notices.md holds an exact copy of each generated
+//     Helpers~/<name>/THIRD-PARTY-NOTICES.txt, so it never goes stale after a dependency change
 // Only files git tracks or would add are looked at: git-ignored files never reach users.
 //
 //   node tools/check-package.mjs [repo folder]
@@ -66,6 +68,34 @@ for (const f of files.filter((name) => name.endsWith('.meta'))) {
   if (!m) continue;
   if (owners.has(m[1])) problems.push(`${owners.get(m[1])} and ${f} share the guid ${m[1]}`);
   else owners.set(m[1], f);
+}
+
+// 5. Third Party Notices.md copies each generated notice in full, in a ```text block under a heading
+//    that ends with "(Helpers~/<name>)". Line endings alone don't count.
+const noticesDoc = 'unity-package/Third Party Notices.md';
+const generatedNotices = files.filter((f) => /^unity-package\/Helpers~\/[^/]+\/THIRD-PARTY-NOTICES\.txt$/.test(f));
+if (generatedNotices.length > 0 && !tracked.has(noticesDoc)) problems.push(`${noticesDoc} is missing`);
+else if (generatedNotices.length > 0) {
+  const copies = new Map(); // helper name -> text of its block
+  let helper = null;
+  let block = null;
+  for (const line of readText(noticesDoc).replace(/\r\n/g, '\n').split('\n')) {
+    if (block !== null) {
+      if (line === '```') { copies.set(helper, block.join('\n')); block = null; helper = null; }
+      else block.push(line);
+      continue;
+    }
+    const heading = /^## .*\(Helpers~\/([^/)]+)\)\s*$/.exec(line);
+    if (heading) helper = heading[1];
+    else if (line.startsWith('## ')) helper = null;
+    else if (line === '```text' && helper !== null) block = [];
+  }
+  for (const f of generatedNotices) {
+    const text = readText(f).replace(/\r\n/g, '\n').replace(/\n$/, '');
+    if (copies.get(f.split('/')[2]) !== text) {
+      problems.push(`${noticesDoc} is out of date with ${f.slice('unity-package/'.length)}`);
+    }
+  }
 }
 
 if (problems.length > 0) {

@@ -11,6 +11,11 @@ import { fileURLToPath } from 'node:url';
 
 const checker = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'check-package.mjs');
 const manifest = '{\n  "name": "com.example.pkg",\n  "version": "1.0.0"\n}\n';
+const mcpNotice = 'Third-party software included in this folder.\n\nzod 4.0.0 (MIT)\n';
+const ptyNotice = 'Third-party software included in this folder.\n\nnode-pty 1.0.0 (MIT)\n';
+const noticesDoc = '# Third Party Notices\n\nIntro.\n\n'
+  + '## MCP server (Helpers~/mcp-server)\n\n```text\n' + mcpNotice + '```\n\n'
+  + '## Terminal and chat helper (Helpers~/pty-host)\n\n```text\n' + ptyNotice + '```\n';
 
 function meta(guid = crypto.randomBytes(16).toString('hex')) {
   return `fileFormatVersion: 2\nguid: ${guid}\nDefaultImporter:\n`;
@@ -36,6 +41,10 @@ function goodRepo(t) {
     'unity-package/Editor/A.cs': 'class A {}\n',
     'unity-package/Editor/A.cs.meta': meta(),
     'unity-package/Helpers~/index.js': '// Unity ignores folders ending in ~\n',
+    'unity-package/Helpers~/mcp-server/THIRD-PARTY-NOTICES.txt': mcpNotice,
+    'unity-package/Helpers~/pty-host/THIRD-PARTY-NOTICES.txt': ptyNotice,
+    'unity-package/Third Party Notices.md': noticesDoc,
+    'unity-package/Third Party Notices.md.meta': meta(),
     'unity-package/.hidden': 'Unity ignores names starting with a dot\n',
   };
   for (const [name, text] of Object.entries(files)) write(root, name, text);
@@ -111,4 +120,38 @@ test('two .meta files with the same guid fail', (t) => {
   const r = check(root);
   assert.equal(r.code, 1);
   assert.deepEqual(r.lines, [`README.md.meta and unity-package/Editor/A.cs.meta share the guid ${guid}`]);
+});
+
+test('Third Party Notices.md that no longer matches a generated notice fails', (t) => {
+  const root = goodRepo(t);
+  write(root, 'unity-package/Helpers~/pty-host/THIRD-PARTY-NOTICES.txt', ptyNotice + '\nnew-dep 2.0.0 (MIT)\n');
+  const r = check(root);
+  assert.equal(r.code, 1);
+  assert.deepEqual(r.lines,
+    ['unity-package/Third Party Notices.md is out of date with Helpers~/pty-host/THIRD-PARTY-NOTICES.txt']);
+});
+
+test('Third Party Notices.md without a section for a helper fails', (t) => {
+  const root = goodRepo(t);
+  write(root, 'unity-package/Third Party Notices.md', noticesDoc.split('## Terminal')[0]);
+  const r = check(root);
+  assert.equal(r.code, 1);
+  assert.deepEqual(r.lines,
+    ['unity-package/Third Party Notices.md is out of date with Helpers~/pty-host/THIRD-PARTY-NOTICES.txt']);
+});
+
+test('line endings alone do not make Third Party Notices.md out of date', (t) => {
+  const root = goodRepo(t);
+  write(root, 'unity-package/Third Party Notices.md', noticesDoc.replace(/\n/g, '\r\n'));
+  write(root, 'unity-package/Helpers~/mcp-server/THIRD-PARTY-NOTICES.txt', mcpNotice.replace(/\n/g, '\r\n'));
+  assert.equal(check(root).code, 0);
+});
+
+test('generated notices without Third Party Notices.md fail', (t) => {
+  const root = goodRepo(t);
+  fs.rmSync(path.join(root, 'unity-package/Third Party Notices.md'));
+  fs.rmSync(path.join(root, 'unity-package/Third Party Notices.md.meta'));
+  const r = check(root);
+  assert.equal(r.code, 1);
+  assert.deepEqual(r.lines, ['unity-package/Third Party Notices.md is missing']);
 });

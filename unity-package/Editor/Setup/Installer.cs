@@ -264,9 +264,15 @@ exit $code
                 }
                 catch { return; }   // not ours to look at
 
-                try { AppendLine(Path.Combine(folder, "log.txt"), reason); }
-                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { /* the exit code still says it failed */ }
-                File.WriteAllText(Path.Combine(folder, "exit.txt"), "1");
+                try
+                {
+                    AppendLine(Path.Combine(folder, "log.txt"), reason);
+                    File.WriteAllText(Path.Combine(folder, "exit.txt"), "1");
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                {
+                    // Ended all the same; with no exit code the run counts as failed once its process is gone.
+                }
                 try
                 {
                     using (System.Diagnostics.Process kill = System.Diagnostics.Process.Start(new ProcessStartInfo

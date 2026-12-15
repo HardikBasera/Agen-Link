@@ -1,0 +1,26 @@
+{
+  "name": "com.hardikbasera.agenlink",
+  "version": "0.4.5",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "com.unity.nuget.newtonsoft-json": "3.2.1"
+  },
+  "displayName": "Agen-Link",
+  "description": "Run a real AI CLI - Claude Code, Antigravity, or Codex - inside the Unity Editor, on a live MCP bridge that lets it read your Console, errors and scene, and drive the Editor directly. Plus history and GitHub backup.",
+  "unity": "2021.3",
+  "author": {
+    "name": "HardikBasera"
+  },
+  "keywords": [
+    "ai",
+    "agent",
+    "mcp",
+    "claude",
+    "codex",
+    "antigravity",
+    "gemini",
+    "terminal",
+    "editor",
+    "automation"
+  ]
+}

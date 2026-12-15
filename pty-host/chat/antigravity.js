@@ -9,6 +9,13 @@ const { SERVER, inside } = require('./policy');
 const RULES = { enableTelemetry: false, permissions: { allow: [], ask: ['write_file(*)', 'command(*)', 'mcp(*)'], deny: [] } };
 const AUTH_NEEDED = -32000;
 
+// Every text in the arguments, at any depth.
+const strings = (v, out = []) => {
+  if (typeof v === 'string') out.push(v);
+  else if (v && typeof v === 'object') Object.values(v).forEach((x) => strings(x, out));
+  return out;
+};
+const same = (a, b) => { const n = (s) => local(s).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase(); return n(a) === n(b); };
 const local = (p) => String(p || '').replace(/^\/(?=[A-Za-z]:[\\/])/, ''); // "/C:/x" -> "C:/x"
 const lines = (s, m) => (s ? s.split('\n').map((l) => m + l).join('\n') : '');
 
@@ -33,7 +40,11 @@ function read(call) {
     return ['Patch', { changes }];
   }
   if (call.kind === 'read' && place) return ['Read', { file_path: place }];
-  if (call.kind === 'search' && place) return ['Grep', { path: place }]; // no place, or several: it asks
+  if (call.kind === 'search' && place) {
+    // We do not know which of its arguments are filters, so every text that is not the location itself is checked as one.
+    const all = strings(a);
+    if (all.length) return ['Grep', { path: place, glob: all.filter((s) => !same(s, place)) }]; // none at all: it asks
+  }
   return [String(call.name || call.title || 'a tool'), a];
 }
 

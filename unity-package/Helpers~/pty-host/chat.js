@@ -192,8 +192,9 @@ ${c.diff || ""}`).join("\n\n"))
     function safe(tool, input, cwd) {
       if (INTERNAL.has(tool)) return true;
       if (READERS.has(tool)) {
-        const pattern = String((tool === "Glob" ? input.pattern : input.glob) || "");
-        return inside(cwd, input.file_path || input.path || ".") && !path.win32.isAbsolute(pattern) && !/(^|[\\/{,])\.\.([\\/]|$)/.test(pattern);
+        const filters = [tool === "Glob" ? input.pattern : input.glob].flat();
+        const fine = (f) => f == null || typeof f === "string" && !path.win32.isAbsolute(f) && !/(^|[\\/{,])\.\.([\\/]|$)/.test(f);
+        return inside(cwd, input.file_path || input.path || ".") && filters.every(fine);
       }
       const mine = ours(tool);
       if (!mine) return false;
@@ -1352,6 +1353,15 @@ var require_antigravity = __commonJS({
     var { SERVER, inside } = require_policy();
     var RULES = { enableTelemetry: false, permissions: { allow: [], ask: ["write_file(*)", "command(*)", "mcp(*)"], deny: [] } };
     var AUTH_NEEDED = -32e3;
+    var strings = (v, out = []) => {
+      if (typeof v === "string") out.push(v);
+      else if (v && typeof v === "object") Object.values(v).forEach((x) => strings(x, out));
+      return out;
+    };
+    var same = (a, b) => {
+      const n = (s) => local(s).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+      return n(a) === n(b);
+    };
     var local = (p) => String(p || "").replace(/^\/(?=[A-Za-z]:[\\/])/, "");
     var lines = (s, m) => s ? s.split("\n").map((l) => m + l).join("\n") : "";
     function read(call) {
@@ -1376,7 +1386,10 @@ var require_antigravity = __commonJS({
         return ["Patch", { changes }];
       }
       if (call.kind === "read" && place) return ["Read", { file_path: place }];
-      if (call.kind === "search" && place) return ["Grep", { path: place }];
+      if (call.kind === "search" && place) {
+        const all = strings(a);
+        if (all.length) return ["Grep", { path: place, glob: all.filter((s) => !same(s, place)) }];
+      }
       return [String(call.name || call.title || "a tool"), a];
     }
     var AntigravitySession2 = class extends RpcSession {

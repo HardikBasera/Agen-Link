@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { CodexSession, unwrap } = require('../chat/codex');
 const { AntigravitySession, read } = require('../chat/antigravity');
+const { decide } = require('../chat/policy');
 
 process.env.AGEN_LINK_NO_BROWSER = '1';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agen-others-'));
@@ -257,21 +258,36 @@ test('antigravity: effort changes reach the CLI', async () => {
 });
 
 test('a Gemini search without one clear place asks first', () => {
-  const at = (...paths) => ({ name: 'x', kind: 'search', locations: paths.map((path) => ({ path })) });
+  const at = (...paths) => ({ name: 'x', kind: 'search', rawInput: { Path: 'C:/p/a' }, locations: paths.map((path) => ({ path })) });
   assert.notEqual(read(at())[0], 'Grep');
   assert.notEqual(read(at('/C:/p/a', '/C:/p/b'))[0], 'Grep');
   const one = read(at('/C:/p/a'));
-  assert.deepEqual(one, ['Grep', { path: 'C:/p/a' }]);
+  assert.deepEqual(one, ['Grep', { path: 'C:/p/a', glob: [] }]);
   const reads = (...paths) => ({ name: 'x', kind: 'read', locations: paths.map((path) => ({ path })) });
   assert.notEqual(read(reads('/C:/p/a', '/C:/p/b'))[0], 'Read');
   assert.deepEqual(read(reads('/C:/p/a')), ['Read', { file_path: 'C:/p/a' }]);
 
   // Odd or empty entries are counted as sent, and ask; the same place twice is still one place.
-  const raw = (kind, ...locations) => read({ name: 'x', kind, locations })[0];
+  const raw = (kind, ...locations) => read({ name: 'x', kind, rawInput: { Path: 'C:/p/a' }, locations })[0];
   assert.notEqual(raw('search', { path: '/C:/p/a' }, { path: '' }), 'Grep');
   assert.notEqual(raw('search', null), 'Grep');
   assert.notEqual(raw('search', {}), 'Grep');
   assert.notEqual(raw('read', { path: '/C:/p/a' }, null), 'Read');
   assert.equal(raw('search', { path: '/C:/p/a' }, { path: '/C:/p/a' }), 'Grep');
   assert.equal(raw('read', { path: '/C:/p/a' }, { path: '/C:/p/a' }), 'Read');
+});
+
+test('a Gemini search checks every filter in its arguments, and asks when it cannot see them', () => {
+  const where = process.cwd().replace(/\\/g, '/');
+  const search = (rawInput) => ({ name: 'x', kind: 'search', locations: [{ path: '/' + where }], rawInput });
+  const allowed = (call) => { const [tool, input] = read(call); return decide(tool, input, { mode: 'ask', cwd: process.cwd(), allowed: new Set() }).allow; };
+  const here = where.toUpperCase() + '/';
+  assert.equal(allowed(search({ Path: here, Include: '*.cs' })), true); // the location repeated, in other spelling
+  assert.equal(allowed(search({ Path: where, Include: '../../*' })), false);
+  assert.equal(allowed(search({ Path: where, Include: 'C:/Users/**' })), false);
+  assert.equal(allowed(search({ Path: where, Includes: ['*.cs', '../x'] })), false);
+  assert.equal(allowed(search({ Path: where, opts: { deep: { f: '..\\..\\*' } } })), false);
+  assert.equal(allowed(search({ Path: where, Query: 'C:/Windows' })), false); // text that looks like a path asks too
+  assert.equal(allowed(search(undefined)), false);
+  assert.equal(allowed(search({})), false);
 });

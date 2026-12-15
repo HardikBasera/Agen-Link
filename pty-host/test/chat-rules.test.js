@@ -118,3 +118,14 @@ test('a search pattern cannot reach outside the project, and odd tool input does
   assert.equal(at('Grep', { pattern: 'x', glob: '../../*' }), false);
   assert.equal(typeof labels.describe('mcp__agenlink__agen_manage_asset', { action: 'constructor' }).text(1, true), 'string');
 });
+
+test('a search filter may be a list, and every entry must stay inside the project', () => {
+  const at = (tool, input) => decide(tool, input, { mode: 'ask', cwd: process.cwd(), allowed: new Set() }).allow;
+  assert.equal(at('Grep', { path: '.', glob: ['*.cs', 'Assets/**'] }), true);
+  assert.equal(at('Grep', { path: '.', glob: ['*.cs', '../x'] }), false);
+  assert.equal(at('Grep', { path: '.', glob: ['*.cs', 'C:/Users/**'] }), false);
+  assert.equal(at('Grep', { path: '.', glob: ['*.cs', 5] }), false);
+  assert.equal(at('Grep', { path: '.', glob: 5 }), false);
+  assert.equal(at('Glob', { pattern: ['*.cs', '../x'] }), false);
+  assert.equal(at('Glob', { pattern: ['*.cs'] }), true);
+});

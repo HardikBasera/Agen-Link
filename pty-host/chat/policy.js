@@ -126,8 +126,10 @@ function describe(tool, input, cwd) {
 function safe(tool, input, cwd) {
   if (INTERNAL.has(tool)) return true;
   if (READERS.has(tool)) {
-    const pattern = String((tool === 'Glob' ? input.pattern : input.glob) || '');
-    return inside(cwd, input.file_path || input.path || '.') && !path.win32.isAbsolute(pattern) && !/(^|[\\/{,])\.\.([\\/]|$)/.test(pattern);
+    // A filter may be one text or a list; every entry must stay inside the project, and anything that is not text does not pass.
+    const filters = [tool === 'Glob' ? input.pattern : input.glob].flat();
+    const fine = (f) => f == null || (typeof f === 'string' && !path.win32.isAbsolute(f) && !/(^|[\\/{,])\.\.([\\/]|$)/.test(f));
+    return inside(cwd, input.file_path || input.path || '.') && filters.every(fine);
   }
   const mine = ours(tool);
   if (!mine) return false;

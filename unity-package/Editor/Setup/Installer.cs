@@ -1,0 +1,270 @@
+using System;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using AgenLink.Cli;
+
+namespace AgenLink.Setup
+{
+    /// <summary>
+    /// Runs install and update scripts as separate, hidden PowerShell processes, so a script recompile can't stop them.
+    /// Each program has one run folder, %LOCALAPPDATA%\AgenLink\setup\&lt;program&gt;\, holding run.ps1, log.txt,
+    /// exit.txt and pid.txt (process id and start time). Nothing is kept in memory: <see cref="Check"/> reads the
+    /// folder, so it gives the same answer after a recompile and in a second open Editor.
+    /// </summary>
+    internal static class Installer
+    {
+        public enum State { Idle, Running, Done, Failed }
+
+        /// <summary>Agen-Link's folder for programs it installs. Replaced in tests, which never touch the real one.</summary>
+        internal static string Root =
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgenLink");
+
+        /// <summary>Whether a program can be found now. Replaced in tests.</summary>
+        internal static Func<Program, bool> IsFound = FindProgram;
+
+        private const string LockName = "start.lock";
+
+        /// <summary>
+        /// Starts <paramref name="r"/>'s script for <paramref name="p"/>. Does nothing while a run for it is going,
+        /// also one started by another Editor. Takes well under half a second.
+        /// </summary>
+        public static void Start(Program p, Recipe r)
+        {
+            if (r == null || r.Script == null) throw new ArgumentException("This recipe has no script to run.", nameof(r));
+            string folder = RunFolder(p);
+            Directory.CreateDirectory(folder);
+
+            FileStream gate;
+            try
+            {
+                gate = new FileStream(Path.Combine(folder, LockName), FileMode.OpenOrCreate, FileAccess.ReadWrite,
+                    FileShare.None, 1, FileOptions.DeleteOnClose);
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                return;   // another Editor is starting this run right now, or just finished starting it
+            }
+
+            using (gate)
+            {
+                if (Check(p) == State.Running) return;
+
+                foreach (string file in Directory.GetFiles(folder))
+                    if (!string.Equals(Path.GetFileName(file), LockName, StringComparison.OrdinalIgnoreCase))
+                        File.Delete(file);
+
+                string script = Path.Combine(folder, "run.ps1");
+                // Windows PowerShell 5.1 reads a file without a byte order mark in the local code page, which
+                // would mangle paths with ö or Hindi letters in them.
+                File.WriteAllText(script, Wrap(r.Script), new UTF8Encoding(true));
+
+                var start = new ProcessStartInfo
+                {
+                    FileName = PowerShellExe(),
+                    Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\"",
+                    WorkingDirectory = folder,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                // Unity keeps the PATH it started with; the run must see programs installed since then.
+                start.EnvironmentVariables["PATH"] = ProgramFinder.FreshPath();
+                // A PSModulePath inherited from PowerShell 7 hides Windows PowerShell's own commands, such as
+                // Get-FileHash. Without one, Windows PowerShell uses its default folders.
+                start.EnvironmentVariables.Remove("PSModulePath");
+
+                using (System.Diagnostics.Process process = System.Diagnostics.Process.Start(start))
+                {
+                    long started = process.StartTime.ToUniversalTime().Ticks;
+                    File.WriteAllText(Path.Combine(folder, "pid.txt"),
+                        process.Id.ToString(CultureInfo.InvariantCulture) + " " + started.ToString(CultureInfo.InvariantCulture));
+                }
+            }
+        }
+
+        /// <summary>
+        /// How the last run for <paramref name="p"/> went, from its files alone. Done only when the script ended with
+        /// 0 and the program is found; a run whose process is gone without an exit code failed.
+        /// </summary>
+        public static State Check(Program p)
+        {
+            string folder = RunFolder(p);
+            if (ReadExitCode(folder, out int code)) return Ended(p, code);
+
+            string pid = ReadText(Path.Combine(folder, "pid.txt"));
+            if (pid == null) return State.Idle;
+            if (IsAlive(pid)) return State.Running;
+
+            // The script writes its exit code just before it ends, so look once more before calling it lost.
+            return ReadExitCode(folder, out code) ? Ended(p, code) : State.Failed;
+        }
+
+        /// <summary>What the last run for <paramref name="p"/> printed, for the Details view. Empty when none.</summary>
+        public static string Log(Program p)
+        {
+            string folder = RunFolder(p);
+            string log = ReadText(Path.Combine(folder, "log.txt")) ?? "";
+            if (ReadExitCode(folder, out int code) && code == 0 && !IsFound(p))
+            {
+                if (log.Length > 0 && !log.EndsWith("\n")) log += Environment.NewLine;
+                log += "The install finished, but Agen-Link can't find " + Recipes.NameOf(p) +
+                       ". Try again, or install it from its download page.";
+            }
+            return log;
+        }
+
+        /// <summary>
+        /// <paramref name="current"/> with <paramref name="folder"/> added at the end, every existing entry kept
+        /// exactly as it is, including unexpanded %VARS% and empty entries. Unchanged when the folder is already
+        /// there, compared ignoring case, spaces around it and a trailing backslash, before and after expanding.
+        /// The PATH script in <see cref="Recipes.AddToUserPath"/> follows the same rule.
+        /// </summary>
+        internal static string AddToPath(string current, string folder)
+        {
+            current = current ?? "";
+            string wanted = Normalize(folder);
+            foreach (string entry in current.Split(';'))
+            {
+                if (Normalize(entry) == wanted || Normalize(Environment.ExpandEnvironmentVariables(entry)) == wanted)
+                    return current;
+            }
+            if (current.Length == 0) return folder;
+            return current.EndsWith(";") ? current + folder : current + ";" + folder;
+        }
+
+        private static string Normalize(string entry) => entry.Trim().TrimEnd('\\').ToLowerInvariant();
+
+        private static State Ended(Program p, int code) => code == 0 && IsFound(p) ? State.Done : State.Failed;
+
+        private static string RunFolder(Program p) => Path.Combine(Root, "setup", p.ToString());
+
+        private static string PowerShellExe()
+        {
+            string exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
+                "WindowsPowerShell", "v1.0", "powershell.exe");
+            return File.Exists(exe) ? exe : "powershell.exe";
+        }
+
+        /// <summary>
+        /// The recipe inside a frame that turns TLS 1.2 on, writes everything to log.txt and the exit code to
+        /// exit.txt, and gives recipes Save-File, Save-Script, Invoke-Native and Invoke-Script. $here is the run
+        /// folder. Any error ends the run as failed.
+        /// </summary>
+        private static string Wrap(string recipe)
+        {
+            return @"$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$here = $PSScriptRoot
+$log = Join-Path $here 'log.txt'
+function Write-Log([string]$text) { Add-Content -LiteralPath $log -Value $text -Encoding UTF8 }
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
+try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
+
+function Save-File([string]$url, [string]$file) {
+    Write-Log ('Downloading ' + $url)
+    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $file
+}
+
+# Downloads an install script to a file. A web page in its place, such as a sign-in or error page, is not a script.
+function Save-Script([string]$url, [string]$file) {
+    Save-File $url $file
+    $text = [IO.File]::ReadAllText($file)
+    if ($text.TrimStart().StartsWith('<')) { throw ('The address gave a web page, not an install script: ' + $url) }
+}
+
+# Runs a program, logs what it prints, and fails when it ends with an error code.
+function Invoke-Native([string]$exe, [string[]]$arguments) {
+    $ErrorActionPreference = 'Continue'
+    & $exe @arguments 2>&1 | ForEach-Object { Write-Log ([string]$_) }
+    if ($LASTEXITCODE -ne 0) { throw ('{0} ended with code {1}.' -f [IO.Path]::GetFileName($exe), $LASTEXITCODE) }
+}
+
+# Runs a downloaded script in its own PowerShell, so its exit or errors can't end this one early.
+function Invoke-Script([string]$file) {
+    $quoted = $file -replace '[''‘’‚‛]', '$0$0'
+    $command = ""`$ProgressPreference = 'SilentlyContinue'; & '"" + $quoted + ""'; exit `$LASTEXITCODE""
+    Invoke-Native (Join-Path $PSHOME 'powershell.exe') @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $command)
+}
+
+$code = 1
+try {
+    & {
+" + recipe + @"
+    } *>&1 | ForEach-Object { Write-Log ([string]$_) }
+    $code = 0
+} catch {
+    Write-Log ('Failed: ' + $_.Exception.Message)
+}
+Set-Content -LiteralPath (Join-Path $here 'exit.txt') -Value $code -Encoding ASCII
+exit $code
+";
+        }
+
+        private static bool ReadExitCode(string folder, out int code)
+        {
+            code = 0;
+            string text = ReadText(Path.Combine(folder, "exit.txt"));
+            return text != null && int.TryParse(text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out code);
+        }
+
+        /// <summary>Whether the process in pid.txt still runs: the same id and the same start time.</summary>
+        private static bool IsAlive(string pidText)
+        {
+            string[] parts = pidText.Trim().Split(' ');
+            if (parts.Length != 2
+                || !int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int id)
+                || !long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out long started))
+                return false;
+            try
+            {
+                using (System.Diagnostics.Process process = System.Diagnostics.Process.GetProcessById(id))
+                {
+                    // Windows reuses process ids, so only the start time proves it is still our run.
+                    return !process.HasExited && process.StartTime.ToUniversalTime().Ticks == started;
+                }
+            }
+            catch
+            {
+                return false;   // gone, or not ours to look at
+            }
+        }
+
+        /// <summary>A whole text file, read while the script may still be writing it. Null when it can't be read.</summary>
+        private static string ReadText(string path)
+        {
+            try
+            {
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var reader = new StreamReader(stream, Encoding.UTF8, true))
+                    return reader.ReadToEnd();
+            }
+            catch (IOException) { return null; }   // missing, or its folder is
+            catch (UnauthorizedAccessException) { return null; }
+        }
+
+        /// <summary>
+        /// The private Node folder, then ProgramFinder, for Node; the Cli providers for the three AIs; GitIntegration's
+        /// lookup for GitHub.
+        /// </summary>
+        private static bool FindProgram(Program p)
+        {
+            switch (p)
+            {
+                case Program.Node:
+                    if (File.Exists(Path.Combine(Root, "node", Recipes.NodeVersion, "node.exe"))) return true;
+                    return ProgramFinder.Find("node.exe",
+                        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs")) != null;
+                case Program.GitHub:
+                    string gh = GitIntegration.GhExePath();
+                    return Path.IsPathRooted(gh) && File.Exists(gh);
+                default:
+                    string id = p == Program.Claude ? "claude" : p == Program.Codex ? "codex" : "antigravity";
+                    CliProvider provider = CliRegistry.Find(id);
+                    if (provider == null) return false;
+                    try { return File.Exists(provider.ResolveExe()); }
+                    catch { return false; }   // not installed
+            }
+        }
+    }
+}

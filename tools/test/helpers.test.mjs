@@ -134,3 +134,16 @@ test('the shipped folder has no node_modules, no .pdb files and stays small', ()
   const total = files.reduce((n, f) => n + fs.statSync(f).size, 0);
   assert.ok(total < 3 * 1024 * 1024, `Helpers~ is ${total} bytes, limit is 3 MB`);
 });
+
+test('every expected file is in the shipped folder, stored byte for byte', () => {
+  const expected = [
+    '.gitattributes', 'pty-host/package.json',
+    'mcp-server/index.cjs', 'mcp-server/THIRD-PARTY-NOTICES.txt',
+    'pty-host/index.js', 'pty-host/chat.js', 'pty-host/conpty_console_list_agent.js', 'pty-host/worker/conoutSocketWorker.js',
+    'pty-host/THIRD-PARTY-NOTICES.txt',
+    ...['x64', 'arm64'].flatMap((a) => ['conpty.node', 'conpty_console_list.node'].map((f) => `pty-host/prebuilds/win32-${a}/${f}`)),
+  ];
+  assert.equal(expected.length, 13);
+  for (const f of expected) assert.ok(fs.existsSync(path.join(shipped, f)), `missing from Helpers~: ${f}`);
+  assert.match(fs.readFileSync(path.join(shipped, '.gitattributes'), 'utf8'), /^\* -text$/m);
+});

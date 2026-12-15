@@ -21,7 +21,9 @@ import { fileURLToPath } from 'node:url';
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const mcpDir = path.join(repo, 'mcp-server');
 const ptyDir = path.join(repo, 'pty-host');
-const outDir = path.join(repo, 'unity-package', 'Helpers~');
+const finalDir = path.join(repo, 'unity-package', 'Helpers~');
+// Built beside the real folder and swapped in at the end, so a failed build never leaves Helpers~ half deleted.
+const outDir = path.join(repo, 'unity-package', 'Helpers-building~');
 const esbuild = createRequire(import.meta.url)('esbuild');
 
 // Bundles one entry file into one CommonJS file. Returns the folders of the npm packages
@@ -67,13 +69,14 @@ function writeNotices(file, packageDirs) {
       : 'NO LICENSE FILE IN PACKAGE';
     text += `\n${rule}\n${info.name} ${info.version} (${info.license})\n${rule}\n${body}\n`;
   }
-  if (missing.length > 0) console.warn('  no licence file for:', missing.join(', '));
+  if (missing.length > 0) throw new Error(`no licence text for bundled package: ${missing.join(', ')}`);
   // Same bytes on every machine, whatever line endings the packages use.
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, text.replace(/\r\n/g, '\n'));
 }
 
 fs.rmSync(outDir, { recursive: true, force: true });
+try {
 
 // The folder is stored byte for byte: CRLF conversion on checkout would change the
 // bundle and break the "committed build is in sync" check in CI.
@@ -112,4 +115,10 @@ fs.writeFileSync(
   JSON.stringify({ name: 'agen-link-pty-host', private: true, type: 'commonjs' }, null, 2) + '\n',
 );
 writeNotices(path.join(ptyOut, 'THIRD-PARTY-NOTICES.txt'), ptyPackages);
-console.log('done:', outDir);
+} catch (e) {
+  fs.rmSync(outDir, { recursive: true, force: true });
+  throw e;
+}
+fs.rmSync(finalDir, { recursive: true, force: true });
+fs.renameSync(outDir, finalDir);
+console.log('done:', finalDir);

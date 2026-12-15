@@ -91,7 +91,9 @@ function describe(tool, input, cwd) {
   if (tool === 'Patch') return describePatch(input, cwd);
   if (READERS.has(tool)) {
     const p = input.file_path || input.path || 'another folder';
-    return { key: 'read:' + p, title: 'Look outside your project?', detail: `wants to look at ${p}.`, code: '' };
+    const filters = filtersOf(tool, input);
+    // The key holds the tool, the place and every filter, so "allow for this chat" covers only this exact request.
+    return { key: JSON.stringify([tool, p, filters]), title: 'Look outside your project?', detail: `wants to look at ${p}.`, code: clip(filters.map((f) => (typeof f === 'string' ? f : JSON.stringify(f))).join('\n')) };
   }
   if (tool === 'Bash' || tool === 'PowerShell') {
     return { key: 'cmd:' + input.command, title: 'Run a command?', detail: 'wants to run a command on your computer' + (input.description ? `: ${input.description}` : '.'), code: clip(input.command) };
@@ -123,13 +125,42 @@ function describe(tool, input, cwd) {
   return { key: 'tool:' + tool, title: `Use ${shown}?`, detail: "wants to use a tool that Agen-Link doesn't know.", code: clip(JSON.stringify(input, null, 2)) };
 }
 
+const MAX_COMBINATIONS = 64;
+/** The filters of a search: Grep's "glob" or Glob's "pattern", each one a text or a list of texts. */
+const filtersOf = (tool, input) => [tool === 'Glob' ? input.pattern : input.glob].flat().filter((f) => f != null);
+
+/**
+ * True only for a search filter that cannot match anything outside the project once its braces are expanded.
+ * It judges what the filter matches, not how it is spelled; whatever it cannot be sure of asks.
+ */
+function staysInside(filter) {
+  if (typeof filter !== 'string') return false;
+  const f = filter.startsWith('!') ? filter.slice(1) : filter; // "!" leaves files out
+  if (/[\[\]():~\u0000-\u001f\u007f]/.test(f)) return false;
+  // One level of {a,b}: split into fixed parts and option lists, then expand every combination.
+  const parts = [];
+  let text = '', options = null;
+  for (const ch of f) {
+    if (ch === '{') { if (options) return false; parts.push([text]); text = ''; options = []; }
+    else if (ch === '}') { if (!options) return false; options.push(text); parts.push(options); text = ''; options = null; }
+    else if (ch === ',' && options) { options.push(text); text = ''; }
+    else text += ch;
+  }
+  if (options) return false;
+  parts.push([text]);
+  let all = [''];
+  for (const opts of parts) {
+    if (all.length * opts.length > MAX_COMBINATIONS) return false;
+    all = all.flatMap((a) => opts.map((o) => a + o));
+  }
+  // A backslash can be a separator or an escape, so ".." is looked for as written and with every backslash removed.
+  return all.every((x) => !/^[\\/]/.test(x) && !x.includes('..') && !x.replace(/\\/g, '').includes('..'));
+}
+
 function safe(tool, input, cwd) {
   if (INTERNAL.has(tool)) return true;
   if (READERS.has(tool)) {
-    // A filter may be one text or a list; every entry must stay inside the project, and anything that is not text does not pass.
-    const filters = [tool === 'Glob' ? input.pattern : input.glob].flat();
-    const fine = (f) => f == null || (typeof f === 'string' && !path.win32.isAbsolute(f) && !/(^|[\\/{,])\.\.([\\/]|$)/.test(f));
-    return inside(cwd, input.file_path || input.path || '.') && filters.every(fine);
+    return inside(cwd, input.file_path || input.path || '.') && filtersOf(tool, input).every(staysInside);
   }
   const mine = ours(tool);
   if (!mine) return false;
@@ -157,4 +188,4 @@ function decide(tool, input, { mode, cwd, allowed, judge }) {
   return { allow: (!!d.key && allowed.has(d.key)) || (!!judge && mode === 'auto' && routine(tool, input, cwd)), ...d };
 }
 
-module.exports = { decide, ours, inside, SERVER, GOES_AHEAD };
+module.exports = { decide, staysInside, ours, inside, SERVER, GOES_AHEAD };

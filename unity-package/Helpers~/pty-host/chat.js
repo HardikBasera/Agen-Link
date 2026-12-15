@@ -156,7 +156,8 @@ ${c.diff || ""}`).join("\n\n"))
       if (tool === "Patch") return describePatch(input, cwd);
       if (READERS.has(tool)) {
         const p = input.file_path || input.path || "another folder";
-        return { key: "read:" + p, title: "Look outside your project?", detail: `wants to look at ${p}.`, code: "" };
+        const filters = filtersOf(tool, input);
+        return { key: JSON.stringify([tool, p, filters]), title: "Look outside your project?", detail: `wants to look at ${p}.`, code: clip(filters.map((f) => typeof f === "string" ? f : JSON.stringify(f)).join("\n")) };
       }
       if (tool === "Bash" || tool === "PowerShell") {
         return { key: "cmd:" + input.command, title: "Run a command?", detail: "wants to run a command on your computer" + (input.description ? `: ${input.description}` : "."), code: clip(input.command) };
@@ -189,12 +190,44 @@ ${c.diff || ""}`).join("\n\n"))
       const shown = tool.replace(/^mcp__/, "").replace(/__/g, " / ");
       return { key: "tool:" + tool, title: `Use ${shown}?`, detail: "wants to use a tool that Agen-Link doesn't know.", code: clip(JSON.stringify(input, null, 2)) };
     }
+    var MAX_COMBINATIONS = 64;
+    var filtersOf = (tool, input) => [tool === "Glob" ? input.pattern : input.glob].flat().filter((f) => f != null);
+    function staysInside(filter) {
+      if (typeof filter !== "string") return false;
+      const f = filter.startsWith("!") ? filter.slice(1) : filter;
+      if (/[\[\]():~\u0000-\u001f\u007f]/.test(f)) return false;
+      const parts = [];
+      let text = "", options = null;
+      for (const ch of f) {
+        if (ch === "{") {
+          if (options) return false;
+          parts.push([text]);
+          text = "";
+          options = [];
+        } else if (ch === "}") {
+          if (!options) return false;
+          options.push(text);
+          parts.push(options);
+          text = "";
+          options = null;
+        } else if (ch === "," && options) {
+          options.push(text);
+          text = "";
+        } else text += ch;
+      }
+      if (options) return false;
+      parts.push([text]);
+      let all = [""];
+      for (const opts of parts) {
+        if (all.length * opts.length > MAX_COMBINATIONS) return false;
+        all = all.flatMap((a) => opts.map((o) => a + o));
+      }
+      return all.every((x) => !/^[\\/]/.test(x) && !x.includes("..") && !x.replace(/\\/g, "").includes(".."));
+    }
     function safe(tool, input, cwd) {
       if (INTERNAL.has(tool)) return true;
       if (READERS.has(tool)) {
-        const filters = [tool === "Glob" ? input.pattern : input.glob].flat();
-        const fine = (f) => f == null || typeof f === "string" && !path.win32.isAbsolute(f) && !/(^|[\\/{,])\.\.([\\/]|$)/.test(f);
-        return inside(cwd, input.file_path || input.path || ".") && filters.every(fine);
+        return inside(cwd, input.file_path || input.path || ".") && filtersOf(tool, input).every(staysInside);
       }
       const mine = ours(tool);
       if (!mine) return false;
@@ -212,7 +245,7 @@ ${c.diff || ""}`).join("\n\n"))
       const d = describe(tool, input, cwd);
       return { allow: !!d.key && allowed.has(d.key) || !!judge && mode === "auto" && routine(tool, input, cwd), ...d };
     }
-    module2.exports = { decide, ours, inside, SERVER, GOES_AHEAD };
+    module2.exports = { decide, staysInside, ours, inside, SERVER, GOES_AHEAD };
   }
 });
 

@@ -129,3 +129,26 @@ test('a search filter may be a list, and every entry must stay inside the projec
   assert.equal(at('Glob', { pattern: ['*.cs', '../x'] }), false);
   assert.equal(at('Glob', { pattern: ['*.cs'] }), true);
 });
+
+test('staysInside is true only for filters that cannot reach outside once braces are expanded', () => {
+  const { staysInside } = require('../chat/policy');
+  for (const f of ['*.cs', 'Assets/**/*.cs', '**/*.{cs,shader}', '{*.cs,*.js}', '!*.meta', 'Assets\\**\\*.cs']) assert.equal(staysInside(f), true, f);
+  const many = '{' + Array.from({ length: 33 }, (_, i) => 'a' + i).join(',') + '}{x,y}'; // 66 combinations
+  for (const f of ['../x', 'a/../b', 'C:/Users/**', '{C:/Users/**,x}', '.{.,x}/a', '{.,x}./a', '.\\./a', '/etc/*', '{/etc,x}/*', '!../x',
+    '~/x', '[.][.]/x', '@(..)/x', '{a,{b,c}}', '{a', 'a}', many, null, {}, undefined, 5, 'a\u0001b']) assert.equal(staysInside(f), false, String(f));
+  assert.equal(staysInside('{' + Array.from({ length: 32 }, (_, i) => 'a' + i).join(',') + '}{x,y}'), true); // exactly 64
+});
+
+test('"allow for this chat" on a search covers only that exact request', () => {
+  const first = { path: 'Assets', glob: 'odd[1]' };
+  const d = ask('Grep', first);
+  assert.equal(d.allow, false);
+  assert.match(d.code, /odd\[1\]/);
+  const allowed = new Set([d.key]);
+  const again = (tool, input) => ask(tool, input, { allowed }).allow;
+  assert.equal(again('Grep', { path: 'Assets', glob: 'odd[1]' }), true);
+  assert.equal(again('Grep', { path: 'Assets', glob: 'odd[2]' }), false);
+  assert.equal(again('Grep', { path: 'Assets', glob: ['odd[1]', 'x[1]'] }), false);
+  assert.equal(again('Glob', { path: 'Assets', pattern: 'odd[1]' }), false);
+  assert.equal(ask('Read', { file_path: '../x.txt' }).code, ''); // no filters: the card looks as before
+});

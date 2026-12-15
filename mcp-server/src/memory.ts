@@ -22,7 +22,7 @@ interface MemoryEntry {
 // LAST Unity-started project — if the user runs agy standalone in some other folder, that stale root
 // must not receive this session's memory. cwd is the CLI's launch dir (the real project), so fall back
 // to it whenever cwd is outside the env root.
-const projectRoot = (): string => {
+export const projectRoot = (): string => {
   const env = process.env.AGEN_LINK_PROJECT_ROOT;
   const cwd = process.cwd();
   if (!env) return cwd;

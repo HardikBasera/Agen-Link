@@ -56,8 +56,8 @@ namespace AgenLink.Cli
         {
             try
             {
-                if (ConfigBuilder.WriteAntigravityMcpConfig()) LaunchDiagnostics.McpFailure = null;
-                else TerminalConfigBuilder.ReportMcpFailure(HelperStore.Problem);
+                if (ConfigBuilder.WriteAntigravityMcpConfig(out string problem)) LaunchDiagnostics.McpFailure = null;
+                else TerminalConfigBuilder.ReportMcpFailure(problem);
             }
             catch (Exception e) { TerminalConfigBuilder.ReportMcpFailure(e.Message); }
             return new List<string>();
@@ -81,7 +81,7 @@ namespace AgenLink.Cli
                     ["args"] = new JArray(server.Replace("\\", "/")),
                     ["env"] = new JObject
                     {
-                        ["AGEN_LINK_PORT"] = BridgeSettings.Port.ToString(),
+                        ["AGEN_LINK_PORT"] = BridgeSettings.SessionPort.ToString(),
                         ["AGEN_LINK_PROJECT_ROOT"] = ConfigBuilder.ProjectRoot().Replace("\\", "/"),
                         ["AGEN_LINK_CLI"] = Id,
                     },

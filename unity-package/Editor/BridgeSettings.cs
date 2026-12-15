@@ -20,6 +20,24 @@ namespace AgenLink
             set => EditorPrefs.SetInt(PortKey, value);
         }
 
+        private const string SessionPortKey = "AgenLink.Bridge.SessionPort";
+
+        /// <summary>
+        /// The port this Editor's bridge uses, chosen once per Editor session (see BridgeServer.ChoosePort) and kept
+        /// through recompiles. <see cref="Port"/> until it is chosen. Every AI config must get this one, not the setting.
+        /// </summary>
+        public static int SessionPort
+        {
+            get { int port = SessionState.GetInt(SessionPortKey, 0); return port > 0 ? port : Port; }
+            set => SessionState.SetInt(SessionPortKey, value);
+        }
+
+        /// <summary>Whether this Editor session has chosen its port yet.</summary>
+        public static bool SessionPortChosen => SessionState.GetInt(SessionPortKey, 0) > 0;
+
+        /// <summary>Forget the session's port, so the next bridge start chooses again from the setting.</summary>
+        public static void ForgetSessionPort() => SessionState.EraseInt(SessionPortKey);
+
         // ----- GitHub backup (per-machine; repo identity is shown back to the user before every push) -----
         public static string GitHubOwner
         {

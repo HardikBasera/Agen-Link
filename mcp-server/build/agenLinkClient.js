@@ -1,5 +1,6 @@
 import net from "node:net";
 import { randomUUID } from "node:crypto";
+import { projectRoot } from "./memory.js";
 const CONNECT_BUDGET_MS = 10000;
 const CONNECT_BACKOFFS_MS = [250, 500, 1000, 2000];
 /**
@@ -102,6 +103,7 @@ export function agenLinkRequest(port, command, params = {}, timeoutMs = 15000) {
                 "domain reload (a recompile after a script change). The bridge restarts within a few seconds; " +
                 "call the tool again — do not switch to another approach.")));
         });
-        socket.write(JSON.stringify({ id, command, params }) + "\n");
+        // The project folder lets the Editor refuse a request meant for another open Unity project.
+        socket.write(JSON.stringify({ id, command, params, project: projectRoot() }) + "\n");
     }));
 }

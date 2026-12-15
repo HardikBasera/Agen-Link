@@ -38,7 +38,7 @@ namespace AgenLink
             if (!FindMcpServer(out string node, out string mcpPath)) throw new Exception(HelperStore.Problem);
 
             string jsonPath = mcpPath.Replace("\\", "/");
-            int port = BridgeSettings.Port;
+            int port = BridgeSettings.SessionPort;
             string root = ProjectRoot().Replace("\\", "/");
             // AGEN_LINK_PROJECT_ROOT + AGEN_LINK_CLI let the MCP server's memory tools locate the
             // shared store and tag who wrote each note. Same env goes to the Antigravity config below.
@@ -71,19 +71,25 @@ namespace AgenLink
         /// HOME-level <c>~/.gemini/config/mcp_config.json</c> (project-local config is unreliable). We merge
         /// our `agenlink` server in, preserving any other servers, and rewrite it on each Start so the port /
         /// project root stay current. agy auto-loads the project's AGENTS.md natively, so no context wiring is
-        /// needed here. Returns false (without wiring anything) if the MCP server isn't built — agy still
-        /// launches, just without Unity awareness — so the caller can surface that loudly; true on success.
+        /// needed here. Returns false (without wiring anything) if the MCP server isn't built or the file can't
+        /// be read — agy still launches, just without Unity awareness — so the caller can surface that loudly;
+        /// true on success.
         /// </summary>
-        public static bool WriteAntigravityMcpConfig()
-        {
-            if (!FindMcpServer(out string node, out string mcpPath)) return false;
+        public static bool WriteAntigravityMcpConfig() => WriteAntigravityMcpConfig(out _);
 
+        /// <summary>As above; <paramref name="problem"/> says in plain words why nothing was wired when it returns false.</summary>
+        public static bool WriteAntigravityMcpConfig(out string problem)
+        {
             string home = Cli.CliProvider.SpecialFolder(Environment.SpecialFolder.UserProfile);
             // agy kept its Gemini-CLI predecessor's ".gemini" directory — this path is correct, don't "fix" it.
             string dir = Path.Combine(home, ".gemini", "config");
             Directory.CreateDirectory(dir);
             string cfgPath = Path.Combine(dir, "mcp_config.json");
 
+            // The file is shared with the user's own Gemini setup and lists their other MCP servers. If it can't be
+            // read, writing ours would wipe theirs, so leave it exactly as it is and say which file it is.
+            string unreadable = "Gemini's settings file " + cfgPath + " could not be read, so it was left unchanged. " +
+                                "Fix or delete that file, then restart the session.";
             JObject cfg;
             try
             {
@@ -91,22 +97,27 @@ namespace AgenLink
                     ? JObject.Parse(File.ReadAllText(cfgPath))
                     : new JObject();
             }
-            catch { cfg = new JObject(); } // corrupt/partial file — start fresh rather than fail the launch
+            catch { problem = unreadable; return false; }
 
-            if (!(cfg["mcpServers"] is JObject servers)) { servers = new JObject(); cfg["mcpServers"] = servers; }
+            JObject servers;
+            if (cfg["mcpServers"] == null || cfg["mcpServers"].Type == JTokenType.Null) cfg["mcpServers"] = servers = new JObject();
+            else if ((servers = cfg["mcpServers"] as JObject) == null) { problem = unreadable; return false; }
+
+            if (!FindMcpServer(out string node, out string mcpPath)) { problem = HelperStore.Problem; return false; }
             servers["agenlink"] = new JObject
             {
                 ["command"] = node,
                 ["args"] = new JArray(mcpPath.Replace("\\", "/")),
                 ["env"] = new JObject
                 {
-                    ["AGEN_LINK_PORT"] = BridgeSettings.Port.ToString(),
+                    ["AGEN_LINK_PORT"] = BridgeSettings.SessionPort.ToString(),
                     ["AGEN_LINK_PROJECT_ROOT"] = ProjectRoot().Replace("\\", "/"),
                     ["AGEN_LINK_CLI"] = "antigravity",
                 },
             };
 
             File.WriteAllText(cfgPath, cfg.ToString(Newtonsoft.Json.Formatting.Indented), new UTF8Encoding(false));
+            problem = null;
             return true;
         }
 

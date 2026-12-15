@@ -135,7 +135,7 @@ namespace AgenLink.Cli
                 Add(args, prefix + "env", Toml.InlineTable(
                     // AGEN_LINK_PROJECT_ROOT + AGEN_LINK_CLI let the MCP server's memory tools locate
                     // the shared store and tag who wrote each note.
-                    new KeyValuePair<string, string>("AGEN_LINK_PORT", BridgeSettings.Port.ToString()),
+                    new KeyValuePair<string, string>("AGEN_LINK_PORT", BridgeSettings.SessionPort.ToString()),
                     new KeyValuePair<string, string>("AGEN_LINK_PROJECT_ROOT", ConfigBuilder.ProjectRoot().Replace("\\", "/")),
                     new KeyValuePair<string, string>("AGEN_LINK_CLI", Id)));
                 Add(args, prefix + "default_tools_approval_mode", Toml.Str("auto"));

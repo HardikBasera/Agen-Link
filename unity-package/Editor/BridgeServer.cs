@@ -165,6 +165,8 @@ namespace AgenLink
             // listener socket; otherwise each worker fights the main process for the port and logs
             // "Only one usage of each socket address…" after every recompile. Bail out in workers.
             if (AssetDatabase.IsAssetImportWorkerProcess()) return;
+            // Batch mode (builds, CI, test runs) has no AI to serve, and must not take a port from an open Editor.
+            if (Application.isBatchMode) return;
 
             // delayCall ensures EditorPrefs / other statics are ready before we read the port.
             EditorApplication.delayCall += Start;
@@ -189,16 +191,27 @@ namespace AgenLink
             EditorApplication.update += HealthTick;
         }
 
+        /// <summary>A click on "Restart bridge": choose the port again, so a changed Port setting is used.</summary>
         public static void Restart()
         {
             Stop();
+            BridgeSettings.ForgetSessionPort();
             Start();
         }
 
         public static void Start()
         {
             if (_running) return;
-            int port = BridgeSettings.Port;
+            if (Application.isBatchMode || AssetDatabase.IsAssetImportWorkerProcess()) return;
+
+            // Read here, on the main thread: the socket threads answer pings with it and can't call Unity.
+            CommandHandlers.ProjectFolder = ConfigBuilder.ProjectRoot();
+
+            // Chosen once per Editor session. After a recompile the same port is always retried, because a busy
+            // port then is almost always our own socket from the old domain, still being released.
+            if (!BridgeSettings.SessionPortChosen)
+                BridgeSettings.SessionPort = ChoosePort(BridgeSettings.Port, CommandHandlers.ProjectFolder, ProjectAt, IsFree);
+            int port = BridgeSettings.SessionPort;
             try
             {
                 _listener = new TcpListener(IPAddress.Loopback, port);
@@ -281,6 +294,88 @@ namespace AgenLink
                                          "after a domain reload; retrying every few seconds.");
                 }
             }
+        }
+
+        /// <summary>How many ports above the setting are tried when another project's Editor holds it.</summary>
+        internal const int PortSearchRange = 20;
+
+        /// <summary>How long the ping to a busy port may take. Only one port is ever asked, so this bounds the wait.</summary>
+        private const int ProjectAskTimeoutMs = 300;
+
+        /// <summary>
+        /// The port for this Editor session. Two projects open at once used to share one port, so the second
+        /// project's AI could reach the first project's Editor. Keeps <paramref name="wanted"/> when it is free,
+        /// when nobody answers there (busy but silent is our own socket being released, which the health check
+        /// waits out) or when the answer comes from this same project. Moves to the next free port, up to
+        /// <see cref="PortSearchRange"/> higher, when another project answers. An empty answer counts as another
+        /// project: an Editor with Agen-Link 0.4.5 sends no project, so its requests could not be told apart.
+        /// </summary>
+        /// <param name="projectAt">The project folder a port's Editor reports; null when nobody answers.</param>
+        /// <param name="free">Whether a port can be bound right now.</param>
+        internal static int ChoosePort(int wanted, string project, Func<int, string> projectAt, Func<int, bool> free)
+        {
+            if (free(wanted)) return wanted;
+            string owner = projectAt(wanted);
+            if (owner == null || SameFolder(owner, project)) return wanted;
+
+            for (int port = wanted + 1; port <= wanted + PortSearchRange && port < 65536; port++)
+                if (free(port)) return port;
+            return wanted;   // nothing free nearby: keep the setting, so the bind warning names it
+        }
+
+        /// <summary>Whether two paths name the same folder, ignoring case, slash direction and a trailing slash.</summary>
+        internal static bool SameFolder(string a, string b)
+        {
+            if (a == null || b == null) return false;
+            string Norm(string p) => p.Replace('\\', '/').TrimEnd('/');
+            return string.Equals(Norm(a), Norm(b), StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>Whether a port on 127.0.0.1 can be bound right now, tested with the same exclusive bind Start uses.</summary>
+        private static bool IsFree(int port)
+        {
+            var probe = new TcpListener(IPAddress.Loopback, port) { ExclusiveAddressUse = true };
+            try { probe.Start(); return true; }
+            catch { return false; }
+            finally
+            {
+                try { probe.Server.Close(); } catch { /* ignored */ }
+                try { probe.Stop(); } catch { /* ignored */ }
+            }
+        }
+
+        /// <summary>
+        /// Asks the Editor on a port which project it has open, with a ping and a short time limit. Null when nobody
+        /// answers in time; "" when it answers without a project (Agen-Link 0.4.5).
+        /// </summary>
+        private static string ProjectAt(int port)
+        {
+            DateTime deadline = DateTime.UtcNow.AddMilliseconds(ProjectAskTimeoutMs);
+            int Left() => Math.Max(1, (int)(deadline - DateTime.UtcNow).TotalMilliseconds);
+            try
+            {
+                using (var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+                {
+                    DenyHandleInheritance(socket);
+                    IAsyncResult connecting = socket.BeginConnect(IPAddress.Loopback, port, null, null);
+                    if (!connecting.AsyncWaitHandle.WaitOne(Left())) return null;
+                    socket.EndConnect(connecting);
+
+                    socket.Send(Encoding.UTF8.GetBytes("{\"id\":\"agenlink-port-check\",\"command\":\"ping\"}\n"));
+                    var reply = new StringBuilder();
+                    var buffer = new byte[4096];
+                    while (reply.ToString().IndexOf('\n') < 0)
+                    {
+                        if (DateTime.UtcNow >= deadline) return null;
+                        socket.ReceiveTimeout = Left();
+                        int read = socket.Receive(buffer);   // throws when the time is up
+                        if (read <= 0) return null;
+                        reply.Append(Encoding.UTF8.GetString(buffer, 0, read));
+                    }
+                    return Json.TryReadStringField(reply.ToString(), "project", out string project) && project != null ? project : "";
+                }
+            }
+            catch { return null; }
         }
 
         public static void Stop()

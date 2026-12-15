@@ -36654,7 +36654,95 @@ var StdioServerTransport = class {
 
 // src/agenLinkClient.ts
 var import_node_net = __toESM(require("node:net"), 1);
+var import_node_crypto2 = require("node:crypto");
+
+// src/memory.ts
 var import_node_crypto = require("node:crypto");
+var import_node_fs = require("node:fs");
+var import_node_path = require("node:path");
+var projectRoot = () => {
+  const env = process.env.AGEN_LINK_PROJECT_ROOT;
+  const cwd = process.cwd();
+  if (!env) return cwd;
+  const norm = (p) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  return (norm(cwd) + "/").startsWith(norm(env) + "/") ? env : cwd;
+};
+var author = () => process.env.AGEN_LINK_CLI ?? "unknown";
+var memoryDir = () => (0, import_node_path.join)(projectRoot(), "AgenLink~", "memory");
+var storePath = () => (0, import_node_path.join)(memoryDir(), "memory.jsonl");
+function readEntries() {
+  const p = storePath();
+  if (!(0, import_node_fs.existsSync)(p)) return [];
+  const out = [];
+  for (const line of (0, import_node_fs.readFileSync)(p, "utf8").split("\n")) {
+    const s = line.trim();
+    if (!s) continue;
+    try {
+      out.push(JSON.parse(s));
+    } catch {
+    }
+  }
+  return out;
+}
+var memoryTools = [
+  {
+    name: "agen_memory_append",
+    description: "Append a durable note to the SHARED project memory (read by both the Claude and Antigravity CLIs working in this Unity project). Use it for architecture decisions, gotchas, where a system lives, conventions \u2014 anything the other CLI should not have to rediscover. Keep each note focused.",
+    schema: {
+      text: external_exports.string().min(1).describe("The note to remember (a focused fact or decision)."),
+      tags: external_exports.array(external_exports.string()).optional().describe("Optional keywords to aid later search."),
+      scope: external_exports.string().optional().describe("Optional area/system this note is about (e.g. 'combat', 'ui').")
+    },
+    run: async (_port, a) => {
+      (0, import_node_fs.mkdirSync)(memoryDir(), { recursive: true });
+      const entry = {
+        id: (0, import_node_crypto.randomUUID)(),
+        ts: (/* @__PURE__ */ new Date()).toISOString(),
+        author: author(),
+        scope: a.scope ? String(a.scope) : void 0,
+        tags: Array.isArray(a.tags) ? a.tags.map(String) : void 0,
+        text: String(a.text ?? "").slice(0, 8192)
+      };
+      (0, import_node_fs.appendFileSync)(storePath(), JSON.stringify(entry) + "\n", "utf8");
+      return { ok: true, id: entry.id };
+    }
+  },
+  {
+    name: "agen_memory_search",
+    description: "Search the SHARED project memory BEFORE scanning the project. Returns notes (from either CLI) whose text/tags/scope match the query terms, most relevant first. Call this early to reuse prior understanding.",
+    schema: {
+      query: external_exports.string().min(1).describe("Keywords to search for."),
+      limit: external_exports.number().int().positive().max(100).optional().describe("Max results (default 20)."),
+      scope: external_exports.string().optional().describe("Restrict to this scope.")
+    },
+    run: async (_port, a) => {
+      const limit = typeof a.limit === "number" ? a.limit : 20;
+      const scope = a.scope ? String(a.scope) : void 0;
+      const terms = String(a.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+      const results = readEntries().filter((e) => !scope || e.scope === scope).map((e) => {
+        const hay = `${e.text} ${e.tags?.join(" ") ?? ""} ${e.scope ?? ""}`.toLowerCase();
+        return { e, score: terms.reduce((n, t) => n + (hay.includes(t) ? 1 : 0), 0) };
+      }).filter((x) => x.score > 0).sort((x, y) => y.score - x.score || y.e.ts.localeCompare(x.e.ts)).slice(0, limit).map((x) => x.e);
+      return { count: results.length, results };
+    }
+  },
+  {
+    name: "agen_memory_list",
+    description: "List the most recent SHARED project memory notes (newest first), optionally filtered by scope.",
+    schema: {
+      limit: external_exports.number().int().positive().max(200).optional().describe("Max results (default 30)."),
+      scope: external_exports.string().optional().describe("Restrict to this scope.")
+    },
+    run: async (_port, a) => {
+      const limit = typeof a.limit === "number" ? a.limit : 30;
+      const scope = a.scope ? String(a.scope) : void 0;
+      const results = readEntries().filter((e) => !scope || e.scope === scope).slice(-limit).reverse();
+      return { count: results.length, results };
+    }
+  }
+];
+
+// src/agenLinkClient.ts
 var CONNECT_BUDGET_MS = 1e4;
 var CONNECT_BACKOFFS_MS = [250, 500, 1e3, 2e3];
 function connectWithRetry(port, budgetMs = CONNECT_BUDGET_MS) {
@@ -36695,7 +36783,7 @@ function connectWithRetry(port, budgetMs = CONNECT_BUDGET_MS) {
   });
 }
 function agenLinkRequest(port, command, params = {}, timeoutMs = 15e3) {
-  const id = (0, import_node_crypto.randomUUID)();
+  const id = (0, import_node_crypto2.randomUUID)();
   return connectWithRetry(port).then(
     (socket) => new Promise((resolve, reject) => {
       let buffer = "";
@@ -36750,96 +36838,10 @@ function agenLinkRequest(port, command, params = {}, timeoutMs = 15e3) {
           )
         );
       });
-      socket.write(JSON.stringify({ id, command, params }) + "\n");
+      socket.write(JSON.stringify({ id, command, params, project: projectRoot() }) + "\n");
     })
   );
 }
-
-// src/memory.ts
-var import_node_crypto2 = require("node:crypto");
-var import_node_fs = require("node:fs");
-var import_node_path = require("node:path");
-var projectRoot = () => {
-  const env = process.env.AGEN_LINK_PROJECT_ROOT;
-  const cwd = process.cwd();
-  if (!env) return cwd;
-  const norm = (p) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-  return (norm(cwd) + "/").startsWith(norm(env) + "/") ? env : cwd;
-};
-var author = () => process.env.AGEN_LINK_CLI ?? "unknown";
-var memoryDir = () => (0, import_node_path.join)(projectRoot(), "AgenLink~", "memory");
-var storePath = () => (0, import_node_path.join)(memoryDir(), "memory.jsonl");
-function readEntries() {
-  const p = storePath();
-  if (!(0, import_node_fs.existsSync)(p)) return [];
-  const out = [];
-  for (const line of (0, import_node_fs.readFileSync)(p, "utf8").split("\n")) {
-    const s = line.trim();
-    if (!s) continue;
-    try {
-      out.push(JSON.parse(s));
-    } catch {
-    }
-  }
-  return out;
-}
-var memoryTools = [
-  {
-    name: "agen_memory_append",
-    description: "Append a durable note to the SHARED project memory (read by both the Claude and Antigravity CLIs working in this Unity project). Use it for architecture decisions, gotchas, where a system lives, conventions \u2014 anything the other CLI should not have to rediscover. Keep each note focused.",
-    schema: {
-      text: external_exports.string().min(1).describe("The note to remember (a focused fact or decision)."),
-      tags: external_exports.array(external_exports.string()).optional().describe("Optional keywords to aid later search."),
-      scope: external_exports.string().optional().describe("Optional area/system this note is about (e.g. 'combat', 'ui').")
-    },
-    run: async (_port, a) => {
-      (0, import_node_fs.mkdirSync)(memoryDir(), { recursive: true });
-      const entry = {
-        id: (0, import_node_crypto2.randomUUID)(),
-        ts: (/* @__PURE__ */ new Date()).toISOString(),
-        author: author(),
-        scope: a.scope ? String(a.scope) : void 0,
-        tags: Array.isArray(a.tags) ? a.tags.map(String) : void 0,
-        text: String(a.text ?? "").slice(0, 8192)
-      };
-      (0, import_node_fs.appendFileSync)(storePath(), JSON.stringify(entry) + "\n", "utf8");
-      return { ok: true, id: entry.id };
-    }
-  },
-  {
-    name: "agen_memory_search",
-    description: "Search the SHARED project memory BEFORE scanning the project. Returns notes (from either CLI) whose text/tags/scope match the query terms, most relevant first. Call this early to reuse prior understanding.",
-    schema: {
-      query: external_exports.string().min(1).describe("Keywords to search for."),
-      limit: external_exports.number().int().positive().max(100).optional().describe("Max results (default 20)."),
-      scope: external_exports.string().optional().describe("Restrict to this scope.")
-    },
-    run: async (_port, a) => {
-      const limit = typeof a.limit === "number" ? a.limit : 20;
-      const scope = a.scope ? String(a.scope) : void 0;
-      const terms = String(a.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
-      const results = readEntries().filter((e) => !scope || e.scope === scope).map((e) => {
-        const hay = `${e.text} ${e.tags?.join(" ") ?? ""} ${e.scope ?? ""}`.toLowerCase();
-        return { e, score: terms.reduce((n, t) => n + (hay.includes(t) ? 1 : 0), 0) };
-      }).filter((x) => x.score > 0).sort((x, y) => y.score - x.score || y.e.ts.localeCompare(x.e.ts)).slice(0, limit).map((x) => x.e);
-      return { count: results.length, results };
-    }
-  },
-  {
-    name: "agen_memory_list",
-    description: "List the most recent SHARED project memory notes (newest first), optionally filtered by scope.",
-    schema: {
-      limit: external_exports.number().int().positive().max(200).optional().describe("Max results (default 30)."),
-      scope: external_exports.string().optional().describe("Restrict to this scope.")
-    },
-    run: async (_port, a) => {
-      const limit = typeof a.limit === "number" ? a.limit : 30;
-      const scope = a.scope ? String(a.scope) : void 0;
-      const results = readEntries().filter((e) => !scope || e.scope === scope).slice(-limit).reverse();
-      return { count: results.length, results };
-    }
-  }
-];
 
 // src/tools.ts
 var tools = [

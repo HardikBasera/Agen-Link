@@ -227,7 +227,7 @@ namespace AgenLink.Chat.Tests
             var config = AgenLink.Cli.CliRegistry.Find("antigravity").BuildChatConfig();
             StringAssert.Contains("AgenLink", (string)config["home"]);
             StringAssert.DoesNotContain(".gemini", (string)config["home"]);
-            Assert.AreEqual(BridgeSettings.Port.ToString(), (string)config["mcp"]["env"]["AGEN_LINK_PORT"]);
+            Assert.AreEqual(BridgeSettings.SessionPort.ToString(), (string)config["mcp"]["env"]["AGEN_LINK_PORT"]);
             Assert.AreEqual("antigravity", (string)config["mcp"]["env"]["AGEN_LINK_CLI"]);
         }
 

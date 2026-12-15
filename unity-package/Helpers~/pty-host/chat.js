@@ -108,8 +108,12 @@ var require_policy = __commonJS({
         dir = up;
       }
     }
+    var CONTROL = /[\p{Cc}\u2028\u2029]/u;
+    var plain = (p) => typeof p === "string" && p === p.trim() && !p.startsWith("~") && !CONTROL.test(p);
+    var where = (cwd, p) => plain(p) ? path.resolve(cwd, p) : JSON.stringify(p);
+    var nameOf = (cwd, p) => path.basename(plain(p) ? path.resolve(cwd, p) : String(p));
     function inside(root, p) {
-      if (String(p).startsWith("~")) return false;
+      if (!plain(p)) return false;
       const rel = path.relative(real(root), real(path.resolve(root, p)));
       return rel === "" || rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
     }
@@ -118,35 +122,38 @@ var require_policy = __commonJS({
       return s.length > MAX_CODE ? s.slice(0, MAX_CODE) + "\n\u2026 (shortened)" : s;
     };
     var mark = (s, m) => String(s == null ? "" : s).split("\n").map((l) => m + l).join("\n");
+    var relOf = (cwd, p) => path.relative(real(cwd), real(path.resolve(cwd, p))).replace(/\\/g, "/");
+    var dotted = (rel) => /(^|\/)\./.test(rel);
+    var unique = (list) => [...new Set(list)];
     function describeWrite(tool, input, cwd) {
-      const asked = input.file_path || input.notebook_path || ".";
-      const full = path.resolve(cwd, asked);
-      const name = path.basename(full);
-      const within = inside(cwd, asked);
-      const rel = within ? path.relative(real(cwd), real(full)).replace(/\\/g, "/") : full;
-      const folder = path.posix.dirname(rel);
-      const exists = fs.existsSync(full);
+      const paths = [input.file_path, input.notebook_path].filter((p) => p != null);
+      if (!paths.length) paths.push(".");
+      const out = paths.filter((p) => !inside(cwd, p));
+      const rels = out.length ? [] : unique(paths.map((p) => relOf(cwd, p)));
+      const name = nameOf(cwd, paths[0]);
+      const folder = rels.length ? path.posix.dirname(rels[0]) : "";
+      const exists = !out.length && fs.existsSync(path.resolve(cwd, paths[0]));
       const edits = tool === "MultiEdit" ? input.edits || [] : tool === "Edit" ? [input] : null;
       return {
         // Dot folders (.git, .claude) can change what runs later, so "allow for this chat" never covers them.
-        key: within && !/(^|\/)\./.test(rel) ? "files" : "file:" + full.toLowerCase(),
+        key: !out.length && !rels.some(dotted) ? "files" : "file:" + unique(paths.map((p) => where(cwd, p).toLowerCase())).join("|"),
         title: exists ? `Change ${name}?` : `Create ${name}?`,
-        detail: !within ? `wants to write outside your project: ${String(asked).startsWith("~") ? asked : full}` : exists ? `wants to edit ${rel}.` : `wants to add ${name} to ${folder === "." ? "your project folder" : folder}.`,
+        detail: out.length ? `wants to write outside your project: ${unique(out.map((p) => where(cwd, p))).join(" and ")}` : rels.length > 1 ? `wants to change ${rels.join(" and ")}.` : exists ? `wants to edit ${rels[0]}.` : `wants to add ${name} to ${folder === "." ? "your project folder" : folder}.`,
         code: clip(edits ? edits.map((e) => mark(e.old_string, "- ") + "\n" + mark(e.new_string, "+ ")).join("\n\n") : input.content != null ? input.content : input.new_source)
       };
     }
-    var pathsOf = (input) => (input.changes || []).flatMap((c) => [c.path, c.to]).filter(Boolean).map(String);
+    var pathsOf = (input) => (input.changes || []).flatMap((c) => [c.path, c.to]).filter((p) => p != null && p !== "");
     function describePatch(input, cwd) {
       const list = input.changes || [], paths = pathsOf(input);
       if (!paths.length) return { key: "", title: "Change files?", detail: "wants to change files, but didn't say which.", code: "" };
       const out = paths.filter((p) => !inside(cwd, p));
-      const rel = (p) => inside(cwd, p) ? path.relative(real(cwd), real(path.resolve(cwd, p))).replace(/\\/g, "/") : path.resolve(cwd, p);
+      const rel = (p) => inside(cwd, p) ? relOf(cwd, p) : where(cwd, p);
       const verb = (c) => c.kind === "delete" ? "Delete" : c.kind === "add" ? "Create" : "Change";
       const deletes = list.some((c) => c.kind === "delete");
       return {
-        key: !out.length && !deletes && !paths.some((p) => /(^|\/)\./.test(rel(p))) ? "files" : "file:" + paths.map((p) => path.resolve(cwd, p).toLowerCase()).join("|") + (deletes ? ":delete" : ""),
-        title: list.length === 1 ? `${verb(list[0])} ${path.basename(paths[0])}?` : `Change ${list.length} files?`,
-        detail: out.length ? `wants to write outside your project: ${path.resolve(cwd, out[0])}` : list.length === 1 ? `wants to ${verb(list[0]).toLowerCase()} ${rel(paths[0])}.` : `wants to change ${list.length} files in your project.`,
+        key: !out.length && !deletes && !paths.some((p) => dotted(rel(p))) ? "files" : "file:" + paths.map((p) => where(cwd, p).toLowerCase()).join("|") + (deletes ? ":delete" : ""),
+        title: list.length === 1 ? `${verb(list[0])} ${nameOf(cwd, paths[0])}?` : `Change ${list.length} files?`,
+        detail: out.length ? `wants to write outside your project: ${unique(out.map((p) => where(cwd, p))).join(" and ")}` : list.length === 1 ? `wants to ${verb(list[0]).toLowerCase()} ${rel(paths[0])}.` : `wants to change ${list.length} files in your project.`,
         code: clip(list.length === 1 ? list[0].diff : list.map((c) => `${verb(c)} ${rel(c.path)}
 ${c.diff || ""}`).join("\n\n"))
       };
@@ -159,7 +166,7 @@ ${c.diff || ""}`).join("\n\n"))
       if (READERS.has(tool)) {
         const places = placesOf(input);
         const filters = filtersOf(tool, input);
-        return { key: JSON.stringify([tool, places, filters]), title: "Look outside your project?", detail: `wants to look at ${places.join(" and ") || "another folder"}.`, code: clip(filters.map((f) => typeof f === "string" ? f : JSON.stringify(f)).join("\n")) };
+        return { key: JSON.stringify([tool, places, filters]), title: "Look outside your project?", detail: `wants to look at ${places.map((p) => plain(p) ? p : JSON.stringify(p)).join(" and ") || "another folder"}.`, code: clip(filters.map((f) => typeof f === "string" ? f : JSON.stringify(f)).join("\n")) };
       }
       if (tool === "Bash" || tool === "PowerShell") {
         return { key: "cmd:" + input.command, title: "Run a command?", detail: "wants to run a command on your computer" + (input.description ? `: ${input.description}` : "."), code: clip(input.command) };
@@ -198,7 +205,7 @@ ${c.diff || ""}`).join("\n\n"))
     function staysInside(filter) {
       if (typeof filter !== "string") return false;
       const f = filter.startsWith("!") ? filter.slice(1) : filter;
-      if (/[\[\]():~\p{Cc}\u2028\u2029]/u.test(f)) return false;
+      if (/[\[\]():~]/.test(f) || CONTROL.test(f)) return false;
       const parts = [];
       let text = "", options = null;
       for (const ch of f) {
@@ -236,7 +243,7 @@ ${c.diff || ""}`).join("\n\n"))
       const mine = ours(tool);
       if (!mine) return false;
       if (GOES_AHEAD.has(mine)) return true;
-      return mine === "agen_manage_asset" && /^create_(material|prefab)$/.test(input.action || "") && !!input.path && inside(path.join(cwd, "Assets"), path.resolve(cwd, input.path)) && !fs.existsSync(path.resolve(cwd, input.path));
+      return mine === "agen_manage_asset" && /^create_(material|prefab)$/.test(input.action || "") && !!input.path && plain(input.path) && inside(path.join(cwd, "Assets"), path.resolve(cwd, input.path)) && !fs.existsSync(path.resolve(cwd, input.path));
     }
     function routine(tool, input, cwd) {
       if (tool === "Patch") return describePatch(input, cwd).key === "files";
@@ -533,8 +540,8 @@ var require_attachments = __commonJS({
 ${a.text}`);
           continue;
         }
-        const full = path.resolve(cwd, a.path || "");
-        if (!a.path || !inside(cwd, full)) throw new Error(`${a.name} couldn't be attached because it's outside your project.`);
+        if (!a.path || !inside(cwd, a.path)) throw new Error(`${a.name} couldn't be attached because it's outside your project.`);
+        const full = path.resolve(cwd, a.path);
         let size;
         try {
           size = fs.statSync(full).size;

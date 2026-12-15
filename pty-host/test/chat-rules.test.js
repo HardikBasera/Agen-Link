@@ -180,3 +180,57 @@ test('a search filter with any control character asks', () => {
   for (const ch of ['\u0000', '\u001f', '\u007f', '\u0085', '\u009f', '\u2028', '\u2029']) assert.equal(staysInside(`a${ch}b/*.cs`), false, JSON.stringify(ch));
   assert.equal(staysInside('Assets/**/*.cs'), true);
 });
+
+// Paths another program could read differently from Node: each counts as outside the project.
+const ODD = [' C:/Windows/win.ini', 'C:/Windows/win.ini ', ' ~/x', '\t~/x', 'Assets/a\u0000b.cs', 'Assets/a\u2028b.cs', '\u00a0Assets/x.cs', 5, {}, ['Assets/x.cs']];
+const FILES = new Set([ask('Write', { file_path: 'Assets/A.cs' }).key]); // "allow for this chat" on files
+
+test('a path with odd spaces, control characters, ~ or no text at all is outside the project', () => {
+  const { inside } = require('../chat/policy');
+  for (const p of ODD) assert.equal(inside(cwd, p), false, JSON.stringify(p));
+  for (const p of ODD) {
+    for (const allowed of [new Set(), FILES]) {
+      const label = `${JSON.stringify(p)} ${allowed.size ? 'with files allowed' : ''}`;
+      assert.equal(ask('Read', { file_path: p }, { allowed }).allow, false, 'Read ' + label);
+      assert.equal(ask('Grep', { path: p, glob: '*.cs' }, { allowed }).allow, false, 'Grep ' + label);
+      assert.equal(ask('Write', { file_path: p, content: 'x' }, { allowed }).allow, false, 'Write ' + label);
+      assert.equal(ask('Patch', { changes: [{ path: p, kind: 'update', diff: '' }] }, { allowed }).allow, false, 'Patch ' + label);
+    }
+  }
+  const card = ask('Read', { file_path: ' C:/Windows/win.ini' });
+  assert.ok(card.detail.includes('" C:/Windows/win.ini"'), card.detail); // shown exactly as written
+});
+
+test('a write that names two paths needs both inside the project and outside dot folders', () => {
+  const ok = (input, allowed = FILES) => ask('NotebookEdit', input, { allowed }).allow;
+  const inProject = path.join(cwd, 'Assets', 'N.ipynb');
+  assert.equal(ok({ file_path: inProject, notebook_path: inProject }), true);
+  assert.equal(ok({ file_path: inProject, notebook_path: path.join(cwd, '..', 'N.ipynb') }), false);
+  assert.equal(ok({ file_path: path.join(cwd, '..', 'N.ipynb'), notebook_path: inProject }), false);
+  assert.equal(ok({ file_path: inProject, notebook_path: '.claude/N.ipynb' }), false);
+  assert.equal(ok({ file_path: inProject, notebook_path: ' ~/N.ipynb' }), false);
+  const d = ask('NotebookEdit', { file_path: inProject, notebook_path: path.join(cwd, '..', 'N.ipynb') });
+  assert.ok(d.detail.includes(path.join(cwd, '..', 'N.ipynb')), d.detail);
+  assert.ok(d.key.includes(inProject.toLowerCase()) && d.key.includes(path.join(cwd, '..', 'n.ipynb').toLowerCase()), d.key);
+  assert.equal(ok({ file_path: inProject, notebook_path: path.join(cwd, '..', 'Other.ipynb') }, new Set([d.key])), false);
+});
+
+test('a patch with one odd path among good ones asks, even with files allowed', () => {
+  const changes = [{ path: 'Assets/A.cs', kind: 'update', diff: '' }, { path: ' C:/Windows/win.ini', kind: 'update', diff: '' }];
+  const d = ask('Patch', { changes }, { allowed: FILES });
+  assert.equal(d.allow, false);
+  assert.ok(d.detail.includes('" C:/Windows/win.ini"'), d.detail);
+});
+
+test('an attachment with an odd path is refused with the plain reason', () => {
+  for (const p of [' C:/Windows/win.ini', '\t~/x', 5]) {
+    assert.throws(() => toContent('', [{ kind: 'file', name: 'x', path: p }], { cwd }), /outside your project/, JSON.stringify(p));
+  }
+});
+
+test('Antigravity does not take an odd path for its own settings folder', () => {
+  const { inside } = require('../chat/policy');
+  const home = path.join(cwd, 'home');
+  assert.equal(inside(home, path.join(home, 'x.md')), true);
+  assert.equal(inside(home, ' ' + path.join(home, 'x.md')), false);
+});

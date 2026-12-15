@@ -237,3 +237,24 @@ test('a locked leftover backup does not stop the build', async () => {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
 });
+
+test('a refused restore of an earlier backup at the start gives the same friendly message', async () => {
+  const { swapIn } = await import('../swap-folder.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agen-swap-'));
+  const final = path.join(root, 'Helpers~'), fresh = path.join(root, 'Helpers-building~'), backup = path.join(root, 'Helpers-old~');
+  try {
+    // An earlier run died after moving the old folder away; only the backup is left.
+    fs.mkdirSync(backup); fs.writeFileSync(path.join(backup, 'a.txt'), 'old');
+    fs.mkdirSync(fresh); fs.writeFileSync(path.join(fresh, 'a.txt'), 'new');
+    const refuse = Object.assign(new Error('refused'), { code: 'EPERM' });
+    const rename = () => { throw refuse; };
+    assert.throws(() => swapIn(fresh, final, backup, { retryMs: 0, rename }), (e) => {
+      assert.ok(e.message.includes(`Helpers~ is missing. The previous helpers are in ${backup}. Rename that folder back to Helpers~.`), e.message);
+      assert.equal(e.cause, refuse);
+      return true;
+    });
+    assert.equal(fs.readFileSync(path.join(backup, 'a.txt'), 'utf8'), 'old', 'the backup is left alone');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  }
+});

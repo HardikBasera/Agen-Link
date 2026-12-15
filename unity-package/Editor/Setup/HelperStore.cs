@@ -27,6 +27,8 @@ namespace AgenLink.Setup
         internal static Action<string> BeforeMove;
         /// <summary>The longest the main thread waits for Node's version.</summary>
         internal static int NodeWaitMs = 500;
+        /// <summary>How long a version check that timed out or failed counts, before Node is asked again.</summary>
+        internal static int AskAgainAfterMs = 30000;
 
         private const int MinimumNode = 20;
         private const int RetryAfterFailureSeconds = 10;
@@ -35,6 +37,7 @@ namespace AgenLink.Setup
         private static string _folder, _id, _helperProblem, _nodeProblem;
         private static DateTime _failedAt = DateTime.MinValue;
         private static readonly Dictionary<string, Task<int>> NodeChecks = new Dictionary<string, Task<int>>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, DateTime> UnknownSince = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
         public static string McpServer => HelperFile("mcp-server", "index.cjs");
         public static string TerminalHost => HelperFile("pty-host", "index.js");
@@ -129,7 +132,7 @@ namespace AgenLink.Setup
         {
             _folder = _id = _helperProblem = _nodeProblem = null;
             _failedAt = DateTime.MinValue;
-            lock (NodeChecks) NodeChecks.Clear();
+            lock (NodeChecks) { NodeChecks.Clear(); UnknownSince.Clear(); }
             EditorApplication.update -= PollNode;
             WaitingForNode.Clear();
             // Answers kept in SessionState are filed under a generation, so a new one hides them all.
@@ -150,6 +153,7 @@ namespace AgenLink.Setup
             string id = HashFiles(source, files);
             Directory.CreateDirectory(root);
             string pid = System.Diagnostics.Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture);
+            RemoveAbandonedCopies(root);
 
             for (int n = 1; n <= 100; n++)
             {
@@ -164,7 +168,7 @@ namespace AgenLink.Setup
                 try
                 {
                     // Only this process uses this name; one left over is from an earlier process with the same number.
-                    if (Directory.Exists(temp)) Directory.Delete(temp, true);
+                    if (Directory.Exists(temp)) DeleteFolder(temp);
                     Copy(source, temp, files);
                     BeforeMove?.Invoke(target);
                     try
@@ -179,10 +183,42 @@ namespace AgenLink.Setup
                 }
                 finally
                 {
-                    if (Directory.Exists(temp)) { try { Directory.Delete(temp, true); } catch { /* removed next time */ } }
+                    if (Directory.Exists(temp)) { try { DeleteFolder(temp); } catch { /* removed next time */ } }
                 }
             }
             throw new IOException("Too many damaged copies in " + root + ".");
+        }
+
+        /// <summary>
+        /// Removes &lt;id&gt;.tmp-&lt;pid&gt; folders whose process has ended, such as an Editor that crashed while copying.
+        /// One whose process still runs may still be being copied, so it is left alone.
+        /// </summary>
+        private static void RemoveAbandonedCopies(string root)
+        {
+            string[] temps;
+            try { temps = Directory.GetDirectories(root, "*.tmp-*"); }
+            catch { return; }
+            foreach (string temp in temps)
+            {
+                string name = Path.GetFileName(temp);
+                if (!int.TryParse(name.Substring(name.LastIndexOf(".tmp-", StringComparison.Ordinal) + 5), NumberStyles.None, CultureInfo.InvariantCulture, out int owner)) continue;
+                if (ProcessRuns(owner)) continue;
+                try { DeleteFolder(temp); } catch { /* tried again next time */ }
+            }
+        }
+
+        private static bool ProcessRuns(int pid)
+        {
+            try { using (System.Diagnostics.Process.GetProcessById(pid)) return true; }
+            catch { return false; }
+        }
+
+        /// <summary>Directory.Delete refuses read-only files, so those are made writable first.</summary>
+        private static void DeleteFolder(string folder)
+        {
+            foreach (string file in Directory.GetFiles(folder, "*", SearchOption.AllDirectories))
+                File.SetAttributes(file, FileAttributes.Normal);
+            Directory.Delete(folder, true);
         }
 
         private static string HelperFile(string folder, string file)
@@ -190,9 +226,17 @@ namespace AgenLink.Setup
             string installed = InstalledFolder();
             if (installed == null) return null;
             string path = Path.Combine(installed, folder, file);
-            if (File.Exists(path)) return path;
-            _helperProblem = MissingHelpers;
-            return null;
+            if (!File.Exists(path))
+            {
+                // Something removed a file from the copy, such as a cleaner. A new copy goes beside it (-2 and so on).
+                _folder = null;
+                installed = InstalledFolder();   // waits after a failure, so a repaint doesn't copy again and again
+                if (installed == null) return null;
+                path = Path.Combine(installed, folder, file);
+                if (!File.Exists(path)) { _helperProblem = MissingHelpers; _failedAt = DateTime.UtcNow; return null; }
+            }
+            _helperProblem = null;
+            return path;
         }
 
         /// <summary>The installed copy for this session, made on first need.</summary>
@@ -317,7 +361,10 @@ namespace AgenLink.Setup
             return null;
         }
 
-        /// <summary>Main thread. Node's major version, 0 when it can't be read; remembered for the whole Editor session.</summary>
+        /// <summary>
+        /// Main thread. Node's major version, 0 when its answer isn't a version; remembered for the whole Editor session.
+        /// -1 when there was no answer (a time-out or an error): that is asked again after <see cref="AskAgainAfterMs"/>.
+        /// </summary>
         private static Task<int> Check(string exe)
         {
             string stamp = Stamp(exe), key = "AgenLink.HelperStore.Node." + SessionState.GetString(GenerationKey, "") + "." + exe;
@@ -328,20 +375,26 @@ namespace AgenLink.Setup
 
             lock (NodeChecks)
             {
-                if (NodeChecks.TryGetValue(exe + "|" + stamp, out Task<int> running))
+                string id = exe + "|" + stamp;
+                if (NodeChecks.TryGetValue(id, out Task<int> running))
                 {
-                    if (running.Status == TaskStatus.RanToCompletion) SessionState.SetString(key, stamp + "|" + running.Result);
-                    return running;
+                    if (running.Status != TaskStatus.RanToCompletion) return running;
+                    if (running.Result >= 0) { SessionState.SetString(key, stamp + "|" + running.Result); return running; }
+                    if (!UnknownSince.TryGetValue(id, out DateTime since)) UnknownSince[id] = since = DateTime.UtcNow;
+                    if ((DateTime.UtcNow - since).TotalMilliseconds < AskAgainAfterMs) return running;
+                    UnknownSince.Remove(id);
                 }
                 Func<string, string> read = ReadVersion;
                 Task<int> task = Task.Run(() =>
                 {
-                    int[] version;
-                    try { version = Versions.Parse(read(exe)); }
-                    catch { version = null; }
+                    string text;
+                    try { text = read(exe); }
+                    catch { return -1; }
+                    if (text == null) return -1;   // timed out
+                    int[] version = Versions.Parse(text);
                     return version == null ? 0 : version[0];
                 });
-                NodeChecks[exe + "|" + stamp] = task;
+                NodeChecks[id] = task;
                 return task;
             }
         }

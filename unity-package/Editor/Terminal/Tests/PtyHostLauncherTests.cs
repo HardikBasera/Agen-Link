@@ -193,6 +193,32 @@ public class PtyHostLauncherTests
         Assert.IsTrue(done(), "it never finished");
     }
 
+    /// <summary>
+    /// After a recompile nobody reads the helper's output any more. A helper that then writes a lot of errors must keep
+    /// working, and the terminal with it.
+    /// </summary>
+    [UnityTest]
+    public IEnumerator TerminalHelper_KeepsWorkingWhenNobodyReadsItsErrors()
+    {
+        string alive = Path.Combine(_temp, "alive.txt").Replace('\\', '/');
+        FakeHelpers("console.log('UBPTY_PORT=4323'); setTimeout(() => { process.stderr.write('x'.repeat(1024 * 1024)); " +
+                    "require('fs').writeFileSync('" + alive + "', 'yes'); }, 500); setInterval(() => {}, 1000);");
+
+        // A recompile closes the reading end, as this does.
+        Func<StreamReader, System.Threading.Tasks.Task<string>> saved = PtyHostLauncher.ReadErrors;
+        PtyHostLauncher.ReadErrors = errors => { errors.Close(); return System.Threading.Tasks.Task.FromResult(""); };
+        try
+        {
+            Assert.IsTrue(PtyHostLauncher.Start(80, 24, out string error), error);
+        }
+        finally { PtyHostLauncher.ReadErrors = saved; }
+
+        yield return Finished(() => File.Exists(alive));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        while (watch.ElapsedMilliseconds < 1000) yield return null;   // a write that failed ends a helper a moment later
+        Assert.IsTrue(PtyHostLauncher.HostAlive(), "the helper still runs");
+    }
+
     [Test]
     public void ChatStart_HandsTheItemsOverInAFreshFolder()
     {

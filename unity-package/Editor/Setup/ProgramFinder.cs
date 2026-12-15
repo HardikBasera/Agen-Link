@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 
 namespace AgenLink.Setup
 {
@@ -24,8 +25,13 @@ namespace AgenLink.Setup
         /// </summary>
         public static string Find(string exe, params string[] folders)
         {
-            List<string> all = FindAll(exe, folders);
-            return all.Count > 0 ? all[0] : null;
+            string found = Existing(exe, folders).FirstOrDefault();
+            foreach (EnvironmentVariableTarget target in PathOrder)
+            {
+                if (found != null) return found;   // a PATH is only read when needed
+                found = Existing(exe, Split(Read(target))).FirstOrDefault();
+            }
+            return found;
         }
 
         /// <summary>
@@ -36,8 +42,8 @@ namespace AgenLink.Setup
         {
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var found = new List<string>();
-            AddFound(exe, folders, seen, found);
-            foreach (EnvironmentVariableTarget target in PathOrder) AddFound(exe, Split(Read(target)), seen, found);
+            found.AddRange(Existing(exe, folders).Where(seen.Add));
+            foreach (EnvironmentVariableTarget target in PathOrder) found.AddRange(Existing(exe, Split(Read(target))).Where(seen.Add));
             return found;
         }
 
@@ -59,18 +65,17 @@ namespace AgenLink.Setup
             return string.Join(";", entries);
         }
 
-        private static void AddFound(string exe, IEnumerable<string> folders, HashSet<string> seen, List<string> found)
+        /// <summary>Each <paramref name="exe"/> that exists in <paramref name="folders"/>, in order, found one at a time.</summary>
+        private static IEnumerable<string> Existing(string exe, IEnumerable<string> folders)
         {
-            if (folders == null) return;
+            if (folders == null) yield break;
             foreach (string folder in folders)
             {
                 if (string.IsNullOrWhiteSpace(folder)) continue;
-                try
-                {
-                    string candidate = Path.GetFullPath(Path.Combine(folder.Trim(), exe));
-                    if (File.Exists(candidate) && seen.Add(candidate)) found.Add(candidate);
-                }
+                string candidate = null;
+                try { candidate = Path.GetFullPath(Path.Combine(folder.Trim(), exe)); }
                 catch { /* malformed folder, such as one with a | in it */ }
+                if (candidate != null && File.Exists(candidate)) yield return candidate;
             }
         }
 

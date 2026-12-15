@@ -186,8 +186,6 @@ namespace AgenLink
                     "edit the Editor and will fall back to asking you / writing scripts. (" + mcpIssue + ") " +
                     "Fix that, then Restart the session.",
                     MessageType.Error);
-                if (GUILayout.Button("Open Settings", GUILayout.Width(120)))
-                    _tab = System.Array.IndexOf(Tabs, "Settings");
             }
 
             if (Setup.HelperStore.TerminalHost == null)

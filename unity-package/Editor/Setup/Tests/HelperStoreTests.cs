@@ -152,7 +152,7 @@ public class HelperStoreTests
 
         Assert.AreEqual(Path.Combine(_root, id), installed);
         Assert.AreEqual("server", Read(installed, "mcp-server/index.cjs"));
-        Assert.AreEqual("half", Read(abandoned, "mcp-server/index.cjs"), "another Editor's temporary folder is not touched");
+        Assert.IsFalse(Directory.Exists(abandoned), "no process 999999 runs, so its half copy is removed");
     }
 
     [Test]
@@ -342,5 +342,71 @@ public class HelperStoreTests
         CollectionAssert.DoesNotContain(CliRegistry.Find("codex").BuildArgs(), "-c");
         StringAssert.StartsWith("Node.js 20 or newer isn't installed yet.", LaunchDiagnostics.McpFailure);
         Assert.IsNull(CliRegistry.Find("antigravity").BuildChatConfig()["mcp"]);
+    }
+
+    [Test]
+    public void Node_ThatCouldNotBeAskedIsAskedAgainSoon()
+    {
+        string exe = FakeNode("slow", "v22.11.0");
+        int asked = 0;
+        HelperStore.ReadVersion = path => { if (++asked == 1) throw new TimeoutException(); return File.ReadAllText(path); };
+        HelperStore.FindNodes = () => new List<string> { exe };
+        HelperStore.NodeWaitMs = 5000;
+        int saved = HelperStore.AskAgainAfterMs;
+        HelperStore.AskAgainAfterMs = 0;
+        try
+        {
+            Assert.IsNull(HelperStore.Node, "the first answer was a time-out");
+            Assert.AreEqual(exe, HelperStore.Node, "a time-out isn't remembered as too old");
+            Assert.AreEqual(2, asked);
+        }
+        finally { HelperStore.AskAgainAfterMs = saved; }
+    }
+
+    [Test]
+    public void Node_WhoseFileTimeChangesIsAskedAgain()
+    {
+        string exe = FakeNode("updated", "v18.19.0");
+        HelperStore.FindNodes = () => new List<string> { exe };
+        HelperStore.NodeWaitMs = 5000;
+        Assert.IsNull(HelperStore.Node);
+
+        File.WriteAllText(exe, "v22.11.0");   // same size, so only the file time tells
+        File.SetLastWriteTimeUtc(exe, DateTime.UtcNow.AddMinutes(1));
+
+        Assert.AreEqual(exe, HelperStore.Node);
+    }
+
+    [Test]
+    public void InstalledCopy_WithAFileGoneIsInstalledAgain()
+    {
+        string first = Path.GetDirectoryName(Path.GetDirectoryName(HelperStore.McpServer));
+        File.Delete(Path.Combine(first, "pty-host", "chat.js"));
+
+        Assert.AreEqual(Path.Combine(first + "-2", "pty-host", "chat.js"), HelperStore.ChatHost);
+        Assert.IsNull(HelperStore.Problem);
+        Assert.AreEqual(Path.Combine(first + "-2", "mcp-server", "index.cjs"), HelperStore.McpServer, "everything comes from the new copy");
+    }
+
+    [Test]
+    public void Install_RemovesLeftoverTemporaryFoldersOfEndedProcesses()
+    {
+        int ended = Enumerable.Range(1000001, 1000).First(pid => !Running(pid));
+        string leftover = Path.Combine(_root, "abc.tmp-" + ended);
+        Write(leftover, "pty-host/index.js", "old");
+        File.SetAttributes(Path.Combine(leftover, "pty-host", "index.js"), FileAttributes.ReadOnly);
+        string busy = Path.Combine(_root, "abc.tmp-" + System.Diagnostics.Process.GetCurrentProcess().Id);   // a running Editor
+        Write(busy, "pty-host/index.js", "copying");
+
+        HelperStore.Install(_source, _root);
+
+        Assert.IsFalse(Directory.Exists(leftover), "read-only files don't keep it");
+        Assert.IsTrue(Directory.Exists(busy), "a copy that is still being made is left alone");
+    }
+
+    private static bool Running(int pid)
+    {
+        try { using (System.Diagnostics.Process.GetProcessById(pid)) return true; }
+        catch { return false; }
     }
 }

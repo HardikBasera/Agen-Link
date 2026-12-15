@@ -63,7 +63,7 @@ namespace AgenLink.Terminal
             var psi = new ProcessStartInfo
             {
                 FileName = node,
-                Arguments = "\"" + entry + "\"",
+                Arguments = "-e \"" + Quiet + "\" \"" + entry + "\"",
                 WorkingDirectory = ConfigBuilder.ProjectRoot(),
                 UseShellExecute = false,
                 CreateNoWindow = true,
@@ -119,14 +119,33 @@ namespace AgenLink.Terminal
         public static bool HostOutdated() => HostAlive() && HelperStore.Id.Length > 0 && BridgeSettings.TerminalHostHelpers != HelperStore.Id;
 
         /// <summary>
+        /// Runs before the helper's own script. Only the script domain that started the helper reads its output, and only
+        /// while it starts: after a recompile nobody does, and then a full pipe would stop the helper, or a closed one end
+        /// it, and the terminal with it. So from its port line on, the helper's output goes nowhere. What it said before
+        /// that is still shown when starting fails. Single quotes only: it is passed in double quotes.
+        /// </summary>
+        private const string Quiet =
+            "for (const s of [process.stdout, process.stderr]) s.on('error', () => {});" +
+            "const write = process.stdout.write;" +
+            "process.stdout.write = function (text) {" +
+            " const result = write.apply(this, arguments);" +
+            " if (String(text).includes('_PORT=')) process.stdout.write = process.stderr.write = (data, encoding, done) => {" +
+            "  done = typeof encoding === 'function' ? encoding : done; if (done) process.nextTick(done); return true; };" +
+            " return result; };" +
+            "require(process.argv[1]);";
+
+        /// <summary>Reads the helper's error output while it starts. Tests replace it to play a reader that has gone.</summary>
+        internal static Func<StreamReader, Task<string>> ReadErrors = errors => errors.ReadToEndAsync();
+
+        /// <summary>
         /// The port the helper reports on its first lines, or 0 after <see cref="StartLimitMs"/> in total or when it exits.
         /// On 0 the helper is stopped and <paramref name="why"/> holds the last lines of its error output.
         /// </summary>
         private static int WaitForPort(Process proc, out string why)
         {
             const string key = "UBPTY_PORT=";
-            // Read on its own, so a helper that writes many errors can't block on a full pipe.
-            Task<string> errors = proc.StandardError.ReadToEndAsync();
+            // Read on its own, so a helper that writes many errors while starting can't block on a full pipe.
+            Task<string> errors = ReadErrors(proc.StandardError);
             var deadline = DateTime.UtcNow.AddMilliseconds(StartLimitMs);
             while (true)
             {

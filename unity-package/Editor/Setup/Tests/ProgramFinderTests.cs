@@ -234,4 +234,22 @@ public class ProgramFinderTests
         var e = Assert.Throws<Exception>(() => CliRegistry.Find("claude").ResolveExe());
         Assert.AreEqual("Claude isn't installed yet. Open Window \u25b8 Agen-Link Setup to install it.", e.Message);
     }
+
+    [Test]
+    public void Find_StopsAtTheFirstMatch()
+    {
+        string folder = Path.Combine(_root, "first");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "tool.exe"), "");
+        File.WriteAllText(Path.Combine(_root, "tool.exe"), "");
+        _path[EnvironmentVariableTarget.Process] = _root;
+        var read = new List<EnvironmentVariableTarget>();
+        ProgramFinder.ReadPath = (name, target) => { read.Add(target); return _path[target]; };
+
+        Assert.AreEqual(Path.Combine(folder, "tool.exe"), ProgramFinder.Find("tool.exe", folder));
+        CollectionAssert.IsEmpty(read, "no PATH is read once a folder has it");
+
+        Assert.AreEqual(Path.Combine(_root, "tool.exe"), ProgramFinder.Find("tool.exe"));
+        CollectionAssert.AreEqual(new[] { EnvironmentVariableTarget.Process }, read, "the User and Machine PATH aren't read");
+    }
 }

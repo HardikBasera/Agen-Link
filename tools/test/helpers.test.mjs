@@ -1,0 +1,136 @@
+// Proves the shipped helpers in unity-package/Helpers~ run with plain Node and no npm install.
+// The folder is copied somewhere with an awkward name (space, apostrophe, o-umlaut) and no
+// node_modules above it, so anything that secretly needs the repo or npm fails here.
+import test, { before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import net from 'node:net';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const shipped = path.join(repo, 'unity-package', 'Helpers~');
+const { T, encode, Decoder } = createRequire(import.meta.url)(path.join(repo, 'pty-host', 'protocol.js'));
+
+let sandbox; // the temp copy of Helpers~
+let helpers;
+const started = []; // helper processes to stop at the end
+
+before(() => {
+  assert.ok(fs.existsSync(shipped), `${shipped} is missing: run "npm --prefix tools run build"`);
+  sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "agen link it's ö "));
+  helpers = path.join(sandbox, 'Helpers~');
+  fs.cpSync(shipped, helpers, { recursive: true });
+});
+after(async () => {
+  // Wait for the helpers to be gone, or Windows refuses to delete the folder they were started from.
+  for (const c of started) {
+    if (c.exitCode === null) { c.kill(); await new Promise((r) => c.once('exit', r)); }
+  }
+  if (sandbox) fs.rmSync(sandbox, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+});
+
+function listFiles(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? listFiles(path.join(dir, e.name)) : [path.join(dir, e.name)]);
+}
+
+test('the MCP server answers initialize and lists every tool declared in the sources', async () => {
+  // Tools live in tools.ts and memory.ts, so every source file is scanned.
+  const srcDir = path.join(repo, 'mcp-server', 'src');
+  const source = fs.readdirSync(srcDir).filter((f) => f.endsWith('.ts'))
+    .map((f) => fs.readFileSync(path.join(srcDir, f), 'utf8')).join('\n');
+  const expected = [...source.matchAll(/name: "(agen_\w+)"/g)].map((m) => m[1]).sort();
+  assert.ok(expected.length > 0);
+
+  const child = spawn(process.execPath, [path.join(helpers, 'mcp-server', 'index.cjs')], {
+    cwd: os.tmpdir(), // not the sandbox, so no process keeps the folder locked
+    env: { SystemRoot: process.env.SystemRoot, AGEN_LINK_PORT: '1', AGEN_LINK_PROJECT_ROOT: sandbox },
+  });
+  started.push(child);
+  let stderr = '';
+  child.stderr.on('data', (d) => (stderr += d));
+  const pending = new Map();
+  let buf = '';
+  child.stdout.on('data', (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const msg = JSON.parse(buf.slice(0, i));
+      buf = buf.slice(i + 1);
+      pending.get(msg.id)?.(msg);
+    }
+  });
+  let nextId = 0;
+  const rpc = (method, params) => new Promise((resolve, reject) => {
+    const id = ++nextId;
+    pending.set(id, resolve);
+    setTimeout(() => reject(new Error(`${method} timed out; stderr: ${stderr}`)), 20000).unref();
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
+
+  try {
+    const init = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } });
+    assert.ok(init.result.serverInfo, 'initialize returned no serverInfo');
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+    const list = await rpc('tools/list', {});
+    assert.deepEqual(list.result.tools.map((t) => t.name).sort(), expected);
+  } finally {
+    child.kill();
+  }
+});
+
+test('the terminal host starts, accepts AUTH and streams the output of its child', async () => {
+  const token = 'test-token';
+  const child = spawn(process.execPath, [path.join(helpers, 'pty-host', 'index.js')], {
+    cwd: os.tmpdir(), // not the sandbox, so no process keeps the folder locked
+    env: { ...process.env, UBPTY_TOKEN: token, UBPTY_CMD: 'cmd.exe', // The host exits right after its child does; the ping keeps the child alive long enough to connect.
+    UBPTY_ARGS: JSON.stringify(['/c', 'echo hi & ping -n 4 127.0.0.1 >nul']) },
+  });
+  started.push(child);
+  try {
+    const port = await new Promise((resolve, reject) => {
+      let out = '';
+      child.stdout.on('data', (d) => {
+        out += d;
+        const m = out.match(/UBPTY_PORT=(\d+)/);
+        if (m) resolve(Number(m[1]));
+      });
+      child.on('exit', (code) => reject(new Error(`host exited early (${code}): ${out}`)));
+      setTimeout(() => reject(new Error('no UBPTY_PORT line: ' + out)), 15000).unref();
+    });
+
+    const output = await new Promise((resolve, reject) => {
+      const sock = net.connect(port, '127.0.0.1');
+      const decoder = new Decoder();
+      let acc = '';
+      sock.on('connect', () => sock.write(encode(T.AUTH, Buffer.from(token))));
+      sock.on('data', (b) => {
+        for (const f of decoder.push(b)) {
+          if (f.type === T.OUTPUT) acc += f.payload.toString();
+        }
+        if (/hi\r?\n/.test(acc)) { sock.destroy(); resolve(acc); }
+      });
+      sock.on('error', (e) => { if (!/hi\r?\n/.test(acc)) reject(e); }); // the host closes the socket once its child exits
+      setTimeout(() => reject(new Error('child output never contained "hi": ' + JSON.stringify(acc))), 15000).unref();
+    });
+    assert.match(output, /hi\r?\n/);
+  } finally {
+    child.kill();
+  }
+});
+
+test('the shipped folder has no node_modules, no .pdb files and stays small', () => {
+  const files = listFiles(shipped);
+  assert.ok(files.length > 0);
+  for (const f of files) {
+    const rel = path.relative(shipped, f);
+    assert.ok(!rel.split(path.sep).includes('node_modules'), `node_modules in ${rel}`);
+    assert.ok(!rel.toLowerCase().endsWith('.pdb'), `debug symbols shipped: ${rel}`);
+  }
+  const total = files.reduce((n, f) => n + fs.statSync(f).size, 0);
+  assert.ok(total < 3 * 1024 * 1024, `Helpers~ is ${total} bytes, limit is 3 MB`);
+});

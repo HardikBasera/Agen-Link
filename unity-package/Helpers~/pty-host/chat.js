@@ -1,0 +1,1588 @@
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __commonJS = (cb, mod) => function __require() {
+  return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
+};
+
+// protocol.js
+var require_protocol = __commonJS({
+  "protocol.js"(exports2, module2) {
+    var T2 = {
+      AUTH: 0,
+      INPUT: 1,
+      RESIZE: 2,
+      PING: 3,
+      CHAT_CMD: 16,
+      CHAT_EVT: 144,
+      // chat.js: UTF-8 JSON
+      HELLO: 128,
+      OUTPUT: 129,
+      EXIT: 130,
+      PONG: 131
+    };
+    function encode2(type, payload) {
+      payload = payload || Buffer.alloc(0);
+      const buf = Buffer.alloc(5 + payload.length);
+      buf.writeUInt8(type, 0);
+      buf.writeUInt32BE(payload.length, 1);
+      if (payload.length > 0) payload.copy(buf, 5);
+      return buf;
+    }
+    var Decoder2 = class {
+      constructor() {
+        this.buf = Buffer.alloc(0);
+      }
+      push(chunk) {
+        this.buf = Buffer.concat([this.buf, chunk]);
+        const frames = [];
+        while (this.buf.length >= 5) {
+          const len = this.buf.readUInt32BE(1);
+          if (this.buf.length < 5 + len) break;
+          frames.push({ type: this.buf.readUInt8(0), payload: Buffer.from(this.buf.subarray(5, 5 + len)) });
+          this.buf = this.buf.subarray(5 + len);
+        }
+        return frames;
+      }
+    };
+    module2.exports = { T: T2, encode: encode2, Decoder: Decoder2 };
+  }
+});
+
+// chat/policy.js
+var require_policy = __commonJS({
+  "chat/policy.js"(exports2, module2) {
+    var fs = require("node:fs");
+    var path = require("node:path");
+    var SERVER = "agenlink";
+    var PREFIX = `mcp__${SERVER}__`;
+    var ours = (tool) => tool.startsWith(PREFIX) ? tool.slice(PREFIX.length) : null;
+    var GOES_AHEAD = /* @__PURE__ */ new Set([
+      // looking
+      "agen_ping",
+      "agen_get_project_info",
+      "agen_read_console",
+      "agen_get_compile_errors",
+      "agen_get_scene_hierarchy",
+      "agen_get_selection",
+      "agen_find_assets",
+      "agen_graph_build",
+      "agen_graph_status",
+      "agen_graph_query",
+      "agen_graph_systems",
+      "agen_graph_name_systems",
+      "agen_audit_scene",
+      "agen_audit_assets",
+      "agen_perf_start",
+      "agen_perf_status",
+      "agen_perf_report",
+      "agen_find_gameobjects",
+      "agen_get_gameobject",
+      "agen_capture_screenshot",
+      "agen_memory_list",
+      "agen_memory_search",
+      "agen_memory_append",
+      // scene edits that Unity can undo, and running the game
+      "agen_create_gameobject",
+      "agen_modify_gameobject",
+      "agen_manage_component",
+      "agen_set_component_properties",
+      "agen_set_selection",
+      "agen_playmode",
+      "agen_run_tests",
+      "agen_refresh_assets"
+    ]);
+    var INTERNAL = /* @__PURE__ */ new Set(["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "ToolSearch"]);
+    var READERS = /* @__PURE__ */ new Set(["Read", "Glob", "Grep", "LS"]);
+    var WRITERS = /* @__PURE__ */ new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+    var MAX_CODE = 2e4;
+    function real(p) {
+      let dir = path.resolve(p);
+      const tail = [];
+      for (; ; ) {
+        try {
+          return path.join(fs.realpathSync.native(dir), ...tail);
+        } catch (_) {
+        }
+        const up = path.dirname(dir);
+        if (up === dir) return path.resolve(p);
+        tail.unshift(path.basename(dir));
+        dir = up;
+      }
+    }
+    function inside(root, p) {
+      const rel = path.relative(real(root), real(path.resolve(root, p)));
+      return rel === "" || rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
+    }
+    var clip = (s) => {
+      s = String(s == null ? "" : s);
+      return s.length > MAX_CODE ? s.slice(0, MAX_CODE) + "\n\u2026 (shortened)" : s;
+    };
+    var mark = (s, m) => String(s == null ? "" : s).split("\n").map((l) => m + l).join("\n");
+    function describeWrite(tool, input, cwd) {
+      const full = path.resolve(cwd, input.file_path || input.notebook_path || ".");
+      const name = path.basename(full);
+      const within = inside(cwd, full);
+      const rel = within ? path.relative(real(cwd), real(full)).replace(/\\/g, "/") : full;
+      const folder = path.posix.dirname(rel);
+      const exists = fs.existsSync(full);
+      const edits = tool === "MultiEdit" ? input.edits || [] : tool === "Edit" ? [input] : null;
+      return {
+        // Dot folders (.git, .claude) can change what runs later, so "allow for this chat" never covers them.
+        key: within && !/(^|\/)\./.test(rel) ? "files" : "file:" + full.toLowerCase(),
+        title: exists ? `Change ${name}?` : `Create ${name}?`,
+        detail: !within ? `wants to write outside your project: ${full}` : exists ? `wants to edit ${rel}.` : `wants to add ${name} to ${folder === "." ? "your project folder" : folder}.`,
+        code: clip(edits ? edits.map((e) => mark(e.old_string, "- ") + "\n" + mark(e.new_string, "+ ")).join("\n\n") : input.content != null ? input.content : input.new_source)
+      };
+    }
+    var pathsOf = (input) => (input.changes || []).flatMap((c) => [c.path, c.to]).filter(Boolean).map(String);
+    function describePatch(input, cwd) {
+      const list = input.changes || [], paths = pathsOf(input);
+      if (!paths.length) return { key: "", title: "Change files?", detail: "wants to change files, but didn't say which.", code: "" };
+      const out = paths.filter((p) => !inside(cwd, p));
+      const rel = (p) => inside(cwd, p) ? path.relative(real(cwd), real(path.resolve(cwd, p))).replace(/\\/g, "/") : path.resolve(cwd, p);
+      const verb = (c) => c.kind === "delete" ? "Delete" : c.kind === "add" ? "Create" : "Change";
+      const deletes = list.some((c) => c.kind === "delete");
+      return {
+        key: !out.length && !deletes && !paths.some((p) => /(^|\/)\./.test(rel(p))) ? "files" : "file:" + paths.map((p) => path.resolve(cwd, p).toLowerCase()).join("|") + (deletes ? ":delete" : ""),
+        title: list.length === 1 ? `${verb(list[0])} ${path.basename(paths[0])}?` : `Change ${list.length} files?`,
+        detail: out.length ? `wants to write outside your project: ${path.resolve(cwd, out[0])}` : list.length === 1 ? `wants to ${verb(list[0]).toLowerCase()} ${rel(paths[0])}.` : `wants to change ${list.length} files in your project.`,
+        code: clip(list.length === 1 ? list[0].diff : list.map((c) => `${verb(c)} ${rel(c.path)}
+${c.diff || ""}`).join("\n\n"))
+      };
+    }
+    function describe(tool, input, cwd) {
+      const mine = ours(tool);
+      const targets = Array.isArray(input.targets) ? input.targets.map(String) : [];
+      if (WRITERS.has(tool)) return describeWrite(tool, input, cwd);
+      if (tool === "Patch") return describePatch(input, cwd);
+      if (READERS.has(tool)) {
+        const p = input.file_path || input.path || "another folder";
+        return { key: "read:" + p, title: "Look outside your project?", detail: `wants to look at ${p}.`, code: "" };
+      }
+      if (tool === "Bash" || tool === "PowerShell") {
+        return { key: "cmd:" + input.command, title: "Run a command?", detail: "wants to run a command on your computer" + (input.description ? `: ${input.description}` : "."), code: clip(input.command) };
+      }
+      if (tool === "WebFetch") {
+        let host = "";
+        try {
+          host = new URL(input.url).host;
+        } catch (_) {
+        }
+        return { key: "web:" + (host || input.url), title: `Open ${host || "a web page"}?`, detail: "wants to read a web page.", code: clip(input.url) };
+      }
+      if (tool === "WebSearch") return { key: "websearch", title: "Search the web?", detail: "wants to look something up online.", code: clip(input.query) };
+      if (mine === "agen_delete_gameobjects") {
+        return { key: mine, title: targets.length === 1 ? "Delete an object?" : `Delete ${targets.length} objects?`, detail: "wants to remove this from your scene.", code: clip(targets.join("\n")) };
+      }
+      if (mine === "agen_manage_scene") {
+        const title = { save: "Save your scene?", create: "Create a new scene?" }[input.action] || "Open another scene?";
+        return { key: `${mine}:${input.action}:${!!input.force}`, title, detail: input.force ? "wants to do this and throw away unsaved changes." : `wants to ${input.action} a scene.`, code: clip(input.path) };
+      }
+      if (mine === "agen_manage_asset") {
+        const verb = { move: "Move", copy: "Copy", delete: "Delete" }[input.action] || "Replace";
+        return { key: `${mine}:${input.action}`, title: `${verb} ${path.posix.basename(String(input.path || "a file"))}?`, detail: "This changes files in your project. Ctrl+Z can't undo it.", code: clip([input.path, input.destination].filter(Boolean).join("\nto ")) };
+      }
+      if (mine === "agen_execute_code") return { key: "code:" + input.code, title: "Run code inside Unity?", detail: "wants to run this code in your Editor.", code: clip(input.code) };
+      if (mine === "agen_execute_menu_item") return { key: "menu:" + input.menuPath, title: "Use a Unity menu?", detail: "wants to click this menu item.", code: clip(input.menuPath) };
+      if (mine === "agen_apply_fixes") {
+        return { key: mine, title: "Apply performance fixes?", detail: "Ctrl+Z can undo scene changes, but not changes to textures, sounds or models.", code: clip((input.fixes || []).map((f) => `${f.type}  ${f.target}`).join("\n")) };
+      }
+      const shown = tool.replace(/^mcp__/, "").replace(/__/g, " / ");
+      return { key: "tool:" + tool, title: `Use ${shown}?`, detail: "wants to use a tool that Agen-Link doesn't know.", code: clip(JSON.stringify(input, null, 2)) };
+    }
+    function safe(tool, input, cwd) {
+      if (INTERNAL.has(tool)) return true;
+      if (READERS.has(tool)) {
+        const pattern = String((tool === "Glob" ? input.pattern : input.glob) || "");
+        return inside(cwd, input.file_path || input.path || ".") && !path.win32.isAbsolute(pattern) && !/(^|[\\/{,])\.\.([\\/]|$)/.test(pattern);
+      }
+      const mine = ours(tool);
+      if (!mine) return false;
+      if (GOES_AHEAD.has(mine)) return true;
+      return mine === "agen_manage_asset" && /^create_(material|prefab)$/.test(input.action || "") && !!input.path && inside(path.join(cwd, "Assets"), path.resolve(cwd, input.path)) && !fs.existsSync(path.resolve(cwd, input.path));
+    }
+    function routine(tool, input, cwd) {
+      if (tool === "Patch") return describePatch(input, cwd).key === "files";
+      if (tool === "Bash") return input.looksOnly === true;
+      return ours(tool) === "agen_delete_gameobjects" || tool === "WebSearch";
+    }
+    function decide(tool, input, { mode, cwd, allowed, judge }) {
+      input = input || {};
+      if (mode === "full" || safe(tool, input, cwd)) return { allow: true, key: "", title: "", detail: "", code: "" };
+      const d = describe(tool, input, cwd);
+      return { allow: !!d.key && allowed.has(d.key) || !!judge && mode === "auto" && routine(tool, input, cwd), ...d };
+    }
+    module2.exports = { decide, ours, inside, SERVER, GOES_AHEAD };
+  }
+});
+
+// chat/labels.js
+var require_labels = __commonJS({
+  "chat/labels.js"(exports2, module2) {
+    var path = require("node:path");
+    var { ours } = require_policy();
+    var n = (c, one, many) => c === 1 ? one : `${c} ${many}`;
+    var fixed = (doing, did) => (c, done) => done ? did : doing;
+    var counted = (doing, did, one, many) => (c, done) => `${done ? did : doing} ${n(c, one, many)}`;
+    var MINE = {
+      agen_ping: fixed("Checking the connection", "Checked the connection"),
+      agen_get_project_info: fixed("Looking at your project", "Looked at your project"),
+      agen_read_console: fixed("Reading the Console", "Read the Console"),
+      agen_get_compile_errors: fixed("Checking that it compiles", "Checked that it compiles"),
+      agen_refresh_assets: fixed("Loading the changes into Unity", "Loaded the changes into Unity"),
+      agen_get_scene_hierarchy: fixed("Looking at your scene", "Looked at your scene"),
+      agen_get_selection: fixed("Checking what you have selected", "Checked what you have selected"),
+      agen_find_assets: fixed("Searching your project", "Searched your project"),
+      agen_find_gameobjects: fixed("Searching your scene", "Searched your scene"),
+      agen_get_gameobject: counted("Looking at", "Looked at", "an object", "objects"),
+      agen_create_gameobject: counted("Creating", "Created", "an object", "objects"),
+      agen_modify_gameobject: counted("Adjusting", "Adjusted", "an object", "objects"),
+      agen_delete_gameobjects: fixed("Deleting objects", "Deleted objects"),
+      agen_manage_component: counted("Changing", "Changed", "a component", "components"),
+      agen_set_component_properties: counted("Changing", "Changed", "some settings", "groups of settings"),
+      agen_set_selection: fixed("Selecting objects", "Selected objects"),
+      agen_capture_screenshot: fixed("Taking a picture of the view", "Took a picture of the view"),
+      agen_run_tests: fixed("Running the tests", "Ran the tests"),
+      agen_execute_code: fixed("Running code in Unity", "Ran code in Unity"),
+      agen_execute_menu_item: fixed("Using a Unity menu", "Used a Unity menu"),
+      agen_apply_fixes: fixed("Applying performance fixes", "Applied performance fixes"),
+      agen_audit_scene: fixed("Checking the scene for slow spots", "Checked the scene for slow spots"),
+      agen_audit_assets: fixed("Checking your files for slow spots", "Checked your files for slow spots")
+    };
+    var BY_ACTION = {
+      agen_playmode: {
+        play: ["Starting the game", "Started the game"],
+        stop: ["Stopping the game", "Stopped the game"],
+        pause: ["Pausing the game", "Paused the game"],
+        unpause: ["Resuming the game", "Resumed the game"],
+        other: ["Checking the game", "Checked the game"]
+      },
+      agen_manage_scene: {
+        save: ["Saving the scene", "Saved the scene"],
+        open: ["Opening a scene", "Opened a scene"],
+        create: ["Creating a scene", "Created a scene"],
+        other: ["Working on the scene", "Worked on the scene"]
+      },
+      agen_manage_asset: {
+        create_material: ["Creating", "Created", "a material", "materials"],
+        create_prefab: ["Creating", "Created", "a prefab", "prefabs"],
+        move: ["Moving", "Moved", "a file", "files"],
+        copy: ["Copying", "Copied", "a file", "files"],
+        delete: ["Deleting", "Deleted", "a file", "files"],
+        other: ["Changing", "Changed", "a file", "files"]
+      }
+    };
+    var GROUPS = [
+      ["agen_graph_", "Studying how your project fits together", "Studied how your project fits together"],
+      ["agen_perf_", "Measuring performance", "Measured performance"],
+      ["agen_memory_", "Checking project notes", "Checked project notes"]
+    ];
+    function describe(tool, input) {
+      input = input || {};
+      const mine = ours(tool);
+      if (mine && BY_ACTION[mine]) {
+        const a = Object.hasOwn(BY_ACTION[mine], input.action) && BY_ACTION[mine][input.action] || BY_ACTION[mine].other;
+        return { key: `${mine}:${input.action}`, text: a.length === 2 ? fixed(...a) : counted(...a) };
+      }
+      if (mine && MINE[mine]) return { key: mine, text: MINE[mine] };
+      const group = mine && GROUPS.find((g) => mine.startsWith(g[0]));
+      if (group) return { key: group[0], text: fixed(group[1], group[2]) };
+      const file = path.win32.basename(String(input.file_path || input.notebook_path || input.path || "a file"));
+      switch (tool) {
+        case "Read":
+          return { key: "Read " + file, text: fixed(`Reading ${file}`, `Read ${file}`) };
+        case "Write":
+          return { key: "Write " + file, text: fixed(`Writing ${file}`, `Wrote ${file}`) };
+        case "Edit":
+        case "MultiEdit":
+        case "NotebookEdit":
+          return { key: "Edit " + file, text: fixed(`Changing ${file}`, `Changed ${file}`) };
+        case "Patch": {
+          const list = input.changes || [], one = list.length === 1 ? path.win32.basename(String(list[0].path)) : "";
+          const [doing, did] = one && list[0].kind === "add" ? ["Writing", "Wrote"] : one && list[0].kind === "delete" ? ["Deleting", "Deleted"] : ["Changing", "Changed"];
+          return { key: "Patch " + (one || list.length), text: fixed(`${doing} ${one || "files"}`, `${did} ${one || list.length + " files"}`) };
+        }
+        case "Glob":
+        case "Grep":
+        case "LS":
+          return { key: "search", text: fixed("Searching your project", "Searched your project") };
+        case "Bash":
+        case "PowerShell":
+          return { key: "command", text: counted("Running", "Ran", "a command", "commands") };
+        case "WebSearch":
+          return { key: "web", text: fixed("Searching the web", "Searched the web") };
+        case "WebFetch":
+          return { key: "page", text: counted("Reading", "Read", "a web page", "web pages") };
+        case "TodoWrite":
+        case "TaskCreate":
+        case "TaskUpdate":
+        case "TaskList":
+        case "TaskGet":
+          return { key: "plan", text: fixed("Planning the steps", "Planned the steps") };
+        case "ToolSearch":
+          return { key: "tools", text: fixed("Getting its tools ready", "Got its tools ready") };
+        case "Task":
+        case "Agent":
+          return { key: "helper", text: counted("Using", "Used", "a helper", "helpers") };
+        case "AskUserQuestion":
+          return { key: "question", text: fixed("Asking you a question", "Asked you a question") };
+        default: {
+          const shown = tool.replace(/^mcp__/, "").replace(/__/g, " / ");
+          return { key: tool, text: (c, done) => `${done ? "Used" : "Using"} ${shown}${c > 1 ? ` ${c} times` : ""}` };
+        }
+      }
+    }
+    module2.exports = { describe };
+  }
+});
+
+// chat/changes.js
+var require_changes = __commonJS({
+  "chat/changes.js"(exports2, module2) {
+    var { ours } = require_policy();
+    var parse = (s) => {
+      try {
+        return JSON.parse(s) || {};
+      } catch (_) {
+        return {};
+      }
+    };
+    var leaf = (p) => String(p || "").split("/").pop();
+    var isId = (t) => /^-?\d+$/.test(String(t));
+    function collect(tool, input, resultText) {
+      const out = { objects: [], files: [] };
+      input = input || {};
+      if (["Write", "Edit", "MultiEdit", "NotebookEdit"].includes(tool)) {
+        const file = input.file_path || input.notebook_path;
+        const isNew = tool === "Write" && !/has been updated/.test(resultText || "");
+        if (file) out.files.push({ path: file, verb: isNew ? "Created" : "Changed" });
+        return out;
+      }
+      if (tool === "Patch") {
+        for (const c of input.changes || []) out.files.push({ path: c.to || c.path, verb: { add: "Created", delete: "Removed" }[c.kind] || (c.to ? "Moved" : "Changed") });
+        return out;
+      }
+      const mine = ours(tool);
+      if (!mine) return out;
+      const r = parse(resultText);
+      const add = (id, name, verb) => {
+        if (name) out.objects.push({ id: typeof id === "number" ? id : 0, name, verb });
+      };
+      if (mine === "agen_create_gameobject") add(r.instanceID, r.name || input.name, "Added");
+      else if (mine === "agen_modify_gameobject") add(r.instanceID, r.name, "Changed");
+      else if (mine === "agen_delete_gameobjects") (r.results || []).filter((x) => x.ok).forEach((x) => add(0, leaf(x.path), "Removed"));
+      else if (mine === "agen_set_component_properties" || mine === "agen_manage_component") {
+        for (const t of Array.isArray(input.targets) ? input.targets : [input.target]) {
+          if (t != null) add(isId(t) ? Number(t) : 0, isId(t) ? "#" + t : leaf(t), "Changed");
+        }
+      } else if (mine === "agen_manage_asset" && r.ok !== false) {
+        out.files.push({ path: input.destination || input.path, verb: { delete: "Removed", move: "Moved" }[input.action] || "Created" });
+      }
+      return out;
+    }
+    function merge(total, add) {
+      for (const o of add.objects) {
+        const hit = total.objects.find((x) => o.id && x.id === o.id || (!o.id || !x.id) && x.name === o.name);
+        if (!hit) {
+          total.objects.push(o);
+          continue;
+        }
+        if (o.verb === "Removed") hit.verb = o.verb;
+        if (hit.name.startsWith("#") && !o.name.startsWith("#")) hit.name = o.name;
+      }
+      for (const f of add.files) {
+        const hit = total.files.find((x) => x.path === f.path);
+        if (!hit) total.files.push(f);
+        else if (f.verb === "Removed") hit.verb = f.verb;
+      }
+      return total;
+    }
+    module2.exports = { collect, merge };
+  }
+});
+
+// chat/account.js
+var require_account = __commonJS({
+  "chat/account.js"(exports2, module2) {
+    var { spawn } = require("node:child_process");
+    function run(cli, args, timeoutMs) {
+      return new Promise((resolve) => {
+        let out = "";
+        const p = spawn(cli.exe, [...cli.exeArgs || [], "auth", ...args], { cwd: cli.cwd, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+        const timer = setTimeout(() => p.kill(), timeoutMs);
+        p.stdout.on("data", (d) => {
+          out += d;
+        });
+        p.on("error", () => {
+          clearTimeout(timer);
+          resolve({ code: -1, out: "" });
+        });
+        p.on("close", (code) => {
+          clearTimeout(timer);
+          resolve({ code, out });
+        });
+      });
+    }
+    async function status(cli) {
+      const { out } = await run(cli, ["status"], 15e3);
+      try {
+        const o = JSON.parse(out);
+        return { known: true, loggedIn: !!o.loggedIn, email: o.email || "", plan: o.subscriptionType || "", method: o.authMethod || "" };
+      } catch (_) {
+        return { known: false, loggedIn: false, email: "", plan: "", method: "" };
+      }
+    }
+    var signOut = (cli) => run(cli, ["logout"], 15e3);
+    function signIn(cli, { email, console: api }, { onUrl, onDone }) {
+      const args = [...cli.exeArgs || [], "auth", "login"];
+      if (api) args.push("--console");
+      if (email) args.push("--email", email);
+      const p = spawn(cli.exe, args, { cwd: cli.cwd, windowsHide: true });
+      let out = "", told = false, over = false;
+      const finish = (ok) => {
+        if (!over) {
+          over = true;
+          onDone(ok);
+        }
+      };
+      p.stdout.on("data", (d) => {
+        out += d;
+        const m = !told && /(https:\/\/\S+)\s/.exec(out);
+        if (m) {
+          told = true;
+          onUrl(m[1]);
+        }
+      });
+      p.stderr.resume();
+      p.stdin.on("error", () => {
+      });
+      p.on("error", () => finish(false));
+      p.on("close", (code) => finish(code === 0));
+      return {
+        code: (c) => p.stdin.write(String(c).trim() + "\n"),
+        cancel: () => {
+          over = true;
+          p.kill();
+        }
+      };
+    }
+    module2.exports = { status, signIn, signOut };
+  }
+});
+
+// chat/attachments.js
+var require_attachments = __commonJS({
+  "chat/attachments.js"(exports2, module2) {
+    var fs = require("node:fs");
+    var path = require("node:path");
+    var { inside } = require_policy();
+    var MAX_COUNT = 10;
+    var MAX_BYTES = 20 * 1024 * 1024;
+    var MAX_IMAGE = 3.75 * 1024 * 1024;
+    var MAX_PDF_TOTAL = 20 * 1024 * 1024;
+    var MEDIA = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
+    function toContent(text, list, { cwd, pdf = true }) {
+      list = list || [];
+      if (list.length > MAX_COUNT) throw new Error(`You can add up to ${MAX_COUNT} attachments to a message.`);
+      const blocks = [], notes = [];
+      let pdfTotal = 0;
+      for (const a of list) {
+        if (a.kind === "unity") {
+          notes.push(`Unity object: ${a.text || a.name}`);
+          continue;
+        }
+        if (a.kind === "note") {
+          notes.push(`${a.name}:
+${a.text}`);
+          continue;
+        }
+        const full = path.resolve(cwd, a.path || "");
+        if (!a.path || !inside(cwd, full)) throw new Error(`${a.name} couldn't be attached because it's outside your project.`);
+        let size;
+        try {
+          size = fs.statSync(full).size;
+        } catch (_) {
+          throw new Error(`${a.name} is no longer there. Remove it and add it again.`);
+        }
+        if (size > MAX_BYTES) throw new Error(`${a.name} is too big. Each attachment can be up to 20 MB.`);
+        const rel = path.relative(cwd, full).replace(/\\/g, "/");
+        const media = MEDIA[path.extname(full).toLowerCase()];
+        if (a.kind === "image" && media && size <= MAX_IMAGE) {
+          blocks.push({ type: "image", source: { type: "base64", media_type: media, data: fs.readFileSync(full).toString("base64") } });
+          notes.push(`Picture "${a.name}" (also at ${rel})`);
+        } else if (a.kind === "pdf" && pdf && pdfTotal + size <= MAX_PDF_TOTAL) {
+          pdfTotal += size;
+          blocks.push({ type: "document", source: { type: "base64", media_type: "application/pdf", data: fs.readFileSync(full).toString("base64") }, title: a.name });
+        } else notes.push(`File "${a.name}" at ${rel}`);
+      }
+      const extra = notes.length ? `
+
+[Attached by the user]
+${notes.map((x) => "- " + x).join("\n")}` : "";
+      blocks.push({ type: "text", text: (text || "Please look at what I attached.") + extra });
+      return blocks;
+    }
+    module2.exports = { toContent, MAX_COUNT, MAX_BYTES };
+  }
+});
+
+// chat/session.js
+var require_session = __commonJS({
+  "chat/session.js"(exports2, module2) {
+    var { spawn, spawnSync } = require("node:child_process");
+    var { StringDecoder } = require("node:string_decoder");
+    var { decide } = require_policy();
+    var labels = require_labels();
+    var changes = require_changes();
+    var account = require_account();
+    var { toContent } = require_attachments();
+    var STOP_TIMEOUT = 6e3;
+    var REPLY_TIMEOUT = 6e4;
+    var NO = "The user did not allow this. Do not try another way around it; ask them what they would like instead.";
+    function friendly(text, ai = "Claude") {
+      text = String(text || "").trim();
+      if (text.startsWith("{")) try {
+        const o = JSON.parse(text);
+        text = String((o.error || {}).message || o.message || text);
+      } catch (_) {
+      }
+      if (/not logged in|\/login|authenticat|unauthorized|oauth token|\b401\b/i.test(text)) return { signedOut: true, text: "You need to sign in again." };
+      if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|fetch failed|unable to connect|connection error/i.test(text)) return { text: ai + " can't be reached. Check your internet connection, then try again." };
+      return { text: text || "Something went wrong. Try sending that again." };
+    }
+    function killTree(child) {
+      if (process.platform === "win32" && child.pid) spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", timeout: 5e3 });
+      child.kill();
+    }
+    var ChatSession2 = class {
+      /** @param cfg {exe, exeArgs, args, cwd, model, effort, mode}  @param emit (event) => void */
+      constructor(cfg, emit) {
+        this.cfg = cfg;
+        this.out = emit;
+        this.ai = cfg.name || "Claude";
+        this.items = [];
+        this.allowed = /* @__PURE__ */ new Set();
+        this.nextId = 1;
+        this.session = {
+          cli: cfg.cli || "claude",
+          name: this.ai,
+          phase: "starting",
+          error: "",
+          title: "",
+          account: { email: "", plan: "", method: "" },
+          models: [],
+          model: cfg.model || "default",
+          effort: cfg.effort || "",
+          mode: cfg.mode === "auto" ? "auto" : "ask",
+          login: null,
+          unity: ""
+        };
+        this.resetRun();
+      }
+      resetRun() {
+        clearTimeout(this.stopTimer);
+        for (const done of (this.ctl || /* @__PURE__ */ new Map()).values()) done({ subtype: "error" });
+        this.child = null;
+        this.ctl = /* @__PURE__ */ new Map();
+        this.open = /* @__PURE__ */ new Map();
+        this.tools = /* @__PURE__ */ new Map();
+        this.turn = null;
+        this.live = null;
+        this.stopping = false;
+      }
+      // ---- telling Unity ----
+      snapshot() {
+        return { t: "snapshot", session: this.session, items: this.items };
+      }
+      set(patch) {
+        this.flush();
+        Object.assign(this.session, patch);
+        this.out({ t: "session", session: this.session });
+      }
+      put(item) {
+        this.flush();
+        if (!item.id) {
+          item.id = "i" + this.nextId++;
+          this.items.push(item);
+        }
+        this.out({ t: "item", item });
+        return item;
+      }
+      delta(text) {
+        this.live.text += text;
+        this.pending = (this.pending || "") + text;
+        if (!this.timer) this.timer = setTimeout(() => this.flush(), 40);
+      }
+      flush() {
+        clearTimeout(this.timer);
+        this.timer = null;
+        if (this.pending && this.live) this.out({ t: "delta", id: this.live.id, text: this.pending });
+        this.pending = "";
+      }
+      // ---- the CLI process ----
+      async start(resume) {
+        const run = this.run = {};
+        this.set({ phase: "starting", error: "", login: null });
+        const who = await account.status(this.cfg);
+        if (this.run !== run) return;
+        this.set({ account: { email: who.email, plan: who.plan, method: who.method } });
+        if (who.known && !who.loggedIn) return this.set({ phase: "signedOut" });
+        const s = this.session;
+        const args = [
+          ...this.cfg.exeArgs || [],
+          "-p",
+          "--input-format",
+          "stream-json",
+          "--output-format",
+          "stream-json",
+          "--verbose",
+          "--include-partial-messages",
+          "--permission-prompt-tool",
+          "stdio",
+          ...this.cfg.args || []
+        ];
+        if (s.model && s.model !== "default") args.push("--model", s.model);
+        if (s.effort) args.push("--effort", s.effort);
+        if (resume) args.push("--resume", resume);
+        const child = this.spawnCli(args);
+        const init = await this.control({ subtype: "initialize" });
+        if (this.child !== child) return;
+        if (init.subtype === "error") return this.noAnswer();
+        const models = ((init.response || {}).models || []).filter((m) => !m.overflow).map((m) => ({ id: m.value, label: m.displayName, description: m.description || "", efforts: m.supportedEffortLevels || [] }));
+        if (models.length) this.set({ models });
+        await this.applyMode();
+        if (this.child === child) this.set({ phase: "ready" });
+      }
+      noAnswer() {
+        this.kill();
+        this.set({ phase: "error", error: `${this.ai} didn't answer. Restart to try again.` });
+      }
+      /** Starts the CLI and feeds each JSON line it prints to onMessage. */
+      spawnCli(args) {
+        this.resetRun();
+        const child = this.child = spawn(this.cfg.exe, args, { cwd: this.cfg.cwd, windowsHide: true });
+        const dec = new StringDecoder("utf8");
+        let buf = "", err = "";
+        child.stdin.on("error", () => {
+        });
+        child.stderr.on("data", (d) => {
+          err = (err + d).slice(-2e3);
+        });
+        child.stdout.on("data", (d) => {
+          buf += dec.write(d);
+          for (let i; (i = buf.indexOf("\n")) >= 0; ) {
+            const line = buf.slice(0, i);
+            buf = buf.slice(i + 1);
+            let m;
+            try {
+              m = JSON.parse(line);
+            } catch (_) {
+              continue;
+            }
+            if (this.child !== child || !m || typeof m !== "object") continue;
+            try {
+              this.onMessage(m);
+            } catch (_) {
+              this.refuse(m);
+            }
+          }
+        });
+        const gone = (why) => {
+          if (this.child !== child) return;
+          const f = friendly(why || (this.quietErrors ? "" : err), this.ai), stopped = this.stopping;
+          this.child = null;
+          this.closeAsks();
+          this.endTurn(stopped ? "stopped" : "error", f.signedOut ? f.text : stopped ? "Stopped." : `${this.ai} stopped before it finished.`);
+          this.resetRun();
+          this.set(f.signedOut ? { phase: "signedOut" } : { phase: "error", error: why ? `${this.ai} couldn't be started. Check its path in Settings.` : `${this.ai} stopped unexpectedly. Restart to carry on from here.` });
+        };
+        child.on("error", (e) => gone(e.message));
+        child.on("close", () => gone(""));
+        return child;
+      }
+      refuse(m) {
+        if (m.type === "control_request") this.write({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: { behavior: "deny", message: "Agen-Link could not read this request." } } });
+      }
+      kill() {
+        const c = this.child;
+        this.run = null;
+        this.closeAsks();
+        this.child = null;
+        if (c) {
+          try {
+            c.stdin.end();
+          } catch (_) {
+          }
+          killTree(c);
+        }
+        clearTimeout(this.stopTimer);
+      }
+      write(o) {
+        if (this.child) this.child.stdin.write(JSON.stringify(o) + "\n");
+      }
+      control(request) {
+        return new Promise((resolve) => {
+          const id = "c" + this.nextId++;
+          const timer = setTimeout(() => {
+            this.ctl.delete(id);
+            resolve({ subtype: "error" });
+          }, REPLY_TIMEOUT);
+          this.ctl.set(id, (r) => {
+            clearTimeout(timer);
+            resolve(r);
+          });
+          this.write({ type: "control_request", request_id: id, request });
+        });
+      }
+      async applyMode() {
+        const wanted = this.session.mode;
+        this.control({ subtype: "apply_flag_settings", settings: { permissions: { ask: wanted === "ask" ? ["Bash", "PowerShell"] : [] } } });
+        const r = await this.control({ subtype: "set_permission_mode", mode: wanted === "auto" ? "auto" : "default" });
+        if (r.subtype === "error" && wanted === "auto" && this.session.mode === "auto") {
+          this.set({ mode: "ask" });
+          await this.applyMode();
+        }
+      }
+      // ---- messages from the CLI ----
+      onMessage(m) {
+        if (m.type === "control_response") {
+          const r = m.response || {}, done = this.ctl.get(r.request_id);
+          this.ctl.delete(r.request_id);
+          if (done) done(r);
+        } else if (m.type === "control_request") this.onRequest(m);
+        else if (m.type === "control_cancel_request") this.closeAsks(m.request_id);
+        else if (m.type === "system" && m.subtype === "init") {
+          this.sid = m.session_id;
+          const us = (m.mcp_servers || []).find((x) => x.name === "agenlink");
+          const unity = !us || us.status === "failed" ? "missing" : "ok";
+          if (unity !== this.session.unity) this.set({ unity });
+        } else if (m.parent_tool_use_id) {
+        } else if (m.type === "stream_event") this.onStream(m.event || {});
+        else if (m.type === "assistant") this.onAssistant((m.message || {}).content);
+        else if (m.type === "user") this.onResults((m.message || {}).content);
+        else if (m.type === "result") this.onResult(m);
+      }
+      onStream(e) {
+        if (e.type === "content_block_start" && e.content_block && e.content_block.type === "text") this.live = this.put({ kind: "text", text: "" });
+        else if (e.type === "content_block_delta" && e.delta && e.delta.type === "text_delta" && this.live) this.delta(e.delta.text);
+      }
+      onAssistant(content) {
+        for (const c of Array.isArray(content) ? content : []) {
+          if (c.type === "text") {
+            if (this.live) {
+              this.flush();
+              const it = this.live;
+              this.live = null;
+              if (it.text !== c.text) {
+                it.text = c.text;
+                this.put(it);
+              }
+            } else this.put({ kind: "text", text: c.text });
+          } else if (c.type === "tool_use") this.beginStep(c);
+        }
+      }
+      beginStep(c) {
+        this.flush();
+        this.live = null;
+        const d = labels.describe(c.name, c.input);
+        let step = this.items[this.items.length - 1];
+        if (!step || step.kind !== "step" || step.key !== d.key) step = { kind: "step", key: d.key, tool: c.name, count: 0, running: 0, failed: 0 };
+        step.count++;
+        step.running++;
+        this.tools.set(c.id, { tool: c.name, input: c.input, step, text: d.text });
+        this.showStep(step, d.text);
+      }
+      showStep(step, text) {
+        step.status = step.running > 0 ? "run" : step.failed === step.count ? "fail" : "ok";
+        step.label = text(step.count, step.status !== "run");
+        this.put(step);
+      }
+      onResults(content) {
+        for (const c of Array.isArray(content) ? content : []) {
+          if (c.type === "tool_result") this.finishStep(c.tool_use_id, c.is_error, typeof c.content === "string" ? c.content : (c.content || []).filter((x) => x.type === "text").map((x) => x.text).join("\n"));
+        }
+      }
+      finishStep(id, failed, text) {
+        const t = this.tools.get(id);
+        if (!t) return;
+        this.tools.delete(id);
+        t.step.running--;
+        if (failed) t.step.failed++;
+        else if (this.turn) changes.merge(this.turn.changes, changes.collect(t.tool, t.input, text));
+        this.showStep(t.step, t.text);
+      }
+      onResult(m) {
+        if (this.stopping) return this.finishStop();
+        if (!m.is_error) {
+          this.endTurn("ok", "");
+          return this.set({ phase: "ready" });
+        }
+        this.failTurn(m.result || (m.errors || []).join("\n"));
+      }
+      failTurn(why) {
+        const f = friendly(why, this.ai);
+        this.endTurn("error", f.text);
+        this.set({ phase: f.signedOut ? "signedOut" : "ready" });
+      }
+      endTurn(status, message) {
+        const t = this.turn;
+        if (!t) return;
+        this.turn = null;
+        this.flush();
+        this.live = null;
+        for (const x of this.tools.values()) if (x.step.running) {
+          x.step.running = 0;
+          x.step.failed = status === "ok" ? x.step.failed : x.step.count;
+          this.showStep(x.step, x.text);
+        }
+        this.tools.clear();
+        if (t.changes.objects.length || t.changes.files.length) this.put({ kind: "changes", turn: t.user, ...t.changes });
+        this.put({ kind: "turn", turn: t.user, status, seconds: Math.max(1, Math.round((Date.now() - t.at) / 1e3)), message });
+      }
+      // ---- approvals and questions ----
+      onRequest(m) {
+        const q = m.request || {};
+        if (q.subtype !== "can_use_tool") return this.write({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: "Not supported by Agen-Link" } });
+        const yes = (input) => this.write({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: { behavior: "allow", updatedInput: input } } });
+        const no = (message) => this.write({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: { behavior: "deny", message } } });
+        this.askFor(q.tool_name, q.input || {}, yes, no, m.request_id);
+      }
+      /** Goes ahead, or shows a card and waits. yes(input) and no(message) answer the CLI. */
+      askFor(tool, input, yes, no, request) {
+        let item, key = "";
+        if (tool === "AskUserQuestion") item = { kind: "question", questions: input.questions || [], status: "open" };
+        else {
+          const d = decide(tool, input, { mode: this.session.mode, cwd: this.cfg.cwd, allowed: this.allowed, judge: this.judge });
+          if (d.allow) return yes(input);
+          key = d.key;
+          item = { kind: "ask", title: d.title, detail: d.detail, code: d.code, status: "open" };
+        }
+        this.put(item);
+        this.open.set(item.id, { item, yes, no, key, input, request });
+        this.set({ phase: "waiting" });
+      }
+      settle(id, status, act) {
+        const a = this.open.get(id);
+        if (!a) return;
+        this.open.delete(id);
+        a.item.status = status;
+        this.put(a.item);
+        act(a);
+        if (!this.open.size && this.turn && !this.stopping) this.set({ phase: "working" });
+      }
+      closeAsks(request) {
+        for (const [id, a] of [...this.open]) if (!request || a.request === request) this.settle(id, "denied", (x) => {
+          if (!request) x.no(NO);
+        });
+      }
+      // ---- commands from Unity ----
+      async handle(c) {
+        switch (c.t) {
+          case "send":
+            return this.send(c);
+          case "stop":
+            return this.stop();
+          case "answer":
+            return this.settle(c.id, c.allow ? "allowed" : "denied", (a) => {
+              if (!c.allow) return a.no(NO);
+              a.yes(a.input);
+              if (!c.forChat) return;
+              this.allowed.add(a.key);
+              for (const [id, b] of [...this.open]) if (b.key === a.key && b.key) this.settle(id, "allowed", (x) => x.yes(x.input));
+            });
+          case "reply":
+            return this.settle(c.id, "allowed", (a) => {
+              a.item.answers = c.answers;
+              this.put(a.item);
+              a.yes({ ...a.input, answers: c.answers });
+            });
+          case "setModel":
+            this.set({ model: c.model });
+            return this.pushModel(c.model);
+          case "setEffort":
+            this.set({ effort: c.effort });
+            return this.pushEffort(c.effort);
+          case "setMode":
+            if (!["ask", "auto", "full"].includes(c.mode)) return void 0;
+            this.set({ mode: c.mode });
+            if (c.mode === "full") {
+              for (const [id, a] of [...this.open]) if (a.item.kind === "ask") this.settle(id, "allowed", (x) => x.yes(x.input));
+            }
+            return this.child ? this.applyMode() : void 0;
+          case "newChat":
+            return this.fresh();
+          case "restart":
+            this.closeAsks();
+            this.endTurn("error", "Restarted before this reply finished.");
+            this.kill();
+            return this.start(this.sid);
+          case "signIn":
+            return this.signIn(c);
+          case "signInCode":
+            return void (this.login && this.login.code(c.code));
+          case "cancelSignIn":
+            if (this.login) this.login.cancel();
+            this.login = null;
+            return this.set({ login: null, phase: this.child && this.signedIn !== false ? "ready" : "signedOut" });
+          case "signOut":
+            return this.signOut();
+          default:
+            return void 0;
+        }
+      }
+      send(c) {
+        if (this.session.phase !== "ready") return this.out({ t: "rejected", text: c.text, attachments: c.attachments || [], message: `${this.ai} isn't ready yet.` });
+        let content;
+        try {
+          content = toContent(c.text, c.attachments, { cwd: this.cfg.cwd, pdf: this.readsPdf });
+          if (c.news) content.push({ type: "text", text: `[From Agen-Link] ${c.news}` });
+        } catch (e) {
+          return this.out({ t: "rejected", text: c.text, attachments: c.attachments || [], message: e.message });
+        }
+        const user = this.put({ kind: "user", text: c.text || "", attachments: (c.attachments || []).map(({ name, kind, path }) => ({ name, kind, path })) });
+        this.turn = { user: user.id, at: Date.now(), changes: { objects: [], files: [] } };
+        this.set({ phase: "working", error: "", title: this.session.title || (c.text || (c.attachments[0] || {}).name || "New chat").slice(0, 80) });
+        return this.deliver(content);
+      }
+      deliver(content) {
+        this.write({ type: "user", message: { role: "user", content } });
+      }
+      pushModel(model) {
+        this.control({ subtype: "set_model", model });
+      }
+      pushEffort(effortLevel) {
+        this.control({ subtype: "apply_flag_settings", settings: { effortLevel } });
+      }
+      interrupt() {
+        this.control({ subtype: "interrupt" });
+      }
+      stop() {
+        if (!this.turn || this.stopping) return;
+        this.stopping = true;
+        this.closeAsks();
+        this.interrupt();
+        this.stopTimer = setTimeout(() => {
+          this.kill();
+          this.finishStop(true);
+          this.start(this.sid);
+        }, this.cfg.stopTimeout || STOP_TIMEOUT);
+      }
+      finishStop(restarting) {
+        clearTimeout(this.stopTimer);
+        this.stopping = false;
+        this.endTurn("stopped", "Stopped. Anything already added to your scene is still there.");
+        if (!restarting) this.set({ phase: "ready" });
+      }
+      clear() {
+        clearTimeout(this.stopTimer);
+        this.kill();
+        this.resetRun();
+        this.items = [];
+        this.allowed.clear();
+        this.sid = null;
+        this.session.title = "";
+        this.out({ t: "clear" });
+      }
+      fresh() {
+        this.clear();
+        return this.start();
+      }
+      signIn(c) {
+        if (this.turn || this.session.phase === "starting") return;
+        if (this.login) this.login.cancel();
+        this.set({ phase: "signingIn", error: "", login: { url: "" } });
+        this.login = account.signIn(this.cfg, c, {
+          onUrl: (url) => this.set({ login: { url } }),
+          onDone: (ok) => {
+            this.login = null;
+            if (ok) return this.fresh();
+            return this.set({ login: null, error: "Sign-in didn't finish. Please try again.", phase: this.child ? "ready" : "signedOut" });
+          }
+        });
+      }
+      async signOut() {
+        this.clear();
+        this.set({ phase: "starting", error: "" });
+        await account.signOut(this.cfg);
+        const who = await account.status(this.cfg);
+        if (who.loggedIn) return this.set({ phase: "signedOut", account: who, error: "This PC is still signed in with an API key or another setting, which signing out can't remove." });
+        return this.set({ phase: "signedOut", account: { email: "", plan: "", method: "" } });
+      }
+    };
+    ChatSession2.prototype.readsPdf = true;
+    module2.exports = { ChatSession: ChatSession2, friendly };
+  }
+});
+
+// chat/rpc.js
+var require_rpc = __commonJS({
+  "chat/rpc.js"(exports2, module2) {
+    var { spawn } = require("node:child_process");
+    var { ChatSession: ChatSession2 } = require_session();
+    var TIMEOUT = 6e4;
+    var LOGIN_TIMEOUT = 10 * 6e4;
+    var CLIENT = { name: "agen-link", title: "Agen-Link", version: "1" };
+    var RpcSession = class extends ChatSession2 {
+      /** Resolves to the result, or to {error} - never rejects. */
+      request(method, params, timeout = TIMEOUT) {
+        return new Promise((resolve) => {
+          const id = this.nextId++;
+          const timer = timeout ? setTimeout(() => {
+            this.ctl.delete(id);
+            resolve({ error: { message: `${this.ai} didn't answer.` } });
+          }, timeout) : null;
+          this.ctl.set(id, (r) => {
+            clearTimeout(timer);
+            resolve(r.error || r.subtype === "error" ? { error: r.error || { message: "" } } : r.result || {});
+          });
+          this.write({ jsonrpc: "2.0", id, method, params });
+        });
+      }
+      notify(method, params) {
+        this.write({ jsonrpc: "2.0", method, params });
+      }
+      reply(id, result) {
+        this.write({ jsonrpc: "2.0", id, result });
+      }
+      refuse(m) {
+        if (m.method && m.id !== void 0) this.write({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "Not supported by Agen-Link" } });
+      }
+      onMessage(m) {
+        if (!m.method) {
+          const done = this.ctl.get(m.id);
+          this.ctl.delete(m.id);
+          if (done) done(m);
+        } else if (m.id !== void 0) this.onAsked(m.method, m.params || {}, m);
+        else this.onNote(m.method, m.params || {});
+      }
+      // ---- streamed text ----
+      stream(id, text) {
+        if (!text) return;
+        if (!this.live || this.liveId !== id) {
+          this.flush();
+          this.live = this.put({ kind: "text", text: "" });
+          this.liveId = id;
+        }
+        this.delta(text);
+      }
+      // ---- the helper makes the decisions, so a change of mode needs nothing from the CLI ----
+      async applyMode() {
+      }
+      pushModel() {
+      }
+      pushEffort() {
+      }
+      openBrowser(url) {
+        if (!/^https:\/\//.test(url) || process.env.AGEN_LINK_NO_BROWSER) return;
+        const [exe, args] = process.platform === "win32" ? ["rundll32.exe", ["url.dll,FileProtocolHandler", url]] : [process.platform === "darwin" ? "open" : "xdg-open", [url]];
+        spawn(exe, args, { windowsHide: true, stdio: "ignore" }).on("error", () => {
+        });
+      }
+    };
+    RpcSession.prototype.judge = true;
+    RpcSession.prototype.quietErrors = true;
+    module2.exports = { RpcSession, CLIENT, LOGIN_TIMEOUT };
+  }
+});
+
+// chat/codex.js
+var require_codex = __commonJS({
+  "chat/codex.js"(exports2, module2) {
+    var { RpcSession, CLIENT } = require_rpc();
+    var { SERVER } = require_policy();
+    function unwrap(command) {
+      const m = /^"[^"]*\\(?:pwsh|powershell)\.exe" -Command (?:'([^']*)'|"((?:[^"\\]|\\[^])*)"|([^\s'"\\]+))$/i.exec(String(command || ""));
+      if (!m) return String(command || "");
+      return m[2] !== void 0 ? m[2].replace(/\\([^])/g, "$1") : m[1] !== void 0 ? m[1] : m[3];
+    }
+    var ENOUGH = [0, 177, 0];
+    var UPDATE = "To update it, close Unity and run: npm install -g @openai/codex@latest";
+    function tooOld(userAgent) {
+      const m = /\/(\d+)\.(\d+)\.(\d+)/.exec(String(userAgent || ""));
+      if (!m) return "";
+      const at = ENOUGH.findIndex((n, i) => Number(m[i + 1]) !== n);
+      return at >= 0 && Number(m[at + 1]) < ENOUGH[at] ? m[0].slice(1) : "";
+    }
+    var effortsOf = (m) => (m.supportedReasoningEfforts || []).map((e) => e.reasoningEffort).filter((e) => e !== "persistent");
+    var looksOnly = (actions) => Array.isArray(actions) && actions.length > 0 && actions.every((a) => ["read", "listFiles", "search"].includes(a.type));
+    var patch = (changes) => ({ changes: (changes || []).map((c) => ({ path: c.path, to: (c.kind || {}).move_path || void 0, kind: (c.kind || {}).type, diff: c.diff })) });
+    var CodexSession2 = class _CodexSession extends RpcSession {
+      resetRun() {
+        super.resetRun();
+        this.begun = /* @__PURE__ */ new Map();
+        this.turnId = null;
+      }
+      async start(resume) {
+        const run = this.run = {};
+        this.set({ phase: "starting", error: "", login: null });
+        const child = this.spawnCli([...this.cfg.exeArgs || [], "app-server", ...this.cfg.args || [], "-c", `mcp_servers.${SERVER}.default_tools_approval_mode="prompt"`]);
+        const stale = () => this.run !== run || this.child !== child;
+        const hello = await this.request("initialize", { clientInfo: CLIENT, capabilities: null });
+        if (stale()) return;
+        if (hello.error) return this.noAnswer();
+        this.notify("initialized");
+        if (!await this.readAccount() || stale()) {
+          if (!stale()) this.set({ phase: "signedOut" });
+          return;
+        }
+        const list = await this.request("model/list", {});
+        if (stale()) return;
+        this.defaults = {};
+        const models = (list.data || []).filter((m) => !m.hidden).map((m) => {
+          this.defaults[m.model] = m.defaultReasoningEffort;
+          return { id: m.model, label: m.displayName, description: m.description || "", efforts: effortsOf(m) };
+        });
+        const s = this.session;
+        const model = models.some((m) => m.id === s.model) ? s.model : null;
+        const params = { cwd: this.cfg.cwd, model, ...this.cfg.prompt ? { developerInstructions: this.cfg.prompt } : {}, ...this.safety(true) };
+        let thread = resume ? await this.request("thread/resume", { threadId: resume, ...params }) : { error: true };
+        if (stale()) return;
+        if (thread.error) thread = await this.request("thread/start", params);
+        if (stale()) return;
+        if (thread.error) {
+          this.kill();
+          return this.set({ phase: "error", error: thread.error.message || `${this.ai} couldn't start a chat.` });
+        }
+        this.sid = thread.thread.id;
+        const usable = !models.length || models.some((m) => m.id === thread.model);
+        const picked = usable ? thread.model : ((list.data || []).find((m) => m.isDefault) || { model: models[0].id }).model;
+        const wanted = !models.length ? "" : s.model && s.model !== "default" && !model ? s.model : usable ? "" : thread.model;
+        this.note = this.noteFor(tooOld(hello.userAgent), wanted, (models.find((m) => m.id === picked) || {}).label || picked);
+        this.set({ models, model: picked, effort: this.fitEffort(models, picked, s.effort || thread.reasoningEffort) });
+        this.set({ phase: "ready" });
+      }
+      noteFor(old, wanted, used) {
+        if (old) return `Your Codex (${old}) is out of date, so ${wanted ? `this chat can't use ${wanted} and is using ${used} instead` : "newer models may be missing"}. ${UPDATE}`;
+        return wanted ? `${wanted} isn't available to you right now, so this chat is using ${used} instead.` : "";
+      }
+      /** Said once, and only after a reply: Unity's undo and History both rely on what comes before that. */
+      endTurn(status, message) {
+        const talking = !!this.turn;
+        super.endTurn(status, message);
+        if (!talking || !this.note || this.said) return;
+        this.said = true;
+        this.put({ kind: "turn", status: "note", message: this.note });
+      }
+      fitEffort(models, id, effort) {
+        const m = models.find((x) => x.id === id);
+        return !m || m.efforts.includes(effort) ? effort || "" : this.defaults[id] || "";
+      }
+      safety(starting) {
+        const full = this.session.mode === "full";
+        if (starting) return { approvalPolicy: "untrusted", approvalsReviewer: "user", sandbox: full ? "danger-full-access" : "workspace-write" };
+        return {
+          approvalPolicy: "untrusted",
+          approvalsReviewer: "user",
+          sandboxPolicy: full ? { type: "dangerFullAccess" } : { type: "workspaceWrite", writableRoots: [], networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: false }
+        };
+      }
+      pushModel(id) {
+        this.set({ effort: this.fitEffort(this.session.models, id, this.session.effort) });
+      }
+      // ---- account ----
+      async readAccount() {
+        const r = await this.request("account/read", { refreshToken: false });
+        if (r.error) return true;
+        const a = r.account;
+        this.signedIn = !!a || !r.requiresOpenaiAuth;
+        this.set({ account: { email: a && a.email || "", plan: a && a.planType || "", method: a && a.type || "" } });
+        return this.signedIn;
+      }
+      async signIn() {
+        if (this.turn || this.session.phase === "starting") return void 0;
+        if (!this.child) {
+          await this.start(this.sid);
+          if (!this.child) return void 0;
+        }
+        if (this.login) this.login.cancel();
+        this.set({ phase: "signingIn", error: "", login: { url: "" } });
+        const login = this.login = { id: null, early: [], cancel: () => {
+          if (login.id) this.request("account/login/cancel", { loginId: login.id });
+        }, code: () => {
+        } };
+        const r = await this.request("account/login/start", { type: "chatgpt" });
+        if (this.login !== login) {
+          login.id = r.loginId;
+          login.cancel();
+          return void 0;
+        }
+        if (r.error || !r.authUrl) return this.signInFailed();
+        login.id = r.loginId;
+        this.set({ login: { url: r.authUrl } });
+        for (const p of login.early) this.onNote("account/login/completed", p);
+        if (this.login === login) this.openBrowser(r.authUrl);
+        return void 0;
+      }
+      signInFailed() {
+        this.login = null;
+        this.set({ login: null, error: "Sign-in didn't finish. Please try again.", phase: this.signedIn ? "ready" : "signedOut" });
+      }
+      async signOut() {
+        if (this.turn) {
+          this.closeAsks();
+          this.endTurn("stopped", "Stopped.");
+        }
+        const r = this.child ? await this.request("account/logout") : { error: true };
+        if (r.error) return this.set({ error: "Signing out didn't work. Please try again." });
+        this.clear();
+        return this.start();
+      }
+      // ---- talking ----
+      async deliver(content) {
+        const input = content.map((c) => c.type === "image" ? { type: "image", url: `data:${c.source.media_type};base64,${c.source.data}` } : { type: "text", text: c.text, text_elements: [] });
+        const turn = this.turn, s = this.session;
+        const r = await this.request("turn/start", { threadId: this.sid, input, model: s.model, effort: s.effort || null, ...this.safety() });
+        if (this.turn !== turn) return;
+        if (r.error) {
+          if (this.stopping) this.finishStop();
+          else this.failTurn(r.error.message);
+          return;
+        }
+        this.turnId = (r.turn || {}).id;
+        if (this.stopping) this.interrupt();
+      }
+      interrupt() {
+        if (this.turnId) this.request("turn/interrupt", { threadId: this.sid, turnId: this.turnId });
+      }
+      onNote(method, p) {
+        if (method === "account/login/completed") {
+          if (!this.login) return void 0;
+          if (!this.login.id) {
+            this.login.early.push(p);
+            return void 0;
+          }
+          if (p.loginId && p.loginId !== this.login.id) return void 0;
+          if (!p.success) return this.signInFailed();
+          this.login = null;
+          return this.fresh();
+        }
+        if (method === "mcpServer/startupStatus/updated") {
+          if (p.name === SERVER && p.status !== "starting") this.set({ unity: p.status === "ready" ? "ok" : "missing" });
+          return void 0;
+        }
+        if (p.threadId !== this.sid || !this.turn) return void 0;
+        if (method === "item/agentMessage/delta") return this.stream(p.itemId, p.delta);
+        if (method === "item/started") return this.onStarted(p.item);
+        if (method === "item/completed") return this.onFinished(p.item);
+        if (method === "turn/completed") return this.onTurnEnd(p.turn || {});
+        return void 0;
+      }
+      /** @returns {[string, object]|null} the tool name and input the shared rules understand */
+      static read(item) {
+        switch (item.type) {
+          case "commandExecution":
+            return ["Bash", { command: unwrap(item.command), looksOnly: looksOnly(item.commandActions) }];
+          case "fileChange":
+            return ["Patch", patch(item.changes)];
+          case "mcpToolCall":
+            return [`mcp__${item.server}__${item.tool}`, item.arguments || {}];
+          case "webSearch":
+            return ["WebSearch", { query: item.query }];
+          default:
+            return null;
+        }
+      }
+      onStarted(item) {
+        const call = _CodexSession.read(item);
+        if (!call || this.begun.has(item.id)) return;
+        this.begun.set(item.id, call);
+        this.beginStep({ id: item.id, name: call[0], input: call[1] });
+      }
+      onFinished(item) {
+        if (item.type === "agentMessage") {
+          if (this.live && this.liveId === item.id) {
+            this.flush();
+            const it = this.live;
+            this.live = null;
+            if (it.text !== item.text) {
+              it.text = item.text;
+              this.put(it);
+            }
+          } else if (item.text) this.put({ kind: "text", text: item.text });
+          return;
+        }
+        this.onStarted(item);
+        const text = ((item.result || {}).content || []).filter((x) => x.type === "text").map((x) => x.text).join("\n");
+        this.finishStep(item.id, ["failed", "declined"].includes(item.status) || !!item.error, text);
+      }
+      onTurnEnd(turn) {
+        if (this.turnId && turn.id !== this.turnId) return void 0;
+        this.turnId = null;
+        this.begun.clear();
+        if (this.stopping) return this.finishStop();
+        this.closeAsks();
+        if (turn.status === "failed") return this.failTurn((turn.error || {}).message);
+        this.endTurn("ok", "");
+        return this.set({ phase: "ready" });
+      }
+      // ---- approvals ----
+      onAsked(method, p, m) {
+        const decision = (d) => () => this.reply(m.id, { decision: d });
+        if (method === "item/commandExecution/requestApproval") {
+          return this.askFor("Bash", { command: unwrap(p.command), looksOnly: p.kind === "command" && looksOnly(p.commandActions), description: p.reason || "" }, decision("accept"), decision("decline"), m.id);
+        }
+        if (method === "item/fileChange/requestApproval") {
+          const known = this.begun.get(p.itemId);
+          const input = known && known[0] === "Patch" ? known[1] : { changes: [] };
+          return this.askFor("Patch", p.grantRoot ? { changes: [...input.changes, { path: p.grantRoot, kind: "update", diff: "" }] } : input, decision("accept"), decision("decline"), m.id);
+        }
+        if (method === "mcpServer/elicitation/request") {
+          const tool = /run tool "([^"]+)"/.exec(p.message || ""), meta = p._meta || {};
+          if (meta.codex_approval_kind !== "mcp_tool_call" || !tool) return this.reply(m.id, { action: "decline", content: null, _meta: null });
+          return this.askFor(`mcp__${p.serverName}__${tool[1]}`, meta.tool_params || {}, () => this.reply(m.id, { action: "accept", content: {}, _meta: null }), () => this.reply(m.id, { action: "decline", content: null, _meta: null }), m.id);
+        }
+        if (method === "item/tool/requestUserInput") {
+          const asked = p.questions || [];
+          const questions = asked.map((q) => ({ header: q.header, question: q.question, options: q.options || [], multiSelect: false }));
+          const answers = (given) => Object.fromEntries(asked.map((q) => [q.id, { answers: [].concat((given || {})[q.question] || []).map(String) }]));
+          return this.askFor("AskUserQuestion", { questions }, (input) => this.reply(m.id, { answers: answers(input.answers) }), () => this.reply(m.id, { answers: answers({}) }), m.id);
+        }
+        return this.refuse(m);
+      }
+    };
+    module2.exports = { CodexSession: CodexSession2, unwrap };
+  }
+});
+
+// chat/antigravity.js
+var require_antigravity = __commonJS({
+  "chat/antigravity.js"(exports2, module2) {
+    var fs = require("node:fs");
+    var path = require("node:path");
+    var { RpcSession, CLIENT, LOGIN_TIMEOUT } = require_rpc();
+    var { SERVER, inside } = require_policy();
+    var RULES = { enableTelemetry: false, permissions: { allow: [], ask: ["write_file(*)", "command(*)", "mcp(*)"], deny: [] } };
+    var AUTH_NEEDED = -32e3;
+    var local = (p) => String(p || "").replace(/^\/(?=[A-Za-z]:[\\/])/, "");
+    var lines = (s, m) => s ? s.split("\n").map((l) => m + l).join("\n") : "";
+    function read(call) {
+      const a = call.rawInput || call.args || {};
+      const diffs = (call.content || []).filter((c) => c.type === "diff");
+      const at = (call.locations || []).map((l) => local(l.path)).filter(Boolean);
+      switch (call.name) {
+        case "run_command":
+          return ["Bash", { command: a.CommandLine, description: a.toolSummary }];
+        case "call_mcp_tool":
+          return [`mcp__${a.ServerName}__${a.ToolName}`, a.Arguments || {}];
+        case "search_web":
+          return ["WebSearch", { query: a.query || a.Query || "" }];
+        case "read_url_content":
+          return ["WebFetch", { url: a.Url || a.url || "" }];
+        default:
+      }
+      if (call.kind === "edit" || diffs.length) {
+        const changes = diffs.length ? diffs.map((d) => ({ path: local(d.path), kind: d.oldText == null ? "add" : "update", diff: d.oldText == null ? d.newText || "" : [lines(d.oldText, "- "), lines(d.newText, "+ ")].filter(Boolean).join("\n") })) : (at.length ? at : [a.Path].filter(Boolean)).map((p) => ({ path: p, kind: call.name === "write_file" && !a.Overwrite && !fs.existsSync(p) ? "add" : "update", diff: a.Content || "" }));
+        return ["Patch", { changes }];
+      }
+      if (call.kind === "read" && at.length) return ["Read", { file_path: at[0] }];
+      if (call.kind === "search") return ["Grep", { path: at[0] || "." }];
+      return [String(call.name || call.title || "a tool"), a];
+    }
+    var AntigravitySession2 = class extends RpcSession {
+      async start(resume) {
+        const run = this.run = {};
+        this.set({ phase: "starting", error: "", login: null });
+        const dir = path.join(this.cfg.home, "antigravity-cli");
+        try {
+          fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify(RULES, null, 2));
+        } catch (e) {
+          return this.set({ phase: "error", error: `Agen-Link couldn't write its Antigravity settings: ${e.message}` });
+        }
+        const child = this.spawnCli([...this.cfg.exeArgs || [], "acp", "--gemini-dir", this.cfg.home]);
+        const stale = () => this.run !== run || this.child !== child;
+        const hello = await this.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: CLIENT });
+        if (stale()) return void 0;
+        if (hello.error) return this.noAnswer();
+        const mcp = this.cfg.mcp, where = { cwd: this.cfg.cwd, ...this.cfg.prompt ? { _meta: { antigravity: { systemPrompt: { append: this.cfg.prompt } } } } : {}, mcpServers: mcp ? [{ name: SERVER, command: mcp.command, args: mcp.args, env: Object.entries(mcp.env || {}).map(([name, value]) => ({ name, value })) }] : [] };
+        let s = resume ? await this.request("session/resume", { sessionId: resume, ...where }) : { error: true };
+        if (stale()) return void 0;
+        const resumed = !s.error;
+        if (s.error) s = await this.request("session/new", where);
+        if (stale()) return void 0;
+        if (s.error) {
+          this.signedIn = false;
+          if (s.error.code === AUTH_NEEDED || /authenticat|sign.?in|log.?in/i.test(s.error.message)) return this.set({ phase: "signedOut" });
+          this.kill();
+          return this.set({ phase: "error", error: s.error.message || `${this.ai} couldn't start a chat.` });
+        }
+        this.signedIn = true;
+        this.sid = resumed ? resume : s.sessionId;
+        const tier = (((s._meta || {}).antigravity || {}).tier || {}).name || this.session.account.plan;
+        this.set({ account: { email: "", plan: tier || "", method: "google" }, unity: mcp ? this.session.unity : "missing" });
+        const { model, effort } = this.session;
+        this.readOptions(s.configOptions);
+        if (model !== this.session.model && this.session.models.some((m) => m.id === model)) await this.option("model", model);
+        if (effort && effort !== this.session.effort) await this.option("thought_level", effort);
+        if (!stale()) this.set({ phase: "ready" });
+        return void 0;
+      }
+      // ---- model and effort ----
+      readOptions(options) {
+        const find = (id) => (options || []).find((o) => o.id === id);
+        const model = find("model"), level = find("thought_level");
+        if (!model) return;
+        const efforts = level ? level.options.map((o) => o.value) : [];
+        this.set({ models: model.options.map((o) => ({ id: o.value, label: o.name, description: o.description || "", efforts })), model: model.currentValue, effort: level ? level.currentValue : "" });
+      }
+      async option(configId, value) {
+        const r = await this.request("session/set_config_option", { sessionId: this.sid, configId, value });
+        if (!r.error) this.readOptions(r.configOptions);
+      }
+      pushModel(id) {
+        return this.option("model", id);
+      }
+      pushEffort(id) {
+        return this.option("thought_level", id);
+      }
+      // ---- account ----
+      async signIn() {
+        if (this.turn || this.session.phase === "starting") return void 0;
+        if (!this.child) {
+          await this.start(this.sid);
+          if (!this.child) return void 0;
+        }
+        this.set({ phase: "signingIn", error: "", login: { url: "" } });
+        const login = this.login = { cancel: () => {
+        }, code: () => {
+        } };
+        const r = await this.request("authenticate", { methodId: "oauth-personal" }, LOGIN_TIMEOUT);
+        if (this.login !== login) return void 0;
+        this.login = null;
+        if (!r.error) return this.fresh();
+        return this.set({ login: null, error: "Sign-in didn't finish. Please try again.", phase: this.signedIn ? "ready" : "signedOut" });
+      }
+      async signOut() {
+        if (this.turn) {
+          this.closeAsks();
+          this.endTurn("stopped", "Stopped.");
+        }
+        const r = this.child ? await this.request("logout", {}) : { error: true };
+        if (r.error) return this.set({ error: "Signing out didn't work. Please try again." });
+        this.clear();
+        return this.start();
+      }
+      // ---- talking ----
+      async deliver(content) {
+        const prompt = content.map((c) => {
+          if (c.type === "image") return { type: "image", mimeType: c.source.media_type, data: c.source.data };
+          if (c.type === "document") return { type: "resource", resource: { uri: "attachment:///" + encodeURIComponent(c.title), mimeType: c.source.media_type, blob: c.source.data } };
+          return { type: "text", text: c.text };
+        });
+        const turn = this.turn;
+        const r = await this.request("session/prompt", { sessionId: this.sid, prompt }, 0);
+        if (this.turn !== turn) return void 0;
+        if (this.stopping) return this.finishStop();
+        this.closeAsks();
+        if (r.error) return this.failTurn(r.error.message);
+        const cut = { max_tokens: "The reply was too long and was cut off. Ask it to carry on.", max_turn_requests: "It stopped after a lot of steps. Ask it to carry on.", refusal: `${this.ai} can't help with that.` }[r.stopReason];
+        this.endTurn(cut ? "error" : "ok", cut || "");
+        return this.set({ phase: "ready" });
+      }
+      interrupt() {
+        this.notify("session/cancel", { sessionId: this.sid });
+      }
+      onNote(method, p) {
+        const u = p.update || {};
+        if (method !== "session/update" || p.sessionId !== this.sid) return;
+        if (u.sessionUpdate === "config_option_update") this.readOptions(u.configOptions);
+        else if (!this.turn) {
+        } else if (u.sessionUpdate === "agent_message_chunk" && u.content && u.content.type === "text") this.stream(u.messageId || "reply", u.content.text);
+        else if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update") this.onTool(u);
+      }
+      onTool(u) {
+        if (!this.tools.has(u.toolCallId)) {
+          if (u.status === "completed" || u.status === "failed") {
+            if (u.sessionUpdate === "tool_call_update") return;
+          }
+          let [name, input] = read(u);
+          if (name === "Read" && inside(this.cfg.home, input.file_path)) [name, input] = ["ToolSearch", {}];
+          this.beginStep({ id: u.toolCallId, name, input });
+        }
+        if (u.status !== "completed" && u.status !== "failed") return;
+        const out = u.rawOutput, text = typeof out === "string" ? out : (u.content || []).map((c) => (c.content || {}).text || "").join("\n");
+        if (u.status === "completed" && this.tools.get(u.toolCallId).tool.startsWith(`mcp__${SERVER}__`) && this.session.unity !== "ok") this.set({ unity: "ok" });
+        this.finishStep(u.toolCallId, u.status === "failed", text);
+      }
+      // ---- approvals ----
+      onAsked(method, p, m) {
+        if (method !== "session/request_permission") return this.refuse(m);
+        const options = p.options || [], once = (kind) => options.find((o) => o.kind === kind);
+        const answer = (o) => this.reply(m.id, { outcome: o ? { outcome: "selected", optionId: o.optionId } : { outcome: "cancelled" } });
+        const [name, input] = read(p.toolCall || {});
+        return this.askFor(name, input, () => answer(once("allow_once")), () => answer(once("reject_once")), m.id);
+      }
+    };
+    module2.exports = { AntigravitySession: AntigravitySession2, read };
+  }
+});
+
+// chat.js
+var net = require("node:net");
+var { encode, Decoder, T } = require_protocol();
+var { ChatSession } = require_session();
+var { CodexSession } = require_codex();
+var { AntigravitySession } = require_antigravity();
+var TOKEN = process.env.UBCHAT_TOKEN || "";
+var CONFIG = JSON.parse(process.env.UBCHAT_CONFIG || "{}");
+var PARENT_PID = Number(process.env.UBCHAT_PARENT_PID || 0);
+delete process.env.UBCHAT_TOKEN;
+var client = null;
+var write = (sock, event) => {
+  try {
+    sock.write(encode(T.CHAT_EVT, Buffer.from(JSON.stringify(event))));
+  } catch (_) {
+  }
+};
+var Session = { codex: CodexSession, antigravity: AntigravitySession }[CONFIG.cli] || ChatSession;
+var session = new Session(CONFIG, (event) => {
+  if (client) write(client, event);
+});
+var server = net.createServer((sock) => {
+  const dec = new Decoder();
+  let authed = false;
+  sock.on("data", (chunk) => {
+    for (const f of dec.push(chunk)) {
+      if (!authed) {
+        if (f.type !== T.AUTH || !TOKEN || f.payload.toString() !== TOKEN) {
+          sock.destroy();
+          return;
+        }
+        authed = true;
+        if (client) client.destroy();
+        client = sock;
+        session.flush();
+        write(sock, session.snapshot());
+      } else if (f.type === T.CHAT_CMD) {
+        let command;
+        try {
+          command = JSON.parse(f.payload.toString());
+        } catch (_) {
+          continue;
+        }
+        Promise.resolve(session.handle(command)).catch((e) => session.set({ error: String(e.message || e) }));
+      }
+    }
+  });
+  sock.on("close", () => {
+    if (client === sock) client = null;
+  });
+  sock.on("error", () => {
+  });
+});
+var quit = () => {
+  session.kill();
+  if (session.login) session.login.cancel();
+  process.exit(0);
+};
+server.listen(0, "127.0.0.1", () => {
+  process.stdout.write(`UBCHAT_PORT=${server.address().port}
+`);
+  session.start();
+});
+if (PARENT_PID) setInterval(() => {
+  try {
+    process.kill(PARENT_PID, 0);
+  } catch (_) {
+    quit();
+  }
+}, 3e3);

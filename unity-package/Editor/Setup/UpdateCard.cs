@@ -20,6 +20,9 @@ namespace AgenLink.Setup
             public string Command;
         }
 
+        /// <summary>The small label beside an AI that has a newer version; null when it is current or not known.</summary>
+        public static string Label(Age age) => age == Age.Slightly || age == Age.Clearly ? "Update available" : null;
+
         /// <summary>
         /// The card for <paramref name="p"/>, or null when there is nothing to show: not clearly behind, hidden with
         /// "Not now" for this version, an open question from the AI on screen, or nothing useful to offer.

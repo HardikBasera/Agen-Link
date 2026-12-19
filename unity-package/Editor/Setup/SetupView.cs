@@ -134,6 +134,9 @@ namespace AgenLink.Setup
         /// <summary>Opens a download page. Replaced in picture runs.</summary>
         internal static Action<string> OpenPage = Application.OpenURL;
 
+        /// <summary>How far behind an installed AI program is, for its "Update available" label. Tests replace it.</summary>
+        internal static Func<Program, Age> AgeOf = p => VersionCheck.For(p, out _, out _);
+
         private readonly Action _start;
         private readonly VisualElement _list;
         private readonly Button _startButton;
@@ -331,6 +334,12 @@ namespace AgenLink.Setup
             else if (found.Value)
             {
                 side.Add(Text("Installed", "setup-status ok"));
+                string newer = SetupState.Ais.Contains(p) ? UpdateCard.Label(AgeOf(p)) : null;
+                if (newer != null)
+                {
+                    side.Add(Text(newer, "setup-status hint"));
+                    said.Append(' ').Append(newer);
+                }
             }
             else
             {

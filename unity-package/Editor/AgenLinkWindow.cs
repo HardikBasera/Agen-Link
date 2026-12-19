@@ -631,6 +631,9 @@ namespace AgenLink
             int cliSel = Mathf.Max(0, Cli.CliRegistry.IndexOf(BridgeSettings.TerminalCli));
             int cliNext = EditorGUILayout.Popup("CLI", cliSel, cliLabels);
             if (cliNext != cliSel) BridgeSettings.TerminalCli = Cli.CliRegistry.All[cliNext].Id;
+            AgenLink.Setup.Program? cliProgram = Chat.ChatUpdate.ProgramOf(BridgeSettings.TerminalCli);
+            string cliNewer = cliProgram == null ? null : AgenLink.Setup.UpdateCard.Label(AgenLink.Setup.VersionCheck.For(cliProgram.Value, out _, out _));
+            if (cliNewer != null) EditorGUILayout.LabelField(" ", cliNewer + ". Open the chat to update it.", EditorStyles.miniLabel);
             EditorGUILayout.LabelField("Restart the terminal session to apply a new CLI.", EditorStyles.miniLabel);
 
             int font = EditorGUILayout.IntSlider("Font size", BridgeSettings.TerminalFontSize, 8, 28);

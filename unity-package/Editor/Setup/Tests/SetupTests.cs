@@ -206,6 +206,29 @@ public class SetupTests
     }
 
     [Test]
+    public void SetupView_SaysWhenAnInstalledAiHasAnUpdate()
+    {
+        System.Func<Program, Age> ageOf = SetupView.AgeOf;
+        try
+        {
+            _has[Program.Claude] = true;
+            _has[Program.Codex] = true;
+            LookEverywhere();
+            SetupView.AgeOf = p => p == Program.Claude ? Age.Slightly : Age.Current;
+            var view = new SetupView(null);
+            view.Refresh();
+            StringAssert.Contains("Update available", AllText(view.Q("row-" + Program.Claude)));
+            StringAssert.DoesNotContain("Update available", AllText(view.Q("row-" + Program.Codex)));
+
+            Assert.AreEqual("Update available", UpdateCard.Label(Age.Clearly));
+            Assert.AreEqual("Update available", UpdateCard.Label(Age.Slightly));
+            Assert.IsNull(UpdateCard.Label(Age.Current));
+            Assert.IsNull(UpdateCard.Label(Age.Unknown));
+        }
+        finally { SetupView.AgeOf = ageOf; }
+    }
+
+    [Test]
     public void SetupView_HelpersRowSaysReadyOnce()
     {
         LookEverywhere();

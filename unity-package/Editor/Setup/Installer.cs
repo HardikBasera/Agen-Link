@@ -278,7 +278,7 @@ namespace AgenLink.Setup
         /// exit.txt, and gives recipes Save-File, Save-Script, Invoke-Native and Invoke-Script. $here is the run
         /// folder. Any error ends the run as failed.
         /// </summary>
-        private static string Wrap(string recipe)
+        internal static string Wrap(string recipe)
         {
             return @"$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'

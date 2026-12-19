@@ -35,35 +35,41 @@ body:
     validations:
       required: false
   - type: input
+    id: agen-version
+    attributes:
+      label: Agen-Link version
+      description: Shown on Agen-Link's page in Window ▸ Package Manager.
+      placeholder: "0.5.0"
+    validations:
+      required: true
+  - type: input
     id: unity-version
     attributes:
       label: Unity version
-      placeholder: "2022.3.x LTS / Unity 6"
-    validations:
-      required: true
-  - type: input
-    id: node-version
-    attributes:
-      label: Node.js version
-      placeholder: "node -v"
+      placeholder: "2022.3.16f1 / 6000.3.25f1"
     validations:
       required: true
   - type: dropdown
-    id: cli
+    id: install-method
     attributes:
-      label: Which CLI?
+      label: How did you install Agen-Link?
       options:
-        - Claude Code
-        - Antigravity (agy)
-        - Both
-        - N/A
+        - Git link in Package Manager (https://github.com/HardikBasera/Agen-Link.git)
+        - Git link ending in a version (for example ...Agen-Link.git#v0.5.0)
+        - From a folder on disk (Add package from disk)
+        - Other
     validations:
       required: true
-  - type: input
-    id: agen-version
+  - type: dropdown
+    id: ai
     attributes:
-      label: Agen-Link version / commit
-      placeholder: "0.1.0 or commit SHA"
+      label: Which AI?
+      options:
+        - Claude
+        - ChatGPT (Codex)
+        - Gemini (Antigravity)
+        - More than one
+        - None / not about an AI
     validations:
       required: true
   - type: checkboxes
@@ -71,7 +77,5 @@ body:
     attributes:
       label: Before submitting
       options:
-        - label: I ran `install/setup.cmd` and did not move/rename the folder afterward.
-          required: true
         - label: I searched existing issues and this isn't a duplicate.
           required: true

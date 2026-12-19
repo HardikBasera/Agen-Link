@@ -18,8 +18,8 @@ function toContent(text, list, { cwd, pdf = true }) {
   for (const a of list) {
     if (a.kind === 'unity') { notes.push(`Unity object: ${a.text || a.name}`); continue; }
     if (a.kind === 'note') { notes.push(`${a.name}:\n${a.text}`); continue; }
-    const full = path.resolve(cwd, a.path || '');
-    if (!a.path || !inside(cwd, full)) throw new Error(`${a.name} couldn't be attached because it's outside your project.`);
+    if (!a.path || !inside(cwd, a.path)) throw new Error(`${a.name} couldn't be attached because it's outside your project.`);
+    const full = path.resolve(cwd, a.path);
     let size;
     try { size = fs.statSync(full).size; }
     catch (_) { throw new Error(`${a.name} is no longer there. Remove it and add it again.`); }

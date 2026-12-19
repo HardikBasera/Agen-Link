@@ -1,0 +1,14 @@
+{
+  "name": "agen-link-tools",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Maintainer tools: builds the ready-to-run helpers shipped in unity-package/Helpers~",
+  "scripts": {
+    "build": "node build-helpers.mjs",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  }
+}

@@ -3,16 +3,16 @@ using System.IO;
 using System.Text;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
-using UnityEditor.PackageManager;
 using UnityEngine;
 using UnityEngine.Rendering;
+using AgenLink.Setup;
 
 namespace AgenLink
 {
     /// <summary>
     /// Builds the MCP config for each CLI (Claude: %TEMP% file passed via --mcp-config; Antigravity: the
-    /// HOME-level config agy reads), generates the shared project-memory files, and resolves the MCP
-    /// server path.
+    /// HOME-level config agy reads) and generates the shared project-memory files. Node and the MCP
+    /// server come from HelperStore.
     /// </summary>
     internal static class ConfigBuilder
     {
@@ -22,40 +22,27 @@ namespace AgenLink
             return Directory.GetParent(Application.dataPath).FullName;
         }
 
-        /// <summary>Find mcp-server/build/index.js (manual override first, then the package's sibling folder).</summary>
-        public static string ResolveMcpServerPath()
+        /// <summary>
+        /// Node and the MCP server, both full paths, for an AI's config. False when either is missing; then
+        /// <see cref="HelperStore.Problem"/> says why. AIs get the full Node path, as a plain `node` may be an old one or none.
+        /// </summary>
+        public static bool FindMcpServer(out string node, out string server)
         {
-            string custom = BridgeSettings.McpServerPath;
-            if (!string.IsNullOrEmpty(custom) && File.Exists(custom)) return custom;
-
-            try
-            {
-                var pi = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(BridgeSettings).Assembly);
-                if (pi != null && !string.IsNullOrEmpty(pi.resolvedPath))
-                {
-                    string candidate = Path.GetFullPath(Path.Combine(pi.resolvedPath, "..", "mcp-server", "build", "index.js"));
-                    if (File.Exists(candidate)) return candidate;
-                }
-            }
-            catch { /* not installed as a package */ }
-
-            return null;
+            server = HelperStore.McpServer;
+            node = server == null ? null : HelperStore.Node;
+            return node != null;
         }
 
         public static string WriteMcpConfigTemp()
         {
-            string mcpPath = ResolveMcpServerPath();
-            if (mcpPath == null)
-                throw new Exception(
-                    "Could not find mcp-server/build/index.js. Build it (run install/setup.cmd or `npm run build` " +
-                    "in mcp-server) and/or set the path in Agen-Link ▸ Settings.");
+            if (!FindMcpServer(out string node, out string mcpPath)) throw new Exception(HelperStore.Problem);
 
             string jsonPath = mcpPath.Replace("\\", "/");
-            int port = BridgeSettings.Port;
+            int port = BridgeSettings.SessionPort;
             string root = ProjectRoot().Replace("\\", "/");
             // AGEN_LINK_PROJECT_ROOT + AGEN_LINK_CLI let the MCP server's memory tools locate the
             // shared store and tag who wrote each note. Same env goes to the Antigravity config below.
-            string json = "{\"mcpServers\":{\"agenlink\":{\"command\":\"node\",\"args\":[" + Json.Str(jsonPath) +
+            string json = "{\"mcpServers\":{\"agenlink\":{\"command\":" + Json.Str(node) + ",\"args\":[" + Json.Str(jsonPath) +
                           "],\"env\":{\"AGEN_LINK_PORT\":" + Json.Str(port.ToString()) +
                           ",\"AGEN_LINK_PROJECT_ROOT\":" + Json.Str(root) +
                           ",\"AGEN_LINK_CLI\":" + Json.Str("claude") + "}}}}";
@@ -84,20 +71,25 @@ namespace AgenLink
         /// HOME-level <c>~/.gemini/config/mcp_config.json</c> (project-local config is unreliable). We merge
         /// our `agenlink` server in, preserving any other servers, and rewrite it on each Start so the port /
         /// project root stay current. agy auto-loads the project's AGENTS.md natively, so no context wiring is
-        /// needed here. Returns false (without wiring anything) if the MCP server isn't built — agy still
-        /// launches, just without Unity awareness — so the caller can surface that loudly; true on success.
+        /// needed here. Returns false (without wiring anything) if the MCP server isn't built or the file can't
+        /// be read — agy still launches, just without Unity awareness — so the caller can surface that loudly;
+        /// true on success.
         /// </summary>
-        public static bool WriteAntigravityMcpConfig()
-        {
-            string mcpPath = ResolveMcpServerPath();
-            if (mcpPath == null) return false;
+        public static bool WriteAntigravityMcpConfig() => WriteAntigravityMcpConfig(out _);
 
-            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        /// <summary>As above; <paramref name="problem"/> says in plain words why nothing was wired when it returns false.</summary>
+        public static bool WriteAntigravityMcpConfig(out string problem)
+        {
+            string home = Cli.CliProvider.SpecialFolder(Environment.SpecialFolder.UserProfile);
             // agy kept its Gemini-CLI predecessor's ".gemini" directory — this path is correct, don't "fix" it.
             string dir = Path.Combine(home, ".gemini", "config");
             Directory.CreateDirectory(dir);
             string cfgPath = Path.Combine(dir, "mcp_config.json");
 
+            // The file is shared with the user's own Gemini setup and lists their other MCP servers. If it can't be
+            // read, writing ours would wipe theirs, so leave it exactly as it is and say which file it is.
+            string unreadable = "Gemini's settings file " + cfgPath + " could not be read, so it was left unchanged. " +
+                                "Fix or delete that file, then restart the session.";
             JObject cfg;
             try
             {
@@ -105,22 +97,27 @@ namespace AgenLink
                     ? JObject.Parse(File.ReadAllText(cfgPath))
                     : new JObject();
             }
-            catch { cfg = new JObject(); } // corrupt/partial file — start fresh rather than fail the launch
+            catch { problem = unreadable; return false; }
 
-            if (!(cfg["mcpServers"] is JObject servers)) { servers = new JObject(); cfg["mcpServers"] = servers; }
+            JObject servers;
+            if (cfg["mcpServers"] == null || cfg["mcpServers"].Type == JTokenType.Null) cfg["mcpServers"] = servers = new JObject();
+            else if ((servers = cfg["mcpServers"] as JObject) == null) { problem = unreadable; return false; }
+
+            if (!FindMcpServer(out string node, out string mcpPath)) { problem = HelperStore.Problem; return false; }
             servers["agenlink"] = new JObject
             {
-                ["command"] = "node",
+                ["command"] = node,
                 ["args"] = new JArray(mcpPath.Replace("\\", "/")),
                 ["env"] = new JObject
                 {
-                    ["AGEN_LINK_PORT"] = BridgeSettings.Port.ToString(),
+                    ["AGEN_LINK_PORT"] = BridgeSettings.SessionPort.ToString(),
                     ["AGEN_LINK_PROJECT_ROOT"] = ProjectRoot().Replace("\\", "/"),
                     ["AGEN_LINK_CLI"] = "antigravity",
                 },
             };
 
             File.WriteAllText(cfgPath, cfg.ToString(Newtonsoft.Json.Formatting.Indented), new UTF8Encoding(false));
+            problem = null;
             return true;
         }
 

@@ -26,6 +26,9 @@ namespace AgenLink
 
         // chat tab (takes the place of the terminal tab when chosen in Settings)
         private Chat.ChatView _chat;
+
+        // what to install, laid over the Terminal tab while something required is missing
+        private UnityEngine.UIElements.VisualElement _termSetup;
         private static bool ChatChosen => BridgeSettings.MainView == "chat";
 
         // terminal tab
@@ -79,6 +82,7 @@ namespace AgenLink
 
         private void OnEnable()
         {
+            Setup.HelperStore.CheckNodeSoon();   // so starting a session doesn't wait for it
             TryReconnectTerminal();
             SyncChat();
         }
@@ -98,6 +102,7 @@ namespace AgenLink
             // OnInspectorUpdate fires ~10x/sec regardless of focus, so draining here keeps the bridge alive.
             MainThreadDispatcher.Pump();
             SyncChat();
+            SyncTerminalSetup();
 
             // OnOutput already calls Repaint(), but that paint also waits for a tick the parked editor isn't
             // giving it — so nudge a repaint here too while a session is live, to un-stall terminal output.
@@ -123,11 +128,27 @@ namespace AgenLink
             if (show) _chat.EnsureStarted();
         }
 
+        /// <summary>The terminal needs Node, the helpers and an AI. Until they are there, its tab shows what to install.</summary>
+        private static bool TerminalNeedsSetup => !Setup.SetupState.Ready && !PtyHostLauncher.HostAlive();
+
+        private void SyncTerminalSetup()
+        {
+            bool show = _tab == 0 && !ChatChosen && TerminalNeedsSetup;
+            if (show) Setup.SetupState.KeepLooking();
+            if (_termSetup == null)
+            {
+                if (!show) return;
+                rootVisualElement.Add(_termSetup = Setup.SetupView.Framed(new Setup.SetupView(null), null));
+            }
+            var display = show ? UnityEngine.UIElements.DisplayStyle.Flex : UnityEngine.UIElements.DisplayStyle.None;
+            if (_termSetup.style.display != display) { _termSetup.style.display = display; Repaint(); }
+        }
+
         private void OnGUI()
         {
             Tabs[0] = ChatChosen ? "Chat" : "Terminal";
             int tab = GUILayout.Toolbar(_tab, Tabs);
-            if (tab != _tab) { _tab = tab; EditorApplication.delayCall += () => { if (this != null) SyncChat(); }; }
+            if (tab != _tab) { _tab = tab; EditorApplication.delayCall += () => { if (this != null) { SyncChat(); SyncTerminalSetup(); } }; }
             EditorGUILayout.Space(2);
             switch (_tab)
             {
@@ -153,6 +174,9 @@ namespace AgenLink
 
         private void DrawTerminal()
         {
+            // The setup list covers the tab. It is built and shown from OnInspectorUpdate, never while drawing.
+            if (TerminalNeedsSetup) return;
+
             // Terminal owns the keyboard while its tab is focused: tell Unity's ShortcutManager a
             // text field is being edited, so editor shortcuts (F = frame selected, W/E/R = gizmos,
             // Shift+Space = maximize) don't fire from keystrokes meant for the CLI. IMGUI resets this
@@ -169,28 +193,31 @@ namespace AgenLink
             using (new EditorGUI.DisabledScope(!PtyHostLauncher.HostAlive()))
                 if (GUILayout.Button("■ Stop", EditorStyles.toolbarButton, GUILayout.Width(70))) StopTerminal();
             GUILayout.FlexibleSpace();
+            AgenLink.Setup.Program? termProgram = Chat.ChatUpdate.ProgramOf(BridgeSettings.TerminalCli);
+            string termNewer = termProgram == null ? null : AgenLink.Setup.UpdateCard.Label(AgenLink.Setup.VersionCheck.For(termProgram.Value, out _, out _));
+            if (termNewer != null) GUILayout.Label(new GUIContent(termNewer, "A newer " + Cli.CliRegistry.Current.DisplayName + " is out. Open the chat to update it."), EditorStyles.miniLabel);
+            if (PtyHostLauncher.HostOutdated()) GUILayout.Label("Restart to finish updating", EditorStyles.miniBoldLabel);
             EditorGUILayout.LabelField("status: " + _termStatus, EditorStyles.miniLabel, GUILayout.Width(180));
             EditorGUILayout.EndHorizontal();
 
             // Loud warning when the CLI has (or will have) no agen_* tools. Without them the CLI can't see or
             // edit the Editor and quietly falls back to asking the user / writing scripts — so make it visible.
             string mcpIssue = LaunchDiagnostics.McpFailure;
-            if (string.IsNullOrEmpty(mcpIssue) && ConfigBuilder.ResolveMcpServerPath() == null)
-                mcpIssue = "mcp-server/build/index.js was not found.";
+            if (string.IsNullOrEmpty(mcpIssue) && Setup.HelperStore.McpServer == null)
+                mcpIssue = Setup.HelperStore.Problem;
             if (!string.IsNullOrEmpty(mcpIssue))
             {
                 EditorGUILayout.HelpBox(
                     "Unity tools NOT loaded — the CLI is running without the agen_* tools, so it cannot see or " +
                     "edit the Editor and will fall back to asking you / writing scripts. (" + mcpIssue + ") " +
-                    "Run install/setup.cmd (or `npm run build` in mcp-server), then Restart the session.",
+                    "Open Agen-Link Setup to fix it, then Restart the session.",
                     MessageType.Error);
-                if (GUILayout.Button("Open Settings", GUILayout.Width(120)))
-                    _tab = System.Array.IndexOf(Tabs, "Settings");
+                if (GUILayout.Button("Open Agen-Link Setup", GUILayout.Width(170))) Setup.SetupWindow.Open();
             }
 
-            if (PtyHostLauncher.ResolvePtyHostEntry() == null)
+            if (Setup.HelperStore.TerminalHost == null)
             {
-                EditorGUILayout.HelpBox("pty-host is not built. Run install/setup.cmd (installs node-pty), then restart Unity.", MessageType.Warning);
+                EditorGUILayout.HelpBox(Setup.HelperStore.Problem, MessageType.Warning);
                 return;
             }
 
@@ -228,12 +255,24 @@ namespace AgenLink
                 GUI.FocusControl(TermFocusSink);
         }
 
+        private bool _termWaitingForNode; // right after Unity starts, Node's version may still be being checked
+
         private void StartTerminal()
         {
             EnsureTerminalObjects();
             _termExited = false; _termStatus = "starting…"; Repaint();
-            string err;
-            if (!PtyHostLauncher.Start(_termBuffer.Cols, _termBuffer.Rows, out err))
+            if (_termWaitingForNode) return;   // a second click while waiting
+            _termWaitingForNode = true;
+            PtyHostLauncher.StartWhenReady(_termBuffer.Cols, _termBuffer.Rows, error =>
+            {
+                _termWaitingForNode = false;
+                if (this != null) TerminalStarted(error);
+            });
+        }
+
+        private void TerminalStarted(string err)
+        {
+            if (err != null)
             {
                 _termStatus = "failed";
                 EditorUtility.DisplayDialog("Terminal", "Could not start session:\n" + err, "OK");
@@ -316,8 +355,11 @@ namespace AgenLink
             EditorGUILayout.LabelField("Account", EditorStyles.boldLabel);
             if (!_ghInstalled)
             {
-                EditorGUILayout.HelpBox("GitHub CLI (gh) not found. Run install/setup.cmd to install it, then restart Unity.", MessageType.Warning);
+                EditorGUILayout.HelpBox("The GitHub CLI isn't installed yet. Open Window ▸ Agen-Link Setup to install it, then click Re-check.", MessageType.Warning);
+                EditorGUILayout.BeginHorizontal();
+                if (GUILayout.Button("Open Agen-Link Setup", GUILayout.Width(170))) Setup.SetupWindow.Open();
                 if (GUILayout.Button("Re-check", GUILayout.Width(80))) RefreshGitStatus();
+                EditorGUILayout.EndHorizontal();
             }
             else if (string.IsNullOrEmpty(_ghActiveAccount))
             {
@@ -581,12 +623,20 @@ namespace AgenLink
             EditorGUILayout.LabelField("You can switch back at any time. Pick Claude, ChatGPT or Gemini in the chat's model menu.", EditorStyles.miniLabel);
 
             EditorGUILayout.Space(8);
+            EditorGUILayout.LabelField("Setup", EditorStyles.boldLabel);
+            if (GUILayout.Button("Open Agen-Link Setup", GUILayout.Width(170))) Setup.SetupWindow.Open();
+            EditorGUILayout.LabelField("Install or check Node.js, Claude, ChatGPT, Gemini and the GitHub CLI.", EditorStyles.miniLabel);
+
+            EditorGUILayout.Space(8);
             EditorGUILayout.LabelField("Terminal", EditorStyles.boldLabel);
 
             string[] cliLabels = Cli.CliRegistry.DisplayNames;
             int cliSel = Mathf.Max(0, Cli.CliRegistry.IndexOf(BridgeSettings.TerminalCli));
             int cliNext = EditorGUILayout.Popup("CLI", cliSel, cliLabels);
             if (cliNext != cliSel) BridgeSettings.TerminalCli = Cli.CliRegistry.All[cliNext].Id;
+            AgenLink.Setup.Program? cliProgram = Chat.ChatUpdate.ProgramOf(BridgeSettings.TerminalCli);
+            string cliNewer = cliProgram == null ? null : AgenLink.Setup.UpdateCard.Label(AgenLink.Setup.VersionCheck.For(cliProgram.Value, out _, out _));
+            if (cliNewer != null) EditorGUILayout.LabelField(" ", cliNewer + ". Open the chat to update it.", EditorStyles.miniLabel);
             EditorGUILayout.LabelField("Restart the terminal session to apply a new CLI.", EditorStyles.miniLabel);
 
             int font = EditorGUILayout.IntSlider("Font size", BridgeSettings.TerminalFontSize, 8, 28);
@@ -598,20 +648,12 @@ namespace AgenLink
             EditorGUILayout.LabelField("Status:", BridgeServer.IsRunning ? $"listening on 127.0.0.1:{BridgeServer.ActivePort}" : "stopped");
             int port = EditorGUILayout.IntField("Port", BridgeSettings.Port);
             if (port != BridgeSettings.Port && port > 0 && port < 65536) BridgeSettings.Port = port;
+            EditorGUILayout.LabelField("Click Restart bridge to use a new port.", EditorStyles.miniLabel);
             if (GUILayout.Button("Restart bridge", GUILayout.Width(120))) BridgeServer.Restart();
 
             EditorGUILayout.Space(8);
             EditorGUILayout.LabelField("MCP server", EditorStyles.boldLabel);
-            string resolved = ConfigBuilder.ResolveMcpServerPath();
-            EditorGUILayout.LabelField("Resolved path:", resolved ?? "(not found — build mcp-server)", EditorStyles.wordWrappedMiniLabel);
-            EditorGUILayout.BeginHorizontal();
-            BridgeSettings.McpServerPath = EditorGUILayout.TextField("Override", BridgeSettings.McpServerPath);
-            if (GUILayout.Button("Browse", GUILayout.Width(70)))
-            {
-                string p = EditorUtility.OpenFilePanel("Select mcp-server/build/index.js", "", "js");
-                if (!string.IsNullOrEmpty(p)) BridgeSettings.McpServerPath = p;
-            }
-            EditorGUILayout.EndHorizontal();
+            EditorGUILayout.LabelField("Resolved path:", Setup.HelperStore.McpServer ?? Setup.HelperStore.Problem, EditorStyles.wordWrappedMiniLabel);
 
             foreach (var provider in Cli.CliRegistry.All)
             {

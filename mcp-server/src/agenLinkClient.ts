@@ -1,5 +1,6 @@
 import net from "node:net";
 import { randomUUID } from "node:crypto";
+import { projectRoot } from "./memory.js";
 
 export interface AgenLinkResponse {
   id: string;
@@ -147,7 +148,8 @@ export function agenLinkRequest(
           );
         });
 
-        socket.write(JSON.stringify({ id, command, params }) + "\n");
+        // The project folder lets the Editor refuse a request meant for another open Unity project.
+        socket.write(JSON.stringify({ id, command, params, project: projectRoot() }) + "\n");
       }),
   );
 }

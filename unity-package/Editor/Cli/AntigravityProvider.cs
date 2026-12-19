@@ -4,6 +4,7 @@ using System.IO;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 using AgenLink.History;
+using AgenLink.Setup;
 using AgenLink.Terminal;
 
 namespace AgenLink.Cli
@@ -37,16 +38,11 @@ namespace AgenLink.Cli
             if (!string.IsNullOrEmpty(custom) && File.Exists(custom)) return custom;
 
             // Standard install location: %LOCALAPPDATA%\agy\bin\agy.exe
-            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string primary = Path.Combine(local, "agy", "bin", "agy.exe");
-            if (File.Exists(primary)) return primary;
+            string found = ProgramFinder.Find(ExeFileName,
+                Path.Combine(SpecialFolder(Environment.SpecialFolder.LocalApplicationData), "agy", "bin"));
+            if (found != null) return found;
 
-            string onPath = ScanPath(ExeFileName);
-            if (onPath != null) return onPath;
-
-            throw new Exception(
-                "Could not find the Antigravity CLI (agy.exe). Install it from " +
-                "https://antigravity.google/docs/cli-install, or set its path in Agen-Link ▸ Settings ▸ Antigravity CLI.");
+            throw new Exception(NotInstalledMessage);
         }
 
         /// <summary>
@@ -60,8 +56,8 @@ namespace AgenLink.Cli
         {
             try
             {
-                if (ConfigBuilder.WriteAntigravityMcpConfig()) LaunchDiagnostics.McpFailure = null;
-                else TerminalConfigBuilder.ReportMcpFailure("mcp-server/build/index.js was not found.");
+                if (ConfigBuilder.WriteAntigravityMcpConfig(out string problem)) LaunchDiagnostics.McpFailure = null;
+                else TerminalConfigBuilder.ReportMcpFailure(problem);
             }
             catch (Exception e) { TerminalConfigBuilder.ReportMcpFailure(e.Message); }
             return new List<string>();
@@ -78,15 +74,14 @@ namespace AgenLink.Cli
                 ["prompt"] = ChatPrompt,
                 ["home"] = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgenLink", "antigravity"),
             };
-            string server = ConfigBuilder.ResolveMcpServerPath();
-            if (server != null)
+            if (ConfigBuilder.FindMcpServer(out string node, out string server))
                 config["mcp"] = new JObject
                 {
-                    ["command"] = "node",
+                    ["command"] = node,
                     ["args"] = new JArray(server.Replace("\\", "/")),
                     ["env"] = new JObject
                     {
-                        ["AGEN_LINK_PORT"] = BridgeSettings.Port.ToString(),
+                        ["AGEN_LINK_PORT"] = BridgeSettings.SessionPort.ToString(),
                         ["AGEN_LINK_PROJECT_ROOT"] = ConfigBuilder.ProjectRoot().Replace("\\", "/"),
                         ["AGEN_LINK_CLI"] = Id,
                     },

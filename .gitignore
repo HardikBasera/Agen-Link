@@ -28,3 +28,7 @@ pty-host/spike/
 # ---- Internal design/planning docs + handoff (kept locally, not published) ----
 docs/superpowers/
 CLAUDE.md
+
+# Temporary folders of the helper build
+unity-package/Helpers-building~/
+unity-package/Helpers-old*~/

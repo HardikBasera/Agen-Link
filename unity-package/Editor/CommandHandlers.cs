@@ -23,6 +23,25 @@ namespace AgenLink
             public string id;
             public string command;
             public RequestParams @params;
+            public string project;   // the MCP server's project folder; missing from helpers before 0.5
+        }
+
+        /// <summary>
+        /// This Editor's project folder, set by BridgeServer.Start on the main thread so that the ping, answered on
+        /// a socket thread, can report it. Another Editor uses it to tell whether this port belongs to its project.
+        /// </summary>
+        internal static volatile string ProjectFolder;
+
+        /// <summary>
+        /// The refusal for a request whose project folder is another one, or null when it may run. A request
+        /// without a project comes from an older helper and still works.
+        /// </summary>
+        private static string RefuseOtherProject(RequestEnvelope req)
+        {
+            if (string.IsNullOrEmpty(req.project) || BridgeServer.SameFolder(req.project, ConfigBuilder.ProjectRoot())) return null;
+            string name = Path.GetFileName(req.project.Replace('\\', '/').TrimEnd('/'));
+            return Error(req.id, $"This AI session belongs to another Unity project ({name}). " +
+                                 "Restart it from this project's Agen-Link window.");
         }
 
         // Internal (not private) so the Ops.* handlers can receive it directly. JsonUtility-parsed: flat
@@ -117,6 +136,9 @@ namespace AgenLink
             try { req = JsonUtility.FromJson<RequestEnvelope>(line); } catch { /* fall through to sync path */ }
             if (req != null)
             {
+                string refusal = RefuseOtherProject(req);
+                if (refusal != null) return Task.FromResult(refusal);
+
                 var p = req.@params ?? new RequestParams();
                 Func<Task<string>> spansFrames = null;
 
@@ -179,6 +201,7 @@ namespace AgenLink
 
             string data = new JObj()
                 .B("listenerAlive", true)
+                .S("project", ProjectFolder)
                 .B("mainThreadResponsive", responsive)
                 .N("mainThreadIdleMs", idleMs)
                 .N("queueDepth", MainThreadDispatcher.QueueDepth)

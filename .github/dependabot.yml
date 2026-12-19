@@ -31,6 +31,17 @@ updates:
     labels:
       - "dependencies"
 
+  # Maintainer tools: the build of the ready-to-run helpers (unity-package/Helpers~)
+  - package-ecosystem: "npm"
+    directory: "/tools"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps(tools)"
+    labels:
+      - "dependencies"
+
   # Keep GitHub Actions pinned actions up to date
   - package-ecosystem: "github-actions"
     directory: "/"

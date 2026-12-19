@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-19
+
+Tested on Unity 2022.3.16f1 and 6000.3.25f1. Unity 2021.3, 6000.0 and 6.7 were not run.
+
+### Added
+- **Install from one link.** Paste `https://github.com/HardikBasera/Agen-Link.git` into **Package Manager ▸ + ▸ Add
+  package from git URL**. No zip, no `setup.cmd`, no `npm install`. The two Node helpers now ship ready to run in
+  `unity-package/Helpers~` and are copied once per PC to `%LOCALAPPDATA%\AgenLink\helpers\`, so a running terminal
+  never locks the package and Unity can update it. Installs from a folder keep working.
+- **Setup window** (**Window ▸ Agen-Link Setup**). It opens once per PC and installs what is missing with one click
+  each: Node.js, Claude, ChatGPT (Codex), Gemini (Antigravity) and the GitHub CLI, from their makers, shared by all
+  projects. Node.js is a private copy for Agen-Link, checked against a fixed checksum; no administrator rights needed.
+- **Version notices.** Once a day Agen-Link checks the makers' public version files; nothing about you or your project
+  is sent. An AI program that is out of date gets an **Update available** label, and a card with **Update** when
+  it is clearly behind. A new Agen-Link is announced on its page in Package Manager, and Unity's **Update** button
+  installs it.
+- AI programs installed after Unity started are found without restarting Unity.
+
+### Changed
+- Each open project now has its own bridge port. If another project's Editor holds the port in Settings, the next free
+  one is used, and AI programs are given the port in use. The Editor refuses a request meant for another project.
+- Every AI config gets the full path to a Node.js 20 or newer, so Node.js no longer has to be on the PATH.
+- After an Agen-Link update, the chat moves to the new helper by itself and keeps the conversation; an open terminal
+  shows "Restart to finish updating".
+- `main` now holds released versions only, because the git link installs from it. New work goes to one branch per
+  coming version (`next/…`).
+
+### Removed
+- The `install/` folder (`setup.cmd` and `setup.ps1`). See "Moving from the zip download" in the README.
+- The MCP server path setting. A value stored by an older version is ignored.
+
+### Fixed
+- Starting the terminal could freeze Unity when the helper never answered. The wait is now limited, and a failure
+  shows the helper's own error text. Windows 10 older than version 1903 gets a plain message instead.
+- With two projects open, one project's AI could reach the other project's Editor.
+- An Antigravity settings file that couldn't be read was overwritten, losing the other MCP servers in it. It is now
+  left alone and the problem is named.
+- The bridge no longer starts when Unity runs in batch mode.
+- An old Node.js found first no longer hides a newer one.
+
+### Security
+- The terminal’s secret is no longer passed on to the AI program and the commands it runs.
+- A program that merely connects to the terminal port no longer disconnects the real terminal; only a correct sign-in replaces it.
+- Gemini (Antigravity) now asks before a search or read that does not name exactly one place.
+
 ## [0.4.5] - 2026-12-13
 
 ### Added
@@ -312,7 +357,8 @@ Initial public release.
 ### Security
 - All listeners bind to localhost only; terminal host uses per-session token authentication.
 
-[Unreleased]: https://github.com/HardikBasera/Agen-Link/compare/v0.4.5...HEAD
+[Unreleased]: https://github.com/HardikBasera/Agen-Link/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/HardikBasera/Agen-Link/compare/v0.4.5...v0.5.0
 [0.4.5]: https://github.com/HardikBasera/Agen-Link/compare/v0.4.0...v0.4.5
 [0.4.0]: https://github.com/HardikBasera/Agen-Link/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/HardikBasera/Agen-Link/compare/v0.3.1...v0.3.2

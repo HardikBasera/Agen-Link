@@ -9,15 +9,6 @@ function unwrap(command) {
   if (!m) return String(command || '');
   return m[2] !== undefined ? m[2].replace(/\\([^])/g, '$1') : m[1] !== undefined ? m[1] : m[3];
 }
-const ENOUGH = [0, 177, 0]; // an older Codex is not offered the newest models (GPT-6.3-Astra needs this one)
-const UPDATE = 'To update it, close Unity and run: npm install -g @openai/codex@latest';
-/** The version in "agen-link/0.177.4 (Windows ...)" when it is too old; otherwise, or when it can't be read, "". */
-function tooOld(userAgent) {
-  const m = /\/(\d+)\.(\d+)\.(\d+)/.exec(String(userAgent || ''));
-  if (!m) return '';
-  const at = ENOUGH.findIndex((n, i) => Number(m[i + 1]) !== n);
-  return at >= 0 && Number(m[at + 1]) < ENOUGH[at] ? m[0].slice(1) : '';
-}
 // "persistent" keeps going on long tasks by itself. On a Faster-Smarter slider it would look like the smartest choice.
 const effortsOf = (m) => (m.supportedReasoningEfforts || []).map((e) => e.reasoningEffort).filter((e) => e !== 'persistent');
 const looksOnly = (actions) => Array.isArray(actions) && actions.length > 0 && actions.every((a) => ['read', 'listFiles', 'search'].includes(a.type));
@@ -58,13 +49,11 @@ class CodexSession extends RpcSession {
     const usable = !models.length || models.some((m) => m.id === thread.model);
     const picked = usable ? thread.model : ((list.data || []).find((m) => m.isDefault) || { model: models[0].id }).model;
     const wanted = !models.length ? '' : s.model && s.model !== 'default' && !model ? s.model : usable ? '' : thread.model;
-    this.note = this.noteFor(tooOld(hello.userAgent), wanted, (models.find((m) => m.id === picked) || {}).label || picked);
+    // Whether Codex itself is out of date is Unity's to say, from its daily version check.
+    const used = (models.find((m) => m.id === picked) || {}).label || picked;
+    this.note = wanted ? `${wanted} isn't available to you right now, so this chat is using ${used} instead.` : '';
     this.set({ models, model: picked, effort: this.fitEffort(models, picked, s.effort || thread.reasoningEffort) });
     this.set({ phase: 'ready' });
-  }
-  noteFor(old, wanted, used) {
-    if (old) return `Your Codex (${old}) is out of date, so ${wanted ? `this chat can't use ${wanted} and is using ${used} instead` : 'newer models may be missing'}. ${UPDATE}`;
-    return wanted ? `${wanted} isn't available to you right now, so this chat is using ${used} instead.` : '';
   }
   /** Said once, and only after a reply: Unity's undo and History both rely on what comes before that. */
   endTurn(status, message) {

@@ -118,3 +118,142 @@ test('a search pattern cannot reach outside the project, and odd tool input does
   assert.equal(at('Grep', { pattern: 'x', glob: '../../*' }), false);
   assert.equal(typeof labels.describe('mcp__agenlink__agen_manage_asset', { action: 'constructor' }).text(1, true), 'string');
 });
+
+test('a search filter may be a list, and every entry must stay inside the project', () => {
+  const at = (tool, input) => decide(tool, input, { mode: 'ask', cwd: process.cwd(), allowed: new Set() }).allow;
+  assert.equal(at('Grep', { path: '.', glob: ['*.cs', 'Assets/**'] }), true);
+  assert.equal(at('Grep', { path: '.', glob: ['*.cs', '../x'] }), false);
+  assert.equal(at('Grep', { path: '.', glob: ['*.cs', 'C:/Users/**'] }), false);
+  assert.equal(at('Grep', { path: '.', glob: ['*.cs', 5] }), false);
+  assert.equal(at('Grep', { path: '.', glob: 5 }), false);
+  assert.equal(at('Glob', { pattern: ['*.cs', '../x'] }), false);
+  assert.equal(at('Glob', { pattern: ['*.cs'] }), true);
+});
+
+test('staysInside is true only for filters that cannot reach outside once braces are expanded', () => {
+  const { staysInside } = require('../chat/policy');
+  for (const f of ['*.cs', 'Assets/**/*.cs', '**/*.{cs,shader}', '{*.cs,*.js}', '!*.meta', 'Assets\\**\\*.cs']) assert.equal(staysInside(f), true, f);
+  const many = '{' + Array.from({ length: 33 }, (_, i) => 'a' + i).join(',') + '}{x,y}'; // 66 combinations
+  for (const f of ['../x', 'a/../b', 'C:/Users/**', '{C:/Users/**,x}', '.{.,x}/a', '{.,x}./a', '.\\./a', '/etc/*', '{/etc,x}/*', '!../x',
+    '~/x', '[.][.]/x', '@(..)/x', '{a,{b,c}}', '{a', 'a}', many, null, {}, undefined, 5, 'a\u0001b']) assert.equal(staysInside(f), false, String(f));
+  assert.equal(staysInside('{' + Array.from({ length: 32 }, (_, i) => 'a' + i).join(',') + '}{x,y}'), true); // exactly 64
+});
+
+test('"allow for this chat" on a search covers only that exact request', () => {
+  const first = { path: 'Assets', glob: 'odd[1]' };
+  const d = ask('Grep', first);
+  assert.equal(d.allow, false);
+  assert.match(d.code, /odd\[1\]/);
+  const allowed = new Set([d.key]);
+  const again = (tool, input) => ask(tool, input, { allowed }).allow;
+  assert.equal(again('Grep', { path: 'Assets', glob: 'odd[1]' }), true);
+  assert.equal(again('Grep', { path: 'Assets', glob: 'odd[2]' }), false);
+  assert.equal(again('Grep', { path: 'Assets', glob: ['odd[1]', 'x[1]'] }), false);
+  assert.equal(again('Glob', { path: 'Assets', pattern: 'odd[1]' }), false);
+  assert.equal(ask('Read', { file_path: '../x.txt' }).code, ''); // no filters: the card looks as before
+});
+
+test('a write card names every path when one of them is outside the project', () => {
+  const good = path.join(cwd, 'Assets', 'A.cs'), bad = path.resolve(cwd, '..', 'N.ipynb');
+  const d = ask('NotebookEdit', { file_path: good, notebook_path: bad });
+  assert.match(d.detail, /outside your project/);
+  assert.ok(d.detail.includes(bad), d.detail);
+  assert.ok(d.detail.includes(good), 'the path inside the project is named too: ' + d.detail);
+});
+
+test('Gemini: an odd path into its own settings folder is judged like any other path', () => {
+  const { read } = require('../chat/antigravity');
+  const { inside } = require('../chat/policy');
+  const home = path.join(cwd, '..', 'agy-home');
+  for (const odd of [' ' + path.join(home, 'mcp_config.json'), path.join(home, 'x.json') + ' ', '~/' + 'x.json']) {
+    const [name, input] = read({ kind: 'read', locations: [{ path: odd }] });
+    assert.equal(name, 'Read');
+    assert.equal(input.file_path, odd, 'the path reaches the rules exactly as it was written');
+    assert.equal(inside(home, input.file_path), false, 'so it is not taken for a look at its own tools: ' + JSON.stringify(odd));
+    const [tool, change] = read({ kind: 'edit', name: 'write_file', rawInput: { Path: odd, Content: 'x' }, locations: [{ path: odd }] });
+    assert.equal(tool, 'Patch');
+    assert.match(ask(tool, change).detail, /outside your project/);
+  }
+});
+
+test('a path starting with ~ is outside the project, even though no folder of that name exists', () => {
+  const { inside } = require('../chat/policy');
+  for (const p of ['~', '~/secret.txt', '~\\secret.txt', '~other/x']) assert.equal(inside(cwd, p), false, p);
+  assert.equal(inside(cwd, 'Assets/Old.cs'), true);
+  assert.equal(ask('Read', { file_path: '~/.ssh/id_rsa' }).allow, false);
+  assert.equal(ask('Grep', { path: '~', glob: '*.txt' }).allow, false);
+  const w = ask('Write', { file_path: '~/x.cs', content: 'x' });
+  assert.match(w.detail, /outside your project/);
+  assert.equal(ask('Write', { file_path: '~/x.cs' }, { allowed: new Set([ask('Write', { file_path: 'Assets/A.cs' }).key]) }).allow, false);
+});
+
+test('a reader call with both file_path and path needs both inside the project', () => {
+  const inProject = path.join(cwd, 'Assets', 'Old.cs');
+  assert.equal(ask('Read', { file_path: inProject, path: cwd }).allow, true);
+  assert.equal(ask('Read', { file_path: inProject, path: path.join(cwd, '..') }).allow, false);
+  assert.equal(ask('Grep', { path: cwd, file_path: path.join(cwd, '..', 'secret.txt') }).allow, false);
+  const d = ask('Read', { file_path: inProject, path: path.join(cwd, '..') });
+  assert.ok(d.detail.endsWith(` and ${path.join(cwd, '..')}.`), d.detail); // the card shows both places
+  const allowed = new Set([d.key]); // allowing one pair covers only that pair
+  assert.equal(ask('Read', { file_path: inProject, path: path.join(cwd, '..', '..') }, { allowed }).allow, false);
+});
+
+test('a search filter with any control character asks', () => {
+  const { staysInside } = require('../chat/policy');
+  for (const ch of ['\u0000', '\u001f', '\u007f', '\u0085', '\u009f', '\u2028', '\u2029']) assert.equal(staysInside(`a${ch}b/*.cs`), false, JSON.stringify(ch));
+  assert.equal(staysInside('Assets/**/*.cs'), true);
+});
+
+// Paths another program could read differently from Node: each counts as outside the project.
+const ODD = [' C:/Windows/win.ini', 'C:/Windows/win.ini ', ' ~/x', '\t~/x', 'Assets/a\u0000b.cs', 'Assets/a\u2028b.cs', '\u00a0Assets/x.cs', 5, {}, ['Assets/x.cs']];
+const FILES = new Set([ask('Write', { file_path: 'Assets/A.cs' }).key]); // "allow for this chat" on files
+
+test('a path with odd spaces, control characters, ~ or no text at all is outside the project', () => {
+  const { inside } = require('../chat/policy');
+  for (const p of ODD) assert.equal(inside(cwd, p), false, JSON.stringify(p));
+  for (const p of ODD) {
+    for (const allowed of [new Set(), FILES]) {
+      const label = `${JSON.stringify(p)} ${allowed.size ? 'with files allowed' : ''}`;
+      assert.equal(ask('Read', { file_path: p }, { allowed }).allow, false, 'Read ' + label);
+      assert.equal(ask('Grep', { path: p, glob: '*.cs' }, { allowed }).allow, false, 'Grep ' + label);
+      assert.equal(ask('Write', { file_path: p, content: 'x' }, { allowed }).allow, false, 'Write ' + label);
+      assert.equal(ask('Patch', { changes: [{ path: p, kind: 'update', diff: '' }] }, { allowed }).allow, false, 'Patch ' + label);
+    }
+  }
+  const card = ask('Read', { file_path: ' C:/Windows/win.ini' });
+  assert.ok(card.detail.includes('" C:/Windows/win.ini"'), card.detail); // shown exactly as written
+});
+
+test('a write that names two paths needs both inside the project and outside dot folders', () => {
+  const ok = (input, allowed = FILES) => ask('NotebookEdit', input, { allowed }).allow;
+  const inProject = path.join(cwd, 'Assets', 'N.ipynb');
+  assert.equal(ok({ file_path: inProject, notebook_path: inProject }), true);
+  assert.equal(ok({ file_path: inProject, notebook_path: path.join(cwd, '..', 'N.ipynb') }), false);
+  assert.equal(ok({ file_path: path.join(cwd, '..', 'N.ipynb'), notebook_path: inProject }), false);
+  assert.equal(ok({ file_path: inProject, notebook_path: '.claude/N.ipynb' }), false);
+  assert.equal(ok({ file_path: inProject, notebook_path: ' ~/N.ipynb' }), false);
+  const d = ask('NotebookEdit', { file_path: inProject, notebook_path: path.join(cwd, '..', 'N.ipynb') });
+  assert.ok(d.detail.includes(path.join(cwd, '..', 'N.ipynb')), d.detail);
+  assert.ok(d.key.includes(inProject.toLowerCase()) && d.key.includes(path.join(cwd, '..', 'n.ipynb').toLowerCase()), d.key);
+  assert.equal(ok({ file_path: inProject, notebook_path: path.join(cwd, '..', 'Other.ipynb') }, new Set([d.key])), false);
+});
+
+test('a patch with one odd path among good ones asks, even with files allowed', () => {
+  const changes = [{ path: 'Assets/A.cs', kind: 'update', diff: '' }, { path: ' C:/Windows/win.ini', kind: 'update', diff: '' }];
+  const d = ask('Patch', { changes }, { allowed: FILES });
+  assert.equal(d.allow, false);
+  assert.ok(d.detail.includes('" C:/Windows/win.ini"'), d.detail);
+});
+
+test('an attachment with an odd path is refused with the plain reason', () => {
+  for (const p of [' C:/Windows/win.ini', '\t~/x', 5]) {
+    assert.throws(() => toContent('', [{ kind: 'file', name: 'x', path: p }], { cwd }), /outside your project/, JSON.stringify(p));
+  }
+});
+
+test('Antigravity does not take an odd path for its own settings folder', () => {
+  const { inside } = require('../chat/policy');
+  const home = path.join(cwd, 'home');
+  assert.equal(inside(home, path.join(home, 'x.md')), true);
+  assert.equal(inside(home, ' ' + path.join(home, 'x.md')), false);
+});

@@ -8,6 +8,7 @@ namespace AgenLink
         public const int DefaultPort = 6577;
 
         private const string PortKey = "AgenLink.Port";
+        // Set by versions before 0.5, when the MCP server could be chosen by hand. Now only a sign of earlier use.
         private const string McpPathKey = "AgenLink.McpServerPath";
         private const string GitHubOwnerKey = "AgenLink.GitHubOwner";
         private const string GitHubRepoKey = "AgenLink.GitHubRepo";
@@ -19,12 +20,23 @@ namespace AgenLink
             set => EditorPrefs.SetInt(PortKey, value);
         }
 
-        /// <summary>Absolute path to mcp-server/build/index.js. Empty = auto-detect from the package folder.</summary>
-        public static string McpServerPath
+        private const string SessionPortKey = "AgenLink.Bridge.SessionPort";
+
+        /// <summary>
+        /// The port this Editor's bridge uses, chosen once per Editor session (see BridgeServer.ChoosePort) and kept
+        /// through recompiles. <see cref="Port"/> until it is chosen. Every AI config must get this one, not the setting.
+        /// </summary>
+        public static int SessionPort
         {
-            get => EditorPrefs.GetString(McpPathKey, "");
-            set => EditorPrefs.SetString(McpPathKey, value);
+            get { int port = SessionState.GetInt(SessionPortKey, 0); return port > 0 ? port : Port; }
+            set => SessionState.SetInt(SessionPortKey, value);
         }
+
+        /// <summary>Whether this Editor session has chosen its port yet.</summary>
+        public static bool SessionPortChosen => SessionState.GetInt(SessionPortKey, 0) > 0;
+
+        /// <summary>Forget the session's port, so the next bridge start chooses again from the setting.</summary>
+        public static void ForgetSessionPort() => SessionState.EraseInt(SessionPortKey);
 
         // ----- GitHub backup (per-machine; repo identity is shown back to the user before every push) -----
         public static string GitHubOwner
@@ -66,6 +78,13 @@ namespace AgenLink
             set => SessionState.SetString("AgenLink.Term.Token", value);
         }
 
+        /// <summary>HelperStore.Id of the running terminal helper. Another value after an update means it is outdated.</summary>
+        public static string TerminalHostHelpers
+        {
+            get => SessionState.GetString("AgenLink.Term.Helpers", "");
+            set => SessionState.SetString("AgenLink.Term.Helpers", value);
+        }
+
         public static int TerminalFontSize
         {
             get => EditorPrefs.GetInt("AgenLink.Term.Font", 13);
@@ -87,6 +106,8 @@ namespace AgenLink
         public static int ChatHostPid { get => SessionState.GetInt("AgenLink.Chat.Pid", 0); set => SessionState.SetInt("AgenLink.Chat.Pid", value); }
         public static int ChatHostPort { get => SessionState.GetInt("AgenLink.Chat.Port", 0); set => SessionState.SetInt("AgenLink.Chat.Port", value); }
         public static string ChatHostToken { get => SessionState.GetString("AgenLink.Chat.Token", ""); set => SessionState.SetString("AgenLink.Chat.Token", value); }
+        /// <summary>HelperStore.Id of the running chat helper, as for the terminal.</summary>
+        public static string ChatHostHelpers { get => SessionState.GetString("AgenLink.Chat.Helpers", ""); set => SessionState.SetString("AgenLink.Chat.Helpers", value); }
         public static string ChatModel { get => EditorPrefs.GetString("AgenLink.Chat.Model." + ChatCli, "default"); set => EditorPrefs.SetString("AgenLink.Chat.Model." + ChatCli, value); }
         public static string ChatEffort { get => EditorPrefs.GetString("AgenLink.Chat.Effort." + ChatCli, ""); set => EditorPrefs.SetString("AgenLink.Chat.Effort." + ChatCli, value); }
 

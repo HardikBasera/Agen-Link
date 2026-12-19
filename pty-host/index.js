@@ -15,6 +15,9 @@ let ring = Buffer.alloc(0);
 let client = null;
 let cols = COLS, rows = ROWS;
 
+// The terminal's secret and settings are for this helper only; the program inside (and everything it starts) must not see them.
+for (const name of Object.keys(process.env)) if (name.toUpperCase().startsWith('UBPTY_')) delete process.env[name];
+
 const term = pty.spawn(CMD, ARGS, {
   name: 'xterm-256color', cols, rows, cwd: CWD,
   env: { ...process.env, TERM: 'xterm-256color' },
@@ -35,14 +38,15 @@ term.onExit(({ exitCode }) => {
 });
 
 const server = net.createServer((sock) => {
-  if (client) { try { client.destroy(); } catch (_) {} }
   const dec = new Decoder();
   let authed = false;
   sock.on('data', (chunk) => {
     for (const f of dec.push(chunk)) {
       if (!authed) {
         if (f.type === T.AUTH && f.payload.toString() === TOKEN && TOKEN.length > 0) {
-          authed = true; client = sock;
+          authed = true;
+          if (client) { try { client.destroy(); } catch (_) {} } // only someone who has signed in may replace the terminal's connection
+          client = sock;
           const hello = Buffer.alloc(4); hello.writeUInt16BE(cols, 0); hello.writeUInt16BE(rows, 2);
           sock.write(encode(T.HELLO, hello));
           if (ring.length) sock.write(encode(T.OUTPUT, ring));

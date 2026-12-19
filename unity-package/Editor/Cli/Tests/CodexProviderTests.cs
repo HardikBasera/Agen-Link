@@ -1,36 +1,65 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using NUnit.Framework;
 using AgenLink;
 using AgenLink.Cli;
+using AgenLink.Setup;
 using AgenLink.Terminal;
 
 public class CodexProviderTests
 {
-    private string _savedMcpPath, _savedCodexPath;
+    private Func<string> _savedSource, _savedRoot, _savedNodeRoot;
+    private Func<List<string>> _savedFindNodes;
+    private Func<string, string> _savedReadVersion;
+    private int _savedWait;
+    private string _savedCodexPath;
     private int _savedPort;
-    private string _tempMcp;
+    private string _temp, _node;
 
     [SetUp]
     public void SetUp()
     {
-        _savedMcpPath = BridgeSettings.McpServerPath;
+        _savedSource = HelperStore.Source;
+        _savedRoot = HelperStore.Root;
+        _savedNodeRoot = HelperStore.NodeRoot;
+        _savedFindNodes = HelperStore.FindNodes;
+        _savedReadVersion = HelperStore.ReadVersion;
+        _savedWait = HelperStore.NodeWaitMs;
         _savedCodexPath = BridgeSettings.CodexPath;
         _savedPort = BridgeSettings.Port;
 
-        _tempMcp = Path.Combine(Path.GetTempPath(), "agenlink-test-mcp-index.js");
-        File.WriteAllText(_tempMcp, "// test stub");
-        BridgeSettings.McpServerPath = _tempMcp;
+        // Stand-ins for the shipped helpers and for Node, so nothing on this PC is used.
+        _temp = Path.Combine(Path.GetTempPath(), "agenlink-codex-" + Guid.NewGuid().ToString("N"));
+        string source = Path.Combine(_temp, "Helpers~");
+        Directory.CreateDirectory(Path.Combine(source, "mcp-server"));
+        File.WriteAllText(Path.Combine(source, "mcp-server", "index.cjs"), "// test stub");
+        _node = Path.Combine(_temp, "nodejs", "node.exe");
+        Directory.CreateDirectory(Path.GetDirectoryName(_node));
+        File.WriteAllText(_node, "v22.11.0");
+        HelperStore.Source = () => source;
+        HelperStore.Root = () => Path.Combine(_temp, "helpers");
+        HelperStore.NodeRoot = () => Path.Combine(_temp, "node");
+        HelperStore.FindNodes = () => new List<string> { _node };
+        HelperStore.ReadVersion = File.ReadAllText;
+        HelperStore.NodeWaitMs = 5000;
+        HelperStore.Forget();
         BridgeSettings.Port = 6577;
     }
 
     [TearDown]
     public void TearDown()
     {
-        BridgeSettings.McpServerPath = _savedMcpPath;
+        HelperStore.Source = _savedSource;
+        HelperStore.Root = _savedRoot;
+        HelperStore.NodeRoot = _savedNodeRoot;
+        HelperStore.FindNodes = _savedFindNodes;
+        HelperStore.ReadVersion = _savedReadVersion;
+        HelperStore.NodeWaitMs = _savedWait;
+        HelperStore.Forget();
         BridgeSettings.CodexPath = _savedCodexPath;
         BridgeSettings.Port = _savedPort;
-        try { if (File.Exists(_tempMcp)) File.Delete(_tempMcp); } catch { }
+        try { Directory.Delete(_temp, true); } catch { /* a locked temp folder is harmless */ }
         LaunchDiagnostics.McpFailure = null;
     }
 
@@ -58,7 +87,7 @@ public class CodexProviderTests
     {
         var map = Overrides(Codex().BuildArgs());
 
-        Assert.AreEqual("\"node\"", map["mcp_servers.agenlink.command"]);
+        Assert.AreEqual(Toml.Str(_node), map["mcp_servers.agenlink.command"]);
         Assert.AreEqual("\"auto\"", map["mcp_servers.agenlink.default_tools_approval_mode"]);
         Assert.AreEqual("30", map["mcp_servers.agenlink.startup_timeout_sec"]);
     }
@@ -72,7 +101,7 @@ public class CodexProviderTests
         Assert.IsFalse(argsValue.Contains("\\\\"), "path should be forward-slashed, got " + argsValue);
         StringAssert.StartsWith("[\"", argsValue);
         StringAssert.EndsWith("\"]", argsValue);
-        StringAssert.Contains("agenlink-test-mcp-index.js", argsValue);
+        StringAssert.Contains("/mcp-server/index.cjs", argsValue);
     }
 
     [Test]
@@ -114,17 +143,9 @@ public class CodexProviderTests
     [Test]
     public void BuildArgs_WithNoMcpServer_ReportsFailureAndEmitsNoOverrides()
     {
-        BridgeSettings.McpServerPath = Path.Combine(Path.GetTempPath(), "definitely-not-here.js");
-
-        // ResolveMcpServerPath falls back to the package's sibling mcp-server/build/index.js when the
-        // override does not resolve, so "no MCP server at all" is only reachable in a project where that
-        // build is missing. Where the fallback DOES find it, it is doing its job — skip here rather than
-        // weaken the resolver to make a test pass.
-        if (ConfigBuilder.ResolveMcpServerPath() != null)
-            Assert.Ignore("mcp-server/build/index.js resolves from the installed package, so the " +
-                          "no-MCP-server path cannot be exercised in this project.");
-
+        HelperStore.Source = () => Path.Combine(_temp, "no helpers here");
         LaunchDiagnostics.McpFailure = null;
+        UnityEngine.TestTools.LogAssert.Expect(UnityEngine.LogType.Error, new System.Text.RegularExpressions.Regex("helper files are missing"));
 
         List<string> args = Codex().BuildArgs();
 

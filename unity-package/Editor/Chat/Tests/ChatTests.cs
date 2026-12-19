@@ -227,8 +227,74 @@ namespace AgenLink.Chat.Tests
             var config = AgenLink.Cli.CliRegistry.Find("antigravity").BuildChatConfig();
             StringAssert.Contains("AgenLink", (string)config["home"]);
             StringAssert.DoesNotContain(".gemini", (string)config["home"]);
-            Assert.AreEqual(BridgeSettings.Port.ToString(), (string)config["mcp"]["env"]["AGEN_LINK_PORT"]);
+            Assert.AreEqual(BridgeSettings.SessionPort.ToString(), (string)config["mcp"]["env"]["AGEN_LINK_PORT"]);
             Assert.AreEqual("antigravity", (string)config["mcp"]["env"]["AGEN_LINK_CLI"]);
+        }
+
+        [Test]
+        public void Update_ItemsAndUndoSurviveTheMove()
+        {
+            try
+            {
+                ChatUndo.Begin("i1"); ChatUndo.OnCommand("create_gameobject", ""); ChatUndo.End();
+                ChatModel m = Loaded();
+                // The new helper's first snapshot already holds what the old one showed.
+                m.Apply("{\"t\":\"snapshot\",\"session\":{\"phase\":\"ready\",\"conversation\":\"c-1\"},\"items\":[{\"id\":\"i1\",\"kind\":\"user\",\"text\":\"make\"}," +
+                        "{\"id\":\"i2\",\"kind\":\"changes\",\"turn\":\"i1\"},{\"id\":\"i3\",\"kind\":\"turn\",\"turn\":\"i1\",\"status\":\"ok\"}]}");
+                ChatView.KeepOrClearUndo(m);
+
+                Assert.AreEqual(new[] { "i1", "i2", "i3" }, m.Items.Select(i => i.Id).ToArray());
+                Assert.IsTrue(ChatUndo.Offers("i1"), "the undo card still offers to undo");
+            }
+            finally { ChatUndo.Clear(); }
+        }
+
+        [Test]
+        public void Update_WithoutAConversationIdWaitsForTheUser()
+        {
+            ChatModel m = Loaded();
+            Assert.AreEqual(ChatView.UpdateStep.Restart, ChatView.NextUpdateStep(m), "nothing sent yet: just restart");
+
+            m.Apply("{\"t\":\"item\",\"item\":{\"id\":\"i2\",\"kind\":\"user\",\"text\":\"hi\"}}");
+            Assert.AreEqual(ChatView.UpdateStep.AskFirst, ChatView.NextUpdateStep(m), "a helper from v0.4.5 gives no conversation id");
+            Assert.AreEqual("Agen-Link was updated. Restart the chat to finish. This starts a new conversation.", ChatView.UpdatedNotice);
+
+            m.Apply("{\"t\":\"session\",\"session\":{\"phase\":\"ready\",\"conversation\":\"c-1\"}}");
+            Assert.AreEqual(ChatView.UpdateStep.Continue, ChatView.NextUpdateStep(m));
+        }
+
+        [Test]
+        public void Retry_AfterAFailedMoveToAnUpdatedHelperKeepsTheConversation()
+        {
+            var move = new ChatView.HelperStart { Conversation = "c-1", Items = new Newtonsoft.Json.Linq.JArray("item") };
+
+            ChatView.HelperStart again = ChatView.RetryStart(move, "offline");
+            Assert.AreSame(move, again, "the same conversation and items again, not an empty chat");
+
+            Assert.IsNull(ChatView.RetryStart(null, "offline"), "no move under way: a new chat");
+            Assert.IsNull(ChatView.RetryStart(move, "error"), "the helper runs, so Restart asks it, as before");
+            Assert.IsNull(ChatView.MoveStillPending(move, "ready"), "a move is over once the new helper is ready");
+            Assert.AreSame(move, ChatView.MoveStillPending(move, "offline"));
+            Assert.AreSame(move, ChatView.MoveStillPending(move, "starting"));
+        }
+
+        [Test]
+        public void SetupList_ShowsOnlyOnceKnownThatSomethingIsMissing()
+        {
+            // After every script recompile nothing is known for a moment. That must not look like setup was lost.
+            Assert.IsFalse(ChatView.ShowSetup(known: false, ready: false, helperAlive: false), "still looking: the normal connecting state");
+            Assert.IsFalse(ChatView.ShowSetup(known: false, ready: false, helperAlive: true));
+            Assert.IsTrue(ChatView.ShowSetup(known: true, ready: false, helperAlive: false), "known to be missing: the list");
+            Assert.IsFalse(ChatView.ShowSetup(known: true, ready: true, helperAlive: false));
+            Assert.IsFalse(ChatView.ShowSetup(known: true, ready: false, helperAlive: true), "a helper that still runs was set up");
+        }
+
+        [Test]
+        public void Start_ReconnectsAtOnceToAHelperThatStillRuns()
+        {
+            Assert.IsTrue(ChatView.StartNow(ready: false, helperAlive: true), "no wait for the lookups after a recompile");
+            Assert.IsTrue(ChatView.StartNow(ready: true, helperAlive: false));
+            Assert.IsFalse(ChatView.StartNow(ready: false, helperAlive: false), "nothing to connect to, and not known to be ready");
         }
     }
 }

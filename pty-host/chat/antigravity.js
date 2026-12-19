@@ -9,6 +9,13 @@ const { SERVER, inside } = require('./policy');
 const RULES = { enableTelemetry: false, permissions: { allow: [], ask: ['write_file(*)', 'command(*)', 'mcp(*)'], deny: [] } };
 const AUTH_NEEDED = -32000;
 
+// Every text in the arguments, at any depth.
+const strings = (v, out = []) => {
+  if (typeof v === 'string') out.push(v);
+  else if (v && typeof v === 'object') Object.values(v).forEach((x) => strings(x, out));
+  return out;
+};
+const same = (a, b) => { const n = (s) => local(s).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase(); return n(a) === n(b); };
 const local = (p) => String(p || '').replace(/^\/(?=[A-Za-z]:[\\/])/, ''); // "/C:/x" -> "C:/x"
 const lines = (s, m) => (s ? s.split('\n').map((l) => m + l).join('\n') : '');
 
@@ -16,7 +23,9 @@ const lines = (s, m) => (s ? s.split('\n').map((l) => m + l).join('\n') : '');
 function read(call) {
   const a = call.rawInput || call.args || {};
   const diffs = (call.content || []).filter((c) => c.type === 'diff');
-  const at = (call.locations || []).map((l) => local(l.path)).filter(Boolean);
+  const sent = (call.locations || []).map((l) => local(l && l.path));
+  const at = sent.filter(Boolean);
+  const place = sent.length > 0 && at.length === sent.length && new Set(at).size === 1 ? at[0] : null; // exactly one place, however often it is named
   switch (call.name) {
     case 'run_command': return ['Bash', { command: a.CommandLine, description: a.toolSummary }];
     case 'call_mcp_tool': return [`mcp__${a.ServerName}__${a.ToolName}`, a.Arguments || {}];
@@ -30,8 +39,12 @@ function read(call) {
       : (at.length ? at : [a.Path].filter(Boolean)).map((p) => ({ path: p, kind: call.name === 'write_file' && !a.Overwrite && !fs.existsSync(p) ? 'add' : 'update', diff: a.Content || '' }));
     return ['Patch', { changes }];
   }
-  if (call.kind === 'read' && at.length) return ['Read', { file_path: at[0] }];
-  if (call.kind === 'search') return ['Grep', { path: at[0] || '.' }];
+  if (call.kind === 'read' && place) return ['Read', { file_path: place }];
+  if (call.kind === 'search' && place) {
+    // We do not know which of its arguments are filters, so every text that is not the location itself is checked as one.
+    const all = strings(a);
+    if (all.length) return ['Grep', { path: place, glob: all.filter((s) => !same(s, place)) }]; // none at all: it asks
+  }
   return [String(call.name || call.title || 'a tool'), a];
 }
 

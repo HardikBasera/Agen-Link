@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using UnityEditor.PackageManager;
+using AgenLink.Setup;
 
 namespace AgenLink
 {
@@ -27,29 +28,19 @@ namespace AgenLink
 
         // ----- executable resolution (Unity may have a stale PATH; check common install dirs too) -----
 
-        private static string GitExe => ResolveExe("git.exe", new[]
-        {
-            @"C:\Program Files\Git\cmd\git.exe",
-            @"C:\Program Files\Git\bin\git.exe"
-        });
+        private static string GitExe => ResolveExe("git.exe",
+            @"C:\Program Files\Git\cmd",
+            @"C:\Program Files\Git\bin");
 
-        private static string GhExe => ResolveExe("gh.exe", new[]
-        {
-            @"C:\Program Files\GitHub CLI\gh.exe",
-            @"C:\Program Files (x86)\GitHub CLI\gh.exe"
-        });
+        private static string GhExe => ResolveExe("gh.exe",
+            @"C:\Program Files\GitHub CLI",
+            @"C:\Program Files (x86)\GitHub CLI",
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WinGet", "Links"));
 
-        private static string ResolveExe(string exe, string[] common)
+        private static string ResolveExe(string exe, params string[] folders)
         {
-            foreach (var c in common) if (File.Exists(c)) return c;
-            string pathVar = Environment.GetEnvironmentVariable("PATH") ?? "";
-            foreach (var dir in pathVar.Split(Path.PathSeparator))
-            {
-                if (string.IsNullOrWhiteSpace(dir)) continue;
-                try { string p = Path.Combine(dir.Trim(), exe); if (File.Exists(p)) return p; }
-                catch { /* malformed PATH entry */ }
-            }
-            return exe; // let Process try; it will fail with a clear message if missing
+            return ProgramFinder.Find(exe, folders)
+                ?? exe; // let Process try; it will fail with a clear message if missing
         }
 
         // ----- low-level process runner -----

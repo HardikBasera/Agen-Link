@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "next/**"]
   pull_request:
-    branches: [main]
+    branches: [main, "next/**"]
 
 # Least privilege: workflow gets read-only access to the repo by default.
 permissions:
@@ -41,6 +41,31 @@ jobs:
             echo "Run 'npm run build' inside mcp-server/ and commit the regenerated build/ directory."
             exit 1
           fi
+
+      - name: Install helper sources (pty-host provides node-pty's native files)
+        working-directory: ${{ github.workspace }}
+        run: |
+          npm ci --prefix pty-host
+          npm ci --prefix tools
+      - name: Build the ready-to-run helpers
+        working-directory: ${{ github.workspace }}
+        run: npm --prefix tools run build
+      - name: Verify committed Helpers~ matches the sources
+        working-directory: ${{ github.workspace }}
+        shell: bash
+        run: |
+          if ! git diff --exit-code -- "unity-package/Helpers~" \
+             || [ -n "$(git ls-files --others --exclude-standard -- 'unity-package/Helpers~')" ]; then
+            echo "::error::unity-package/Helpers~ is out of sync with the helper sources."
+            echo "Run 'npm --prefix tools run build' and commit the result."
+            exit 1
+          fi
+      - name: Test the shipped helpers
+        working-directory: ${{ github.workspace }}
+        run: npm --prefix tools test
+      - name: Check the package layout (both package.json files match, every shipped item has a .meta)
+        working-directory: ${{ github.workspace }}
+        run: node tools/check-package.mjs
 
   pty-host:
     name: pty-host tests

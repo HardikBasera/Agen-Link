@@ -10,13 +10,14 @@ Licensed under the Apache License, Version 2.0 (see the LICENSE file).
 Third-party components
 ------------------------------------------------------------------------------
 
-This project depends on the following open-source packages, retrieved at
-install time via npm (they are not redistributed in this repository):
+The Unity package includes ready-to-run copies of its two helper programs in
+unity-package/Helpers~. They bundle open-source packages such as node-pty,
+node-addon-api, @modelcontextprotocol/sdk and zod, which are redistributed
+with Agen-Link. The full list, with every licence text, is in
+unity-package/Third Party Notices.md.
 
-  - node-pty                     (MIT License)      https://github.com/microsoft/node-pty
-  - @modelcontextprotocol/sdk    (MIT License)      https://github.com/modelcontextprotocol
-  - zod                          (MIT License)      https://github.com/colinhacks/zod
-  - typescript                   (Apache-2.0)       https://github.com/microsoft/TypeScript
+Rebuilding the helpers from source also uses npm packages such as typescript
+and esbuild. They are fetched by npm and are not redistributed.
 
 The Unity package depends on Newtonsoft.Json for Unity
 (com.unity.nuget.newtonsoft-json), distributed by Unity Technologies under the

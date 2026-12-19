@@ -36,7 +36,18 @@ function real(p) {
     dir = up;
   }
 }
+const CONTROL = /[\p{Cc}\u2028\u2029]/u; // every control character, and the two line breaks outside that set
+/**
+ * True for a path that every program reads the same way. Spaces at either end, a control character or a ~ at the
+ * start (a CLI may read it as the home folder) could mean one place to Node and another to the AI.
+ */
+const plain = (p) => typeof p === 'string' && p === p.trim() && !p.startsWith('~') && !CONTROL.test(p);
+/** A path for a card or a key: in full, or exactly as written when it is not plain, so the oddity shows. */
+const where = (cwd, p) => (plain(p) ? path.resolve(cwd, p) : JSON.stringify(p));
+const nameOf = (cwd, p) => path.basename(plain(p) ? path.resolve(cwd, p) : String(p));
+/** Anything that is not a plain path counts as outside. */
 function inside(root, p) {
+  if (!plain(p)) return false;
   const rel = path.relative(real(root), real(path.resolve(root, p)));
   return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
 }
@@ -47,38 +58,46 @@ const clip = (s) => {
 };
 const mark = (s, m) => String(s == null ? '' : s).split('\n').map((l) => m + l).join('\n');
 
+const relOf = (cwd, p) => path.relative(real(cwd), real(path.resolve(cwd, p))).replace(/\\/g, '/');
+const dotted = (rel) => /(^|\/)\./.test(rel);
+const unique = (list) => [...new Set(list)];
+
 function describeWrite(tool, input, cwd) {
-  const full = path.resolve(cwd, input.file_path || input.notebook_path || '.');
-  const name = path.basename(full);
-  const within = inside(cwd, full);
-  const rel = within ? path.relative(real(cwd), real(full)).replace(/\\/g, '/') : full;
-  const folder = path.posix.dirname(rel);
-  const exists = fs.existsSync(full);
+  // Every path the request names is judged: a tool may use either one.
+  const paths = [input.file_path, input.notebook_path].filter((p) => p != null);
+  if (!paths.length) paths.push('.');
+  const out = paths.filter((p) => !inside(cwd, p));
+  const rels = out.length ? [] : unique(paths.map((p) => relOf(cwd, p)));
+  const name = nameOf(cwd, paths[0]);
+  const folder = rels.length ? path.posix.dirname(rels[0]) : '';
+  const exists = !out.length && fs.existsSync(path.resolve(cwd, paths[0]));
   const edits = tool === 'MultiEdit' ? input.edits || [] : tool === 'Edit' ? [input] : null;
   return {
     // Dot folders (.git, .claude) can change what runs later, so "allow for this chat" never covers them.
-    key: within && !/(^|\/)\./.test(rel) ? 'files' : 'file:' + full.toLowerCase(),
+    key: !out.length && !rels.some(dotted) ? 'files' : 'file:' + unique(paths.map((p) => where(cwd, p).toLowerCase())).join('|'),
     title: exists ? `Change ${name}?` : `Create ${name}?`,
-    detail: !within ? `wants to write outside your project: ${full}`
-      : exists ? `wants to edit ${rel}.`
-        : `wants to add ${name} to ${folder === '.' ? 'your project folder' : folder}.`,
+    // Every path is named, also the ones inside the project: the request touches them all.
+    detail: out.length ? `wants to write outside your project: ${unique(paths.map((p) => where(cwd, p))).join(' and ')}`
+      : rels.length > 1 ? `wants to change ${rels.join(' and ')}.`
+        : exists ? `wants to edit ${rels[0]}.`
+          : `wants to add ${name} to ${folder === '.' ? 'your project folder' : folder}.`,
     code: clip(edits ? edits.map((e) => mark(e.old_string, '- ') + '\n' + mark(e.new_string, '+ ')).join('\n\n')
       : input.content != null ? input.content : input.new_source),
   };
 }
 
-const pathsOf = (input) => (input.changes || []).flatMap((c) => [c.path, c.to]).filter(Boolean).map(String);
+const pathsOf = (input) => (input.changes || []).flatMap((c) => [c.path, c.to]).filter((p) => p != null && p !== '');
 function describePatch(input, cwd) {
   const list = input.changes || [], paths = pathsOf(input);
   if (!paths.length) return { key: '', title: 'Change files?', detail: "wants to change files, but didn't say which.", code: '' };
   const out = paths.filter((p) => !inside(cwd, p));
-  const rel = (p) => (inside(cwd, p) ? path.relative(real(cwd), real(path.resolve(cwd, p))).replace(/\\/g, '/') : path.resolve(cwd, p));
+  const rel = (p) => (inside(cwd, p) ? relOf(cwd, p) : where(cwd, p));
   const verb = (c) => (c.kind === 'delete' ? 'Delete' : c.kind === 'add' ? 'Create' : 'Change');
   const deletes = list.some((c) => c.kind === 'delete');
   return {
-    key: !out.length && !deletes && !paths.some((p) => /(^|\/)\./.test(rel(p))) ? 'files' : 'file:' + paths.map((p) => path.resolve(cwd, p).toLowerCase()).join('|') + (deletes ? ':delete' : ''),
-    title: list.length === 1 ? `${verb(list[0])} ${path.basename(paths[0])}?` : `Change ${list.length} files?`,
-    detail: out.length ? `wants to write outside your project: ${path.resolve(cwd, out[0])}` : list.length === 1 ? `wants to ${verb(list[0]).toLowerCase()} ${rel(paths[0])}.` : `wants to change ${list.length} files in your project.`,
+    key: !out.length && !deletes && !paths.some((p) => dotted(rel(p))) ? 'files' : 'file:' + paths.map((p) => where(cwd, p).toLowerCase()).join('|') + (deletes ? ':delete' : ''),
+    title: list.length === 1 ? `${verb(list[0])} ${nameOf(cwd, paths[0])}?` : `Change ${list.length} files?`,
+    detail: out.length ? `wants to write outside your project: ${unique(out.map((p) => where(cwd, p))).join(' and ')}` : list.length === 1 ? `wants to ${verb(list[0]).toLowerCase()} ${rel(paths[0])}.` : `wants to change ${list.length} files in your project.`,
     code: clip(list.length === 1 ? list[0].diff : list.map((c) => `${verb(c)} ${rel(c.path)}\n${c.diff || ''}`).join('\n\n')),
   };
 }
@@ -90,8 +109,10 @@ function describe(tool, input, cwd) {
   if (WRITERS.has(tool)) return describeWrite(tool, input, cwd);
   if (tool === 'Patch') return describePatch(input, cwd);
   if (READERS.has(tool)) {
-    const p = input.file_path || input.path || 'another folder';
-    return { key: 'read:' + p, title: 'Look outside your project?', detail: `wants to look at ${p}.`, code: '' };
+    const places = placesOf(input);
+    const filters = filtersOf(tool, input);
+    // The key holds the tool, the places and every filter, so "allow for this chat" covers only this exact request.
+    return { key: JSON.stringify([tool, places, filters]), title: 'Look outside your project?', detail: `wants to look at ${places.map((p) => (plain(p) ? p : JSON.stringify(p))).join(' and ') || 'another folder'}.`, code: clip(filters.map((f) => (typeof f === 'string' ? f : JSON.stringify(f))).join('\n')) };
   }
   if (tool === 'Bash' || tool === 'PowerShell') {
     return { key: 'cmd:' + input.command, title: 'Run a command?', detail: 'wants to run a command on your computer' + (input.description ? `: ${input.description}` : '.'), code: clip(input.command) };
@@ -123,17 +144,51 @@ function describe(tool, input, cwd) {
   return { key: 'tool:' + tool, title: `Use ${shown}?`, detail: "wants to use a tool that Agen-Link doesn't know.", code: clip(JSON.stringify(input, null, 2)) };
 }
 
+const MAX_COMBINATIONS = 64;
+/** Every place a reader names. A call can carry both, and each must be inside the project. */
+const placesOf = (input) => [input.file_path, input.path].filter((p) => p != null);
+/** The filters of a search: Grep's "glob" or Glob's "pattern", each one a text or a list of texts. */
+const filtersOf = (tool, input) => [tool === 'Glob' ? input.pattern : input.glob].flat().filter((f) => f != null);
+
+/**
+ * True only for a search filter that cannot match anything outside the project once its braces are expanded.
+ * It judges what the filter matches, not how it is spelled; whatever it cannot be sure of asks.
+ */
+function staysInside(filter) {
+  if (typeof filter !== 'string') return false;
+  const f = filter.startsWith('!') ? filter.slice(1) : filter; // "!" leaves files out
+  if (/[\[\]():~]/.test(f) || CONTROL.test(f)) return false;
+  // One level of {a,b}: split into fixed parts and option lists, then expand every combination.
+  const parts = [];
+  let text = '', options = null;
+  for (const ch of f) {
+    if (ch === '{') { if (options) return false; parts.push([text]); text = ''; options = []; }
+    else if (ch === '}') { if (!options) return false; options.push(text); parts.push(options); text = ''; options = null; }
+    else if (ch === ',' && options) { options.push(text); text = ''; }
+    else text += ch;
+  }
+  if (options) return false;
+  parts.push([text]);
+  let all = [''];
+  for (const opts of parts) {
+    if (all.length * opts.length > MAX_COMBINATIONS) return false;
+    all = all.flatMap((a) => opts.map((o) => a + o));
+  }
+  // A backslash can be a separator or an escape, so ".." is looked for as written and with every backslash removed.
+  return all.every((x) => !/^[\\/]/.test(x) && !x.includes('..') && !x.replace(/\\/g, '').includes('..'));
+}
+
 function safe(tool, input, cwd) {
   if (INTERNAL.has(tool)) return true;
   if (READERS.has(tool)) {
-    const pattern = String((tool === 'Glob' ? input.pattern : input.glob) || '');
-    return inside(cwd, input.file_path || input.path || '.') && !path.win32.isAbsolute(pattern) && !/(^|[\\/{,])\.\.([\\/]|$)/.test(pattern);
+    const places = placesOf(input);
+    return (places.length ? places : ['.']).every((p) => inside(cwd, p)) && filtersOf(tool, input).every(staysInside);
   }
   const mine = ours(tool);
   if (!mine) return false;
   if (GOES_AHEAD.has(mine)) return true;
   // A new colour means a new material file, so asking each time would be noise. Replacing a file still asks.
-  return mine === 'agen_manage_asset' && /^create_(material|prefab)$/.test(input.action || '') && !!input.path
+  return mine === 'agen_manage_asset' && /^create_(material|prefab)$/.test(input.action || '') && !!input.path && plain(input.path)
     && inside(path.join(cwd, 'Assets'), path.resolve(cwd, input.path)) && !fs.existsSync(path.resolve(cwd, input.path));
 }
 
@@ -155,4 +210,4 @@ function decide(tool, input, { mode, cwd, allowed, judge }) {
   return { allow: (!!d.key && allowed.has(d.key)) || (!!judge && mode === 'auto' && routine(tool, input, cwd)), ...d };
 }
 
-module.exports = { decide, ours, inside, SERVER, GOES_AHEAD };
+module.exports = { decide, staysInside, ours, inside, SERVER, GOES_AHEAD };

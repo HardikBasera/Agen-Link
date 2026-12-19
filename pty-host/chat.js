@@ -15,6 +15,7 @@ let client = null;
 const write = (sock, event) => { try { sock.write(encode(T.CHAT_EVT, Buffer.from(JSON.stringify(event)))); } catch (_) { /* closing */ } };
 const Session = { codex: CodexSession, antigravity: AntigravitySession }[CONFIG.cli] || ChatSession;
 const session = new Session(CONFIG, (event) => { if (client) write(client, event); });
+session.restore(CONFIG.restore); // given after an update, with what the old helper showed
 
 const server = net.createServer((sock) => {
   const dec = new Decoder();
@@ -41,6 +42,6 @@ const server = net.createServer((sock) => {
 const quit = () => { session.kill(); if (session.login) session.login.cancel(); process.exit(0); };
 server.listen(0, '127.0.0.1', () => {
   process.stdout.write(`UBCHAT_PORT=${server.address().port}\n`);
-  session.start();
+  session.start(CONFIG.resume || undefined); // given after an update, to carry on the conversation the old helper had
 });
 if (PARENT_PID) setInterval(() => { try { process.kill(PARENT_PID, 0); } catch (_) { quit(); } }, 3000);

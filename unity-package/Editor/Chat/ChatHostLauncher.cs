@@ -5,21 +5,13 @@ using System.Text;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 using AgenLink.Cli;
-using AgenLink.Terminal;
+using AgenLink.Setup;
 
 namespace AgenLink.Chat
 {
-    /// <summary>Starts pty-host/chat.js and remembers it across script recompiles.</summary>
+    /// <summary>Starts the chat helper from HelperStore's copy and remembers it across script recompiles.</summary>
     internal static class ChatHostLauncher
     {
-        public static string ResolveEntry()
-        {
-            string terminal = PtyHostLauncher.ResolvePtyHostEntry();
-            if (terminal == null) return null;
-            string chat = Path.Combine(Path.GetDirectoryName(terminal), "chat.js");
-            return File.Exists(chat) ? chat : null;
-        }
-
         /// <summary>Windows reuses process numbers, so a remembered one may belong to something else by now.</summary>
         private static bool IsHelper(Process p) => !p.HasExited && p.ProcessName.Equals("node", StringComparison.OrdinalIgnoreCase);
 
@@ -31,11 +23,35 @@ namespace AgenLink.Chat
             catch { return false; }
         }
 
-        public static bool Start(CliProvider cli, out string error)
+        /// <summary>True when the running helper is from before an Agen-Link update.</summary>
+        public static bool Outdated() => Alive() && HelperStore.Id.Length > 0 && BridgeSettings.ChatHostHelpers != HelperStore.Id;
+
+        /// <summary>
+        /// <see cref="Start"/>, once Node's version is known. Right after Unity starts that check may still be running, and
+        /// starting at once would fail for no real reason. <paramref name="done"/> gets null on success, or the reason.
+        /// When <paramref name="wanted"/> says no by then, nothing is started and <paramref name="done"/> isn't called.
+        /// </summary>
+        public static void StartWhenReady(CliProvider cli, string resume, Action<string> done, Func<bool> wanted = null, JArray restore = null)
+        {
+            HelperStore.WhenNodeKnown(() =>
+            {
+                if (wanted != null && !wanted()) return;
+                done(Start(cli, out string error, resume, restore) ? null : error);
+            });
+        }
+
+        /// <summary>Where the items for a new helper are handed over. Inside the user's own profile, so only they can read them.</summary>
+        internal static Func<string> RestoreRoot = () => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgenLink", "chat");
+
+        /// <param name="resume">The conversation to continue, or null for a new one.</param>
+        /// <param name="restore">The items the chat shows, for a helper that takes over after an update; or null.</param>
+        public static bool Start(CliProvider cli, out string error, string resume = null, JArray restore = null)
         {
             error = null;
-            string entry = ResolveEntry();
-            if (entry == null) { error = "The chat helper is missing. Run install/setup.cmd in the Agen-Link folder, then restart Unity."; return false; }
+            string entry = HelperStore.ChatHost;
+            string node = entry == null ? null : HelperStore.Node;
+            if (node == null) { error = HelperStore.Problem; return false; }
+            string helpers = HelperStore.Id;
             string root = ConfigBuilder.ProjectRoot();
             try { ConfigBuilder.EnsureProjectMemoryFiles(); } catch { /* not essential */ }
 
@@ -51,13 +67,14 @@ namespace AgenLink.Chat
                 config["model"] = BridgeSettings.ChatModel;
                 config["effort"] = BridgeSettings.ChatEffort;
                 config["mode"] = BridgeSettings.ChatMode;
+                if (!string.IsNullOrEmpty(resume)) config["resume"] = resume;
             }
             catch (Exception e) { error = e.Message; return false; }
 
             string token = Guid.NewGuid().ToString("N");
             var psi = new ProcessStartInfo
             {
-                FileName = PtyHostLauncher.ResolveNodeExe(),
+                FileName = node,
                 Arguments = "\"" + entry + "\"",
                 WorkingDirectory = root,
                 UseShellExecute = false,
@@ -65,13 +82,17 @@ namespace AgenLink.Chat
                 RedirectStandardOutput = true,
                 StandardOutputEncoding = new UTF8Encoding(false),
             };
+            psi.EnvironmentVariables["PATH"] = ProgramFinder.FreshPath();   // sees AI programs installed after Unity started
             psi.EnvironmentVariables["UBCHAT_TOKEN"] = token;
-            psi.EnvironmentVariables["UBCHAT_CONFIG"] = config.ToString(Newtonsoft.Json.Formatting.None);
             psi.EnvironmentVariables["UBCHAT_PARENT_PID"] = Process.GetCurrentProcess().Id.ToString();
+
+            string restoreFile = restore == null ? null : WriteRestore(restore);
+            if (restoreFile != null) config["restore"] = restoreFile;
+            psi.EnvironmentVariables["UBCHAT_CONFIG"] = config.ToString(Newtonsoft.Json.Formatting.None);
 
             Process proc;
             try { proc = Process.Start(psi); }
-            catch (Exception e) { error = "Node.js couldn't be started: " + e.Message; return false; }
+            catch (Exception e) { DeleteRestore(restoreFile); error = "Node.js couldn't be started: " + e.Message; return false; }
 
             // One line is all it prints, so waiting on a single read can't stall on a chatty process.
             Task<string> line = proc.StandardOutput.ReadLineAsync();
@@ -79,13 +100,38 @@ namespace AgenLink.Chat
             if (!line.Wait(8000) || line.Result == null || !line.Result.StartsWith(key) || !int.TryParse(line.Result.Substring(key.Length), out int port))
             {
                 try { proc.Kill(); } catch { /* already gone */ }
-                error = "The chat helper didn't start. Check that Node.js 20 or newer is installed.";
+                DeleteRestore(restoreFile);
+                error = "The chat helper didn't start. Restart to try again.";
                 return false;
             }
             BridgeSettings.ChatHostPid = proc.Id;
             BridgeSettings.ChatHostPort = port;
             BridgeSettings.ChatHostToken = token;
+            BridgeSettings.ChatHostHelpers = helpers;
             return true;
+        }
+
+        /// <summary>
+        /// Writes the items to a file in a new folder, which the helper reads once and deletes. When the file can't be
+        /// written its name is still given: the helper then carries on without the old items and says so.
+        /// </summary>
+        private static string WriteRestore(JArray items)
+        {
+            string file = Path.Combine(RestoreRoot(), Guid.NewGuid().ToString("N"), "items.json");
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(file));
+                File.WriteAllText(file, items.ToString(Newtonsoft.Json.Formatting.None), new UTF8Encoding(false));
+            }
+            catch { /* the helper says the earlier messages couldn't be shown */ }
+            return file;
+        }
+
+        /// <summary>A helper that never started can't delete its file, so Unity does.</summary>
+        private static void DeleteRestore(string file)
+        {
+            if (file == null) return;
+            try { Directory.Delete(Path.GetDirectoryName(file), true); } catch { /* already gone */ }
         }
 
         public static void Stop()
@@ -95,6 +141,7 @@ namespace AgenLink.Chat
             BridgeSettings.ChatHostPid = 0;
             BridgeSettings.ChatHostPort = 0;
             BridgeSettings.ChatHostToken = "";
+            BridgeSettings.ChatHostHelpers = "";
         }
     }
 }

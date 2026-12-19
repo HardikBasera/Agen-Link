@@ -1,6 +1,8 @@
 // One conversation with an AI. This class is the shared part plus the Claude CLI; codex.js and antigravity.js
 // replace only how the CLI is spoken to. Keeps everything as a list of items so that Unity can disconnect
 // (every script recompile does that) and redraw the chat exactly as it was.
+const fs = require('node:fs');
+const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { StringDecoder } = require('node:string_decoder');
 const { decide } = require('./policy');
@@ -11,6 +13,7 @@ const { toContent } = require('./attachments');
 
 const STOP_TIMEOUT = 6000;
 const REPLY_TIMEOUT = 60000;
+const MAX_RESTORE = 20 * 1024 * 1024;
 const NO = 'The user did not allow this. Do not try another way around it; ask them what they would like instead.';
 
 function friendly(text, ai = 'Claude') {
@@ -40,13 +43,39 @@ class ChatSession {
       cli: cfg.cli || 'claude', name: this.ai,
       phase: 'starting', error: '', title: '', account: { email: '', plan: '', method: '' }, models: [],
       model: cfg.model || 'default', effort: cfg.effort || '', mode: cfg.mode === 'auto' ? 'auto' : 'ask', login: null, unity: '',
+      conversation: '',
     };
     this.resetRun();
   }
+  /** The CLI's id for this conversation. Unity keeps it, so a new helper can continue the same conversation. */
+  get sid() { return this.session.conversation || null; }
+  set sid(id) { if ((id || '') !== this.session.conversation) this.set({ conversation: id || '' }); }
   resetRun() {
     clearTimeout(this.stopTimer); // it must never fire at the next run
     for (const done of (this.ctl || new Map()).values()) done({ subtype: 'error' });
     this.child = null; this.ctl = new Map(); this.open = new Map(); this.tools = new Map(); this.turn = null; this.live = null; this.stopping = false;
+  }
+
+  /**
+   * After an Agen-Link update Unity hands over the items the old helper showed, in a file that is read once and deleted.
+   * Called before anyone connects, so the first snapshot already holds them. Without them the chat goes on, with a note.
+   */
+  restore(file) {
+    if (!file) return;
+    let items = null;
+    try { if (fs.statSync(file).size <= MAX_RESTORE) items = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { /* missing or damaged */ }
+    try { fs.rmSync(file, { force: true }); fs.rmdirSync(path.dirname(file)); } catch (_) { /* Unity removes what is left */ }
+    if (!Array.isArray(items) || !items.every((i) => i && typeof i === 'object' && typeof i.id === 'string')) {
+      this.put({ kind: 'turn', status: 'note', message: "Agen-Link was updated, but the earlier messages couldn't be shown again. The conversation goes on." });
+      return;
+    }
+    for (const i of items) {
+      if ((i.kind === 'ask' || i.kind === 'question') && i.status === 'open') i.status = 'denied'; // the old helper took its answer with it
+      if (i.kind === 'step' && i.status === 'run') { i.running = 0; i.failed = i.count; i.status = 'fail'; } // as when a reply ends early
+      const n = /^i(\d+)$/.exec(i.id);
+      if (n) this.nextId = Math.max(this.nextId, Number(n[1]) + 1);
+    }
+    this.items = items;
   }
 
   // ---- telling Unity ----
@@ -83,7 +112,7 @@ class ChatSession {
       '--include-partial-messages', '--permission-prompt-tool', 'stdio', ...(this.cfg.args || [])];
     if (s.model && s.model !== 'default') args.push('--model', s.model);
     if (s.effort) args.push('--effort', s.effort);
-    if (resume) args.push('--resume', resume);
+    if (resume) { args.push('--resume', resume); this.sid = resume; }
     const child = this.spawnCli(args);
     const init = await this.control({ subtype: 'initialize' });
     if (this.child !== child) return;
@@ -281,20 +310,23 @@ class ChatSession {
         this.set({ mode: c.mode });
         if (c.mode === 'full') for (const [id, a] of [...this.open]) if (a.item.kind === 'ask') this.settle(id, 'allowed', (x) => x.yes(x.input));
         return this.child ? this.applyMode() : undefined;
-      case 'newChat': return this.fresh();
+      // Nothing may start the program while it is paused for an update.
+      case 'newChat': return this.session.phase === 'paused' ? this.refusePaused() : this.fresh();
+      case 'pause': return this.pause();
       case 'restart':
         this.closeAsks();
         this.endTurn('error', 'Restarted before this reply finished.');
         this.kill();
         return this.start(this.sid);
-      case 'signIn': return this.signIn(c);
-      case 'signInCode': return void (this.login && this.login.code(c.code));
+      case 'signIn': return this.session.phase === 'paused' ? this.refusePaused() : this.signIn(c);
+      case 'signInCode': return this.session.phase === 'paused' ? this.refusePaused() : void (this.login && this.login.code(c.code));
       case 'cancelSignIn': if (this.login) this.login.cancel(); this.login = null; return this.set({ login: null, phase: this.child && this.signedIn !== false ? 'ready' : 'signedOut' });
       case 'signOut': return this.signOut();
       default: return undefined; // from a newer Unity package
     }
   }
   send(c) {
+    if (this.session.phase === 'paused') return this.out({ t: 'rejected', text: c.text, attachments: c.attachments || [], message: `${this.ai} is paused for an update. Send your message again when it's back.` });
     if (this.session.phase !== 'ready') return this.out({ t: 'rejected', text: c.text, attachments: c.attachments || [], message: `${this.ai} isn't ready yet.` });
     let content;
     try {
@@ -325,6 +357,16 @@ class ChatSession {
     this.endTurn('stopped', 'Stopped. Anything already added to your scene is still there.');
     if (!restarting) this.set({ phase: 'ready' });
   }
+  /** Ends the program, for example while it is updated, but keeps the conversation and everything on screen. Restart continues it. */
+  pause() {
+    this.closeAsks();
+    this.endTurn('stopped', 'Paused before this reply finished.');
+    // A sign-in under way would start the program again when it finishes.
+    if (this.login) { if (typeof this.login.cancel === 'function') this.login.cancel(); this.login = null; }
+    this.kill();
+    this.set({ phase: 'paused', error: '', login: null });
+  }
+  refusePaused() { this.set({ error: `${this.ai} is paused for an update. Try again when it's back.` }); }
   clear() { clearTimeout(this.stopTimer); this.kill(); this.resetRun(); this.items = []; this.allowed.clear(); this.sid = null; this.session.title = ''; this.out({ t: 'clear' }); }
   fresh() { this.clear(); return this.start(); }
   signIn(c) {

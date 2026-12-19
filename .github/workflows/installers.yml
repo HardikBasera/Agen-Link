@@ -1,0 +1,140 @@
+name: Installers on a clean machine
+
+# Runs the install scripts exactly as Agen-Link writes them on a fresh Windows machine. The scripts are the files in
+# tools/test/recipes, which a Unity test (RecipeFixtureTests) keeps equal to the code. This downloads and installs
+# real programs, so it runs only on a push to an installer-test/ branch, never on main or a pull request.
+on:
+  push:
+    branches: ["installer-test/**"]
+
+# Least privilege: read-only access to the repo, and no secrets are used.
+permissions:
+  contents: read
+
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  installers:
+    name: Node, Claude, Codex and Antigravity install scripts
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Remember the user PATH, with a test entry in it
+        run: |
+          $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+          $old = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          # Something for the check at the end to protect: an entry with a variable in it, in a value that expands.
+          $marker = '%USERPROFILE%\agenlink-path-test'
+          $before = if ($old) { $old.TrimEnd(';') + ';' + $marker } else { $marker }
+          $key.SetValue('Path', $before, 'ExpandString')
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\agenlink" | Out-Null
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP\agenlink\path-before.txt", $before)
+          "User PATH before: $before"
+
+      - name: Node.js
+        run: tools\test\recipes\try.ps1 node
+
+      - name: Claude
+        run: tools\test\recipes\try.ps1 claude
+
+      - name: ChatGPT (Codex)
+        run: tools\test\recipes\try.ps1 codex
+
+      - name: Gemini (Antigravity)
+        run: tools\test\recipes\try.ps1 antigravity
+
+      - name: Each program answers --version
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # A new process would get the changed PATH; this one has to read it again.
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          function Find-Program([string]$exe, [string[]]$folders) {
+              foreach ($folder in $folders) {
+                  if (-not (Test-Path $folder)) { continue }
+                  $hit = Get-ChildItem -LiteralPath $folder -Recurse -Filter $exe -ErrorAction SilentlyContinue | Select-Object -First 1
+                  if ($hit) { return $hit.FullName }
+              }
+              $command = Get-Command $exe -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($command) { return $command.Source }
+              throw "$exe was not found after its install."
+          }
+          $programs = @(
+              @{ Exe = 'node.exe';   Folders = @("$env:LOCALAPPDATA\AgenLink\node") },
+              @{ Exe = 'claude.exe'; Folders = @("$env:USERPROFILE\.local\bin") },
+              @{ Exe = 'codex.exe';  Folders = @() },
+              @{ Exe = 'agy.exe';    Folders = @("$env:LOCALAPPDATA\agy\bin") }
+          )
+          foreach ($p in $programs) {
+              $path = Find-Program $p.Exe $p.Folders
+              "$($p.Exe) is at $path"
+              $out = & $path --version 2>&1
+              if ($LASTEXITCODE -ne 0) { throw "$($p.Exe) --version ended with code ${LASTEXITCODE}: $out" }
+              "$($p.Exe) --version: $out"
+          }
+
+      - name: The old PATH entries and the value's type survived
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+          $now = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          $kind = $key.GetValueKind('Path').ToString()
+          "User PATH now ($kind): $now"
+          if ($now.Contains('%') -and $kind -ne 'ExpandString') { throw "The PATH value's type changed to $kind; its entries with %VARIABLES% no longer work." }
+          function Plain([string]$entry) { [Environment]::ExpandEnvironmentVariables($entry).Trim().TrimEnd('\').ToLowerInvariant() }
+          function Raw([string]$text) { $text.Split(';') | ForEach-Object { $_.Trim().TrimEnd('\').ToLowerInvariant() } }
+          $have = $now.Split(';') | ForEach-Object { Plain $_ }
+          $before = [IO.File]::ReadAllText("$env:RUNNER_TEMP\agenlink\path-before.txt")
+          foreach ($entry in $before.Split(';')) {
+              if (-not $entry.Trim()) { continue }
+              # Lost means: no entry leads to that folder any more.
+              if ($have -notcontains (Plain $entry)) { throw "A PATH entry was lost: $entry" }
+          }
+          "Every old entry still leads to its folder."
+          # An installer that stores %VARIABLES% as plain paths loses nothing today, but we want to know which one does it.
+          foreach ($entry in $before.Split(';')) {
+              if (-not $entry.Contains('%')) { continue }
+              foreach ($program in @('node', 'claude', 'codex', 'antigravity')) {
+                  $after = [IO.File]::ReadAllText("$env:RUNNER_TEMP\agenlink\path-after-$program.txt")
+                  if ((Raw $after) -notcontains $entry.Trim().TrimEnd('\').ToLowerInvariant()) {
+                      Write-Host "::warning::The $program install stored the PATH entry $entry as a plain path."
+                      break
+                  }
+              }
+          }
+
+  github-cli:
+    name: GitHub CLI install script, and where gh.exe ends up
+    runs-on: windows-latest
+    timeout-minutes: 20
+    # The machine may have no winget, or GitHub CLI already. The answer we want is in the log either way.
+    continue-on-error: true
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Where gh.exe is before
+        run: |
+          Get-Command gh.exe -All -ErrorAction SilentlyContinue | ForEach-Object { "before: " + $_.Source }
+          Get-Command winget.exe -ErrorAction SilentlyContinue | ForEach-Object { "winget: " + $_.Source }
+
+      - name: GitHub CLI
+        run: tools\test\recipes\try.ps1 github
+
+      - name: Where gh.exe ended up
+        if: always()
+        run: |
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          Get-Command gh.exe -All -ErrorAction SilentlyContinue | ForEach-Object { "on the PATH: " + $_.Source }
+          foreach ($folder in @("$env:ProgramFiles\GitHub CLI", "${env:ProgramFiles(x86)}\GitHub CLI", "$env:LOCALAPPDATA\Programs", "$env:LOCALAPPDATA\Microsoft\WinGet")) {
+              if (-not (Test-Path $folder)) { continue }
+              Get-ChildItem -LiteralPath $folder -Recurse -Filter gh.exe -ErrorAction SilentlyContinue | ForEach-Object { "found: " + $_.FullName }
+          }

@@ -1,206 +1,162 @@
 ============================================================
  AGEN-LINK - INSTALL GUIDE  (Windows)
- Run an AI CLI (Claude, Antigravity - formerly Google Gemini, or Codex) inside the Unity Editor.
+ Run an AI (Claude, ChatGPT or Gemini) inside the Unity Editor.
 ============================================================
 
 WHAT THIS IS
 ------------
-A Unity tool. It puts a real terminal - running your AI coding CLI (Claude Code,
-Google Antigravity - formerly Google Gemini, or OpenAI's Codex) - inside a
-window in the Unity Editor, right next to your project. You type prompts; the
-AI writes and edits the C# scripts in your open project, reads your Console /
-compile errors to fix code, audits and optimizes your scene, maps your project
-as a knowledge graph, keeps a local history, and can back the whole project up
-to GitHub.
+A Unity tool. It puts your AI - Claude (Claude Code), ChatGPT (OpenAI's
+Codex) or Gemini (Google's Antigravity) - in a window inside the Unity
+Editor, right next to your project. You say what you want; the AI writes and
+edits the C# scripts in your open project, reads your Console and compile
+errors to fix code, changes your scene, audits and optimizes it, maps your
+project as a knowledge graph, keeps a local history, and can back the whole
+project up to GitHub.
 
-IT'S YOUR REAL CLI - YOU KEEP EVERYTHING. Agen-Link runs the actual Claude,
-Antigravity, or Codex CLI, not a stripped-down copy. Your login, skills, plugins,
-slash-commands and config all work exactly as they do in a normal terminal - so
-you lose no features and you work the same way you already do outside Unity.
-Agen-Link only adds a live link to your open Editor on top.
+IT'S YOUR REAL AI PROGRAM - YOU KEEP EVERYTHING. Agen-Link runs the actual
+Claude, Codex or Antigravity program, not a stripped-down copy. Your login,
+skills, plugins, slash-commands and config all work exactly as they do in a
+normal terminal. Agen-Link only adds a live link to your open Editor on top.
 
 The Agen-Link window has these tabs:
   Chat      -> a simple message box for your AI (shares the first tab with Terminal)
-  Terminal  -> the embedded AI CLI - Claude, Antigravity, or Codex (the main surface)
+  Terminal  -> the AI's own command line, inside Unity
   Analysis  -> one-click scene + asset optimization audit, with safe auto-fixes
   History   -> browse your past AI conversations for this project
   GitHub    -> one-click whole-project backup (browser sign-in)
   Neuron    -> a live knowledge graph of your project
-  Settings  -> Chat or Terminal view, CLI (Claude, Antigravity, or Codex), font size, bridge port,
-               MCP server + a path override for each CLI
+  Settings  -> Chat or Terminal view, which AI, font size, bridge port,
+               and where each AI program is (if it isn't found)
 
-In this folder:
-  unity-package/   -> the part you add to Unity
-  mcp-server/      -> helper program (built once by the setup script)
-  pty-host/        -> terminal helper (built once by the setup script)
-  install/setup.cmd-> double-click this to run the one-time setup
-  install/lib/     -> internal build script (setup.ps1) that setup.cmd runs
-  README.md        -> full documentation
-
-This build targets WINDOWS 10/11.
+You need: Windows 10 (version 1903 or newer) or Windows 11, Unity 2021.3 or
+newer (tested on 2022.3 LTS and Unity 6), and Git. Unity 2021.3 and
+Unity 6.7 have not been tested yet; Unity 6.7 may block packages from
+outside sources by default.
 
 
 ============================================================
- TWO WAYS TO INSTALL
+ STEP 1 - INSTALL GIT AND UNITY (by hand, once per PC)
 ============================================================
-There is one thing you must install BY HAND first: an AI CLI - Claude Code,
-Antigravity, or Codex (it is the "brain" - it cannot install itself). Any one
-of the three is enough to use Agen-Link. If you pick Claude Code, you can then
-let CLAUDE ITSELF install and build everything else for you from the terminal.
-
-  * EASY PATH  -> do STEP 0, then paste one instruction into "claude"
-                 and it installs/builds the rest (STEP 1A). Claude Code only.
-  * MANUAL PATH-> do STEP 0, then run the commands yourself (STEP 1B). Use this
-                 if you installed Antigravity or Codex instead of Claude.
-
-Either way you still install Unity via Unity Hub by hand (STEP 2), because
-choosing a Unity version and signing in is a graphical step Claude can't do.
-
-
-============================================================
- STEP 0 - BOOTSTRAP (always required, by hand)
-============================================================
-You need Node.js (to run the helpers AND to install the CLIs), then at least
-one AI CLI. Claude Code is shown first because it unlocks the EASY PATH below;
-if you would rather use Antigravity or Codex, do step 1, then skip to step 3
-or 4 and follow the MANUAL PATH (STEP 1B).
-
-1. Install Node.js 20 or newer. Easiest on Windows - open PowerShell and run:
-
-       winget install -e --id OpenJS.NodeJS.LTS
-
-   (Or download it from https://nodejs.org and run the installer.)
-   Then CLOSE and re-open PowerShell so "node" is on your PATH. Check:
-
-       node --version
-
-2. (Recommended - required only for the EASY PATH) Install the Claude Code CLI
-   and log in:
-
-       npm install -g @anthropic-ai/claude-code
-       claude
-
-   The first time you run "claude" it opens a browser to log in. You need an
-   active Claude plan. Once you see the claude prompt, type /exit for now.
-
-3. (Optional, or use this INSTEAD of step 2) To run Google's Antigravity agent
-   (formerly Google Gemini) in the terminal, install the Antigravity CLI (agy)
-   and sign in:
-
-       Install from  https://antigravity.google/docs/cli-install
-       agy           (sign in once, then exit)
-
-4. (Optional, or use this INSTEAD of step 2) To run OpenAI's Codex agent in the
-   terminal, install the Codex CLI and sign in:
-
-       npm install -g @openai/codex     (or use the Windows installer)
-       codex                            (sign in once, then exit)
-
-   Agen-Link adds its Unity bridge to Codex at launch using command-line
-   config overrides - your ~/.codex/config.toml is never modified.
-
-   You can switch between Claude, Antigravity, and Codex later in the
-   Settings tab.
-
-
-============================================================
- STEP 1A - EASY PATH: let Claude install + build the rest
-============================================================
-1. Open PowerShell and go INTO this folder (change the path to wherever you
-   put it), then start claude:
-
-       cd "C:\path\to\Agen-Link"
-       claude
-
-2. Paste this instruction and press Enter:
-
-   --------------------------------------------------------
-   Install the prerequisites for this Agen-Link Unity tool on my Windows PC,
-   then build it. Using winget, install whichever of these are missing: Git
-   (Git.Git), the GitHub CLI (GitHub.cli), and Unity Hub (Unity.UnityHub).
-   Then run install\setup.cmd in this folder to build the MCP server and the
-   Terminal pty-host. Report any errors and tell me what to do next in Unity.
-   --------------------------------------------------------
-
-3. Claude will ask permission before each command it runs (winget, the setup
-   script). Approve them. If a UAC / "allow this app to make changes" window
-   pops up, click Yes.
-
-4. When it finishes, continue at STEP 2 (install Unity) and STEP 3.
-
-   For reference, that is exactly the same work as the manual commands below.
-
-
-============================================================
- STEP 1B - MANUAL PATH: run the commands yourself
-============================================================
-In PowerShell, from inside this folder:
-
-1. Install the extra tools (skip any you already have):
-
+1. Git. Unity needs it to add a package from a link. Download it from
+       https://git-scm.com/download/win
+   and run the installer (the default choices are fine).
+   Or, in PowerShell:
        winget install -e --id Git.Git
-       winget install -e --id GitHub.cli
-       winget install -e --id Unity.UnityHub
 
-2. Build the helpers (MCP server + Terminal pty-host) and confirm gh.
+2. Unity. Install Unity Hub from https://unity.com/download, sign in (a free
+   Personal licence is fine), then Installs -> Install Editor -> pick
+   Unity 2021.3 LTS or newer.
 
-   EASIEST: double-click  install\setup.cmd  (in File Explorer). It runs the setup
-   with the right flags and keeps the window open so you can read the result.
-
-   Or run it yourself from a terminal:
-
-       powershell -ExecutionPolicy Bypass -File ".\install\lib\setup.ps1"
-
-   Example with a full path:
-       powershell -ExecutionPolicy Bypass -File "C:\path\to\Agen-Link\install\lib\setup.ps1"
-
-   Wait until it prints "Done." It downloads npm packages, so it needs internet.
-
-   DO NOT just double-click setup.ps1 (or right-click > Run with PowerShell) on a
-   fresh download: Windows blocks internet-downloaded scripts ("...cannot be loaded"
-   / "is not digitally signed") and the window closes instantly. setup.cmd and the
-   -ExecutionPolicy Bypass command above both get past that block.
-
-NOTE: Do NOT move or rename the Agen-Link folder after setup. The tool finds the
-helper programs by looking next to the unity-package folder.
+If Unity Hub or Unity was already open while you installed Git, close and
+reopen them, so they can find Git.
 
 
 ============================================================
- STEP 2 - INSTALL UNITY (by hand, via Unity Hub)
+ STEP 2 - ADD AGEN-LINK TO YOUR PROJECT (in every project)
 ============================================================
-Claude can install Unity Hub for you, but picking the Unity version and signing
-in is a graphical step you do yourself.
-
-1. Open Unity Hub (installed in STEP 1).
-2. Sign in with a Unity account (free Personal license is fine).
-3. Installs -> Install Editor -> pick Unity 2021.3 LTS or newer
-   (tested on 2022.3 LTS and Unity 6). Add the modules you need; the defaults
-   are fine for C# scripting.
-
-
-============================================================
- STEP 3 - ADD THE TOOL TO YOUR UNITY PROJECT
-============================================================
-Do this inside each Unity project you want to use it in.
-
-1. Open (or create) your project in Unity Hub.
+1. Open (or create) your project in Unity.
 2. Top menu:  Window  ->  Package Manager
-3. Click the  +  button (top-left)  ->  "Add package from disk..."
-4. Select this file:
-      <THIS FOLDER>\unity-package\package.json
-5. Wait for Unity to finish compiling (spinner at the bottom-right).
-   It also pulls in Newtonsoft.Json automatically.
-6. Open the Console (Window -> General -> Console). You should see:
-      [Agen-Link] Listening on 127.0.0.1:6577
-   If you see that line, the bridge is working.
+3. Click the  +  button (top-left)  ->  "Add package from git URL..."
+4. Paste this link and click Add:
+       https://github.com/HardikBasera/Agen-Link.git
+5. Wait for Unity to finish (spinner at the bottom-right). It also adds
+   Newtonsoft.Json by itself.
 
-NOTE - "Add package from git URL..." does NOT work for Agen-Link.
-   Unity would copy only the unity-package folder into your project's
-   Library\PackageCache. But the Editor code looks for the mcp-server and
-   pty-host helpers as SIBLING folders next to the package, and they are not
-   there - so the Terminal and the MCP bridge would both fail to start. Those
-   helpers also need a per-PC "npm install" (native node-pty), which cannot
-   live in the package cache. Always use "Add package from disk..." above.
+
+============================================================
+ STEP 3 - THE SETUP WINDOW (once per PC)
+============================================================
+The first time, the "Set up Agen-Link" window opens by itself. You can open
+it any time from:  Window  ->  Agen-Link Setup
+If something required is missing, the Chat and Terminal tabs show the same
+list.
+
+It lists what Agen-Link needs. Click Install next to anything missing:
+
+  Agen-Link helpers  two small programs inside the package. They are
+                     copied for you; nothing is downloaded.
+  Node.js            runs the helpers. Only offered if you don't have
+                     Node.js 20 or newer already.
+  An AI, pick one    Claude, ChatGPT (Codex) or Gemini (Antigravity).
+  GitHub CLI         optional, only for the GitHub tab.
+
+Then click "Start chatting".
+
+Programs you already have are found and used, also ones you installed after
+Unity started. The setup is shared by all your projects, so other projects
+skip it.
+
+WHAT IS DOWNLOADED, FROM WHOM, AND WHERE IT GOES
+  Nothing is downloaded until you click Install. Each button says who makes
+  the program, about how big it is, and whether Windows will ask for
+  permission.
+
+  Node.js      the official zip from nodejs.org (about 41 MB). Agen-Link
+               checks it against a checksum written in its own code. It goes
+               to %LOCALAPPDATA%\AgenLink\node\<version>\ and is used only
+               by Agen-Link.
+  Claude       Anthropic's own install script (about 315 MB). Agen-Link then
+               adds %USERPROFILE%\.local\bin to your PATH, because the script
+               doesn't.
+  ChatGPT      OpenAI's own install script for Codex (about 202 MB).
+  Gemini       Google's own install script for Antigravity (about 300 MB).
+  GitHub CLI   winget (Windows Package Manager), for your Windows account
+               only (about 15 MB).
+
+  The install scripts are saved to a file first and then run in a separate
+  PowerShell window you don't see, so a script recompile in Unity can't stop
+  them. Each run keeps its script and a log in
+  %LOCALAPPDATA%\AgenLink\setup\<program>\ . The Details button shows the log.
+  If an install fails, the window links to the program's download page.
+
+  The AI programs and the GitHub CLI work in any terminal afterwards. The
+  helpers run from %LOCALAPPDATA%\AgenLink\helpers\ , one folder per version.
+
+SIGNING IN
+  The first time you use an AI, the chat asks you to sign in. In the
+  Terminal, the AI program asks itself.
+
+
+============================================================
+ UPDATES
+============================================================
+Once a day, in the background, Agen-Link reads public version files from
+Anthropic, the npm registry, OpenAI's GitHub, Google and this project's
+GitHub. NOTHING ABOUT YOU OR YOUR PROJECT IS SENT. Offline, nothing happens.
+
+YOUR AI PROGRAM
+  If it is a little behind, "Update available" appears by its name. If it
+  is clearly behind, the chat shows a card with "Update" and "Not now".
+
+AGEN-LINK ITSELF
+  Agen-Link's page in Package Manager says when a new version is out, and a
+  label in the Agen-Link window takes you there. Click Unity's Update button.
+  Agen-Link never updates itself.
+  - An open Terminal keeps running until you restart it ("Restart to finish
+    updating"). The chat restarts its helper by itself when no reply is
+    running, and keeps your conversation.
+  - A link that ends in a version, like ...Agen-Link.git#v0.5.0, stays on
+    that version. To get the newest, add the plain link again.
+
+
+============================================================
+ MOVING FROM THE ZIP DOWNLOAD (versions before 0.5)
+============================================================
+You no longer need the zip, install\setup.cmd or "Add package from disk".
+
+1. In each project: Window -> Package Manager -> + -> "Add package from git
+   URL..." and paste  https://github.com/HardikBasera/Agen-Link.git
+   Unity replaces the folder entry with the link. If Agen-Link is still
+   listed as coming from a folder, select it, click Remove, then add the
+   link again.
+2. Follow the setup window if it opens. Your AI programs and sign-ins stay
+   as they are.
+3. Once no project uses the old folder, close Unity and delete the folder.
+
+Installing from a folder still works (for example, to change Agen-Link
+itself): clone the repository, then "Add package from disk..." and pick
+unity-package\package.json. Nothing needs building. Don't move the folder
+afterwards.
 
 
 ============================================================
@@ -256,7 +212,8 @@ NEURON  (project knowledge graph)
 GITHUB  (optional, whole-project backup)
   1. Open the "GitHub" tab and click "Sign in to GitHub" - a one-time code pops
      up (auto-copied) and your browser opens; no password is typed into Unity.
-     (If it says gh is not found, finish STEP 1, then RESTART Unity.)
+     (If it says gh is not found, install the GitHub CLI from the setup
+     window.)
   2. Either "Link existing" repo (Load my repositories -> pick -> Link), or
      "Create new" (it makes a PRIVATE repo).
   3. Use "Commit now" / "Push" to back up. The account + repo are confirmed
@@ -269,12 +226,12 @@ GITHUB  (optional, whole-project backup)
 - CLI: choose Claude, Antigravity, or Codex for the Terminal (restart the
   session to apply).
 - Terminal font size.
-- Bridge port + "Restart bridge": change the port if another open Unity Editor
-  is already using 6577.
-- MCP server path: auto-detected; only set this if it says "not found".
-- Antigravity CLI path: auto-detected from %LOCALAPPDATA%\agy; set only if agy isn't found.
-- Codex CLI path: auto-detected from npm global / the Windows installer / PATH;
-  set only if Codex isn't found.
+- Bridge port + "Restart bridge": 6577 by default. Each open project gets
+  its own port: if another project's Editor already has it, the next free
+  port is used. Change the setting only if the bridge can't start.
+- MCP server: shows the helper Agen-Link uses. It can't be changed.
+- Claude, Antigravity and Codex paths: found by themselves; set one only if
+  that program isn't found.
 
 SHARED MEMORY
   All three CLIs read/write one local project memory, so you don't re-explain
@@ -287,52 +244,49 @@ SHARED MEMORY
 ============================================================
  TROUBLESHOOTING
 ============================================================
-"claude is not recognized" (in PowerShell)
-    -> Finish STEP 0: install Node.js, then
-       npm install -g @anthropic-ai/claude-code, then re-open PowerShell.
+Unity says it can't find "git" when you add the link
+    -> Install Git (STEP 1), then close and reopen Unity Hub and Unity.
 
-"Failed to start on port 6577" / "Bridge server is not running"
-    -> Make sure the Agen-Link window is open. Another Editor may hold the port;
-       change it in Settings -> Bridge server.
+"Node.js 20 or newer isn't installed yet"
+    -> Open Window -> Agen-Link Setup and click Install next to Node.js.
 
-Terminal: "pty-host is not built"
-    -> Run install\setup.cmd (it installs node-pty), then RESTART Unity.
+"Agen-Link's helper files are missing"
+    -> In Package Manager, remove Agen-Link and add the link again.
 
-"MCP server not found"
-    -> Run install\setup.cmd again (it builds mcp-server\build\index.js), or set
-       the path in the Settings tab.
+An install in the setup window failed
+    -> Click Details to read the log, or use the download page it links to.
+       The log is also in %LOCALAPPDATA%\AgenLink\setup\<program>\log.txt.
 
-"agy is not recognized" / Antigravity won't start in the Terminal
-    -> Install the Antigravity CLI from https://antigravity.google/docs/cli-install,
-       then RESTART Unity. Run "agy" once to sign in. Or set its path in
-       Settings -> Antigravity CLI.
+An AI is installed but Agen-Link doesn't find it
+    -> Agen-Link looks in the usual install folders and in the PATH Windows
+       saved, so a restart is rarely needed. If it still isn't found, set
+       its path in the Settings tab.
 
-Antigravity runs but doesn't see the Unity tools (agen_*)
-    -> Make sure the MCP server is built (install\setup.cmd). Agen-Link writes the
-       bridge into ~/.gemini/config/mcp_config.json on Start; restart the session.
+The GitHub CLI is installed but Agen-Link doesn't find it
+    -> Install it from the setup window (Window -> Agen-Link Setup), or add
+       the folder that holds gh.exe to your Windows PATH. Agen-Link looks in
+       the usual install folders and in that PATH. There is no setting for it.
 
-GitHub tab says gh is not found
-    -> Finish STEP 1 (installs the GitHub CLI), then RESTART Unity so it picks
-       up the new PATH.
+"Could not bind port 6577"
+    -> Make sure the Agen-Link window is open, then click "Restart bridge"
+       in Settings. If it keeps failing, choose another port there and click
+       "Restart bridge" again.
+
+Antigravity runs in the Terminal but doesn't see the Unity tools (agen_*)
+    -> With two Unity projects open, only the one whose Terminal started
+       last gets them (see KNOWN_ISSUES.md). Restart the session in the
+       project you are working in. The Chat works in both.
 
 Compile errors in the Console right after adding the package
-    -> The C# only compiles inside Unity, so a fresh machine may surface an
-       issue. Start a Terminal session and ask the AI to fix the errors it sees.
-
-winget is not recognized
-    -> winget ships with Windows 10/11 "App Installer". Update it from the
-       Microsoft Store, or install each tool from its website (links in README).
+    -> The C# only compiles inside Unity, so a new setup may show an issue.
+       Please report it (https://github.com/HardikBasera/Agen-Link/issues).
 
 
 ============================================================
  SUMMARY (the short version)
 ============================================================
-0. Install Node.js, then:  npm install -g @anthropic-ai/claude-code  ->  claude (log in)
-   (optional) install the Antigravity CLI (agy) from antigravity.google  ->  agy (sign in)  to use it too
-   (optional) install Codex:  npm install -g @openai/codex  ->  codex (sign in)  to use it too
-1. In the folder, run "claude" and ask it to install Git + GitHub CLI + Unity Hub
-   and run install\setup.cmd   (or run those commands yourself - STEP 1B)
-2. Install a Unity Editor via Unity Hub.
-3. Unity: Package Manager -> Add package from disk -> unity-package\package.json
-4. Window -> Agen-Link -> Terminal -> Start session -> type a prompt.
+1. Have Git installed.
+2. Unity: Window -> Package Manager -> + -> Add package from git URL ->
+   https://github.com/HardikBasera/Agen-Link.git
+3. Follow the setup window, then click "Start chatting".
 ============================================================

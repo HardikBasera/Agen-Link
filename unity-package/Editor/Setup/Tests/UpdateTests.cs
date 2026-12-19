@@ -83,6 +83,19 @@ public class UpdateTests
     }
 
     [Test]
+    public void Update_ThatCanNotStartStillRestartsTheChat()
+    {
+        _ports.Install = () => { _did.Add("install"); throw new InvalidOperationException("Another install is still running."); };
+        var flow = new UpdateFlow(_ports);
+        flow.Begin("Claude", "0.153.4");
+        Assert.AreEqual("pause,install,restart", Did, "a chat that was paused is never left paused");
+        Assert.AreEqual(UpdateFlow.Step.Failed, flow.M.Step);
+        StringAssert.Contains("Another install is still running.", flow.Message);
+        flow.Tick();
+        Assert.AreEqual("pause,install,restart", Did, "and it does not try again by itself");
+    }
+
+    [Test]
     public void Update_IsDoneOnlyWhenTheVersionChanged()
     {
         var flow = new UpdateFlow(_ports);

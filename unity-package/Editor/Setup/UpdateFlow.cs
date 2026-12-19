@@ -93,7 +93,14 @@ namespace AgenLink.Setup
                         _ports.Pause();
                         M.Paused = true;
                     }
-                    _ports.Install();
+                    // An update that can't start (another run is going, the script can't be written) must not leave
+                    // the chat paused, and must not be tried again every second.
+                    try { _ports.Install(); }
+                    catch (Exception e)
+                    {
+                        Finish(false, e.Message);
+                        return;
+                    }
                     M.Step = Step.Installing;
                     return;
 

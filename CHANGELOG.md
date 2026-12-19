@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-19
+
+Tested on Unity 2022.3.16f1 and 6000.3.25f1. Unity 2021.3, 6000.0 and 6.7 were not run.
+
 ### Added
 - **Install from one link.** Paste `https://github.com/HardikBasera/Agen-Link.git` into **Package Manager ▸ + ▸ Add
   package from git URL**. No zip, no `setup.cmd`, no `npm install`. The two Node helpers now ship ready to run in
@@ -16,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each: Node.js, Claude, ChatGPT (Codex), Gemini (Antigravity) and the GitHub CLI, from their makers, shared by all
   projects. Node.js is a private copy for Agen-Link, checked against a fixed checksum; no administrator rights needed.
 - **Version notices.** Once a day Agen-Link checks the makers' public version files; nothing about you or your project
-  is sent. An AI program that is out of date gets an **Update available** label, and a card with **Update now** when
+  is sent. An AI program that is out of date gets an **Update available** label, and a card with **Update** when
   it is clearly behind. A new Agen-Link is announced on its page in Package Manager, and Unity's **Update** button
   installs it.
 - AI programs installed after Unity started are found without restarting Unity.
@@ -353,7 +357,8 @@ Initial public release.
 ### Security
 - All listeners bind to localhost only; terminal host uses per-session token authentication.
 
-[Unreleased]: https://github.com/HardikBasera/Agen-Link/compare/v0.4.5...HEAD
+[Unreleased]: https://github.com/HardikBasera/Agen-Link/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/HardikBasera/Agen-Link/compare/v0.4.5...v0.5.0
 [0.4.5]: https://github.com/HardikBasera/Agen-Link/compare/v0.4.0...v0.4.5
 [0.4.0]: https://github.com/HardikBasera/Agen-Link/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/HardikBasera/Agen-Link/compare/v0.3.1...v0.3.2

@@ -79,7 +79,7 @@ Nothing is downloaded until you click **Install**. Each button tells you who mak
 
 Once a day, in the background, Agen-Link reads public version files: from Anthropic (Claude), the npm registry and OpenAI's GitHub (ChatGPT), Google (Gemini), and this repository (Agen-Link). **Nothing about you or your project is sent.** If you are offline, nothing happens.
 
-- **Your AI is out of date:** a small **Update available** label appears by its name. If it is clearly behind, the chat shows a card with **Update now** and **Later**.
+- **Your AI is out of date:** a small **Update available** label appears by its name. If it is clearly behind, the chat shows a card with **Update** and **Not now**.
 - **A new Agen-Link:** Agen-Link's page in Package Manager says so, and a label in the Agen-Link window takes you there. Click Unity's **Update** button. Agen-Link never updates itself.
 
 ## Updating Agen-Link

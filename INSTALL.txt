@@ -126,7 +126,7 @@ GitHub. NOTHING ABOUT YOU OR YOUR PROJECT IS SENT. Offline, nothing happens.
 
 YOUR AI PROGRAM
   If it is a little behind, "Update available" appears by its name. If it
-  is clearly behind, the chat shows a card with "Update now" and "Later".
+  is clearly behind, the chat shows a card with "Update" and "Not now".
 
 AGEN-LINK ITSELF
   Agen-Link's page in Package Manager says when a new version is out, and a

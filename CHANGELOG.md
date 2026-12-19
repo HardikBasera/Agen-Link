@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Documentation, Changelog and Licenses in Package Manager now open the pages on GitHub.** They used to open the
   downloaded copy of Agen-Link in the file explorer.
 
+### Changed
+- README: the install link must keep its `.git` ending, and the version example no longer points at 0.5.0.
+
 ## [0.5.1] - 2026-12-19
 
 ### Fixed

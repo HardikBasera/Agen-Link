@@ -13,7 +13,7 @@ namespace AgenLink.Chat
     /// <summary>The Chat tab. Shows the conversation, or what is needed before there can be one.</summary>
     internal sealed class ChatView : VisualElement
     {
-        private const string StylePath = "Packages/com.hardikbasera.agenlink/Editor/Chat/ChatView.uss";
+        private static readonly string StylePath = PackageFiles.Asset("Editor/Chat/ChatView.uss");
 
         private readonly ChatModel _model = new ChatModel();
         private readonly ChatThread _thread;

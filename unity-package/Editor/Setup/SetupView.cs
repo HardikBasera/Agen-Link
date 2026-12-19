@@ -125,7 +125,7 @@ namespace AgenLink.Setup
     /// </summary>
     internal sealed class SetupView : VisualElement
     {
-        private const string StylePath = "Packages/com.hardikbasera.agenlink/Editor/Chat/ChatView.uss";
+        private static readonly string StylePath = PackageFiles.Asset("Editor/Chat/ChatView.uss");
         private const int LogLines = 30;
 
         /// <summary>What an Install button runs. Replaced in tests and picture runs, which must never install anything real.</summary>

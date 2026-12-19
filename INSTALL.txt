@@ -135,7 +135,7 @@ AGEN-LINK ITSELF
   - An open Terminal keeps running until you restart it ("Restart to finish
     updating"). The chat restarts its helper by itself when no reply is
     running, and keeps your conversation.
-  - A link that ends in a version, like ...Agen-Link.git#v0.5.0, stays on
+  - A link that ends in a version, like ...Agen-Link.git#v0.5.2, stays on
     that version. To get the newest, add the plain link again.
 
 

@@ -1,7 +1,10 @@
 {
   "name": "com.hardikbasera.agenlink",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "license": "Apache-2.0",
+  "documentationUrl": "https://github.com/HardikBasera/Agen-Link#readme",
+  "changelogUrl": "https://github.com/HardikBasera/Agen-Link/blob/main/CHANGELOG.md",
+  "licensesUrl": "https://github.com/HardikBasera/Agen-Link/blob/main/LICENSE",
   "dependencies": {
     "com.unity.nuget.newtonsoft-json": "3.2.1"
   },

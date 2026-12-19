@@ -133,6 +133,9 @@ namespace AgenLink.Setup
             return k.Age;
         }
 
+        /// <summary>Where the program's file was when its version was read; null when it isn't known. Main thread.</summary>
+        internal static string PathOf(Program p) => Remember(p).Path;
+
         /// <summary>Main thread. The in-memory answer for one program, read from EditorPrefs when there is none yet.</summary>
         private static Known Remember(Program p)
         {

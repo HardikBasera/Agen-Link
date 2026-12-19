@@ -426,7 +426,7 @@ namespace AgenLink.Setup
             p == Program.Claude ? "claude" : p == Program.Codex ? "codex" : p == Program.Antigravity ? "antigravity" : null;
 
         /// <summary>Why a run failed, in its own words: its "Failed:" line, else its last line.</summary>
-        private static string Reason(string log)
+        internal static string Reason(string log)
         {
             string[] lines = log.Replace("\r", "").Split('\n').Where(l => l.Trim().Length > 0).ToArray();
             for (int i = lines.Length - 1; i >= 0; i--)

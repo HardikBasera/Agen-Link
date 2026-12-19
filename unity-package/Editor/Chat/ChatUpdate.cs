@@ -109,6 +109,7 @@ namespace AgenLink.Chat
             {
                 Draw(_flow.M.Step == UpdateFlow.Step.WaitingForReply
                     ? "Updating " + _flow.M.Name + " as soon as this reply is finished."
+                    : _flow.M.Step == UpdateFlow.Step.Checking ? "Updated " + _flow.M.Name + ". Reading its new version…"
                     : "Updating " + _flow.M.Name + "… The chat is paused until it's done.");
                 return;
             }

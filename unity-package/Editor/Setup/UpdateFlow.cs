@@ -46,7 +46,7 @@ namespace AgenLink.Setup
         }
 
         /// <summary>How long to wait for the new version to show after the run ended well.</summary>
-        public static TimeSpan CheckFor = TimeSpan.FromSeconds(30);
+        public static TimeSpan CheckFor = TimeSpan.FromSeconds(90);
 
         private readonly Ports _ports;
 
@@ -112,6 +112,8 @@ namespace AgenLink.Setup
                         Finish(false, _ports.Reason());
                         return;
                     }
+                    // The program is free again: the chat comes back now, not after the version has been read.
+                    Resume();
                     _ports.CheckNow();
                     M.CheckUntilTicks = (_ports.Now() + CheckFor).Ticks;
                     M.Step = Step.Checking;
@@ -131,14 +133,17 @@ namespace AgenLink.Setup
             }
         }
 
+        private void Resume()
+        {
+            if (!M.Paused) return;
+            _ports.Restart();
+            M.Paused = false;
+        }
+
         private void Finish(bool ok, string detail)
         {
             // Always, also after a failed, stopped or timed-out update: the chat must not stay paused.
-            if (M.Paused)
-            {
-                _ports.Restart();
-                M.Paused = false;
-            }
+            Resume();
             M.Step = ok ? Step.Done : Step.Failed;
             if (ok)
             {

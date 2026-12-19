@@ -19,9 +19,14 @@ public class SetupTests
     private string _savedRoot, _root;
     private readonly Dictionary<Program, bool> _has = new Dictionary<Program, bool>();
 
+    private System.Func<Program, Age> _savedAge;
+
     [SetUp]
     public void SetUp()
     {
+        // The list must not read this PC's real version answers.
+        _savedAge = SetupView.AgeOf;
+        SetupView.AgeOf = p => Age.Unknown;
         _savedLook = SetupState.Look;
         _savedHelpers = SetupState.LookHelpers;
         _savedIsFound = Installer.IsFound;
@@ -40,6 +45,7 @@ public class SetupTests
     [TearDown]
     public void TearDown()
     {
+        SetupView.AgeOf = _savedAge;
         // Each step on its own, so one that fails can't leave the others undone.
         try { SetupState.Look = _savedLook; SetupState.LookHelpers = _savedHelpers; SetupState.Forget(); } catch (Exception e) { UnityEngine.Debug.LogException(e); }
         try { Installer.IsFound = _savedIsFound; Installer.Root = _savedRoot; } catch (Exception e) { UnityEngine.Debug.LogException(e); }

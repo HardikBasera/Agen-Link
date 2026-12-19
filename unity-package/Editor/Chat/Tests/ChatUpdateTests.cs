@@ -132,9 +132,12 @@ namespace AgenLink.Chat.Tests
             Assert.IsFalse(ChatUpdate.Shown(view.UpdateButton));
 
             _run = Installer.State.Done;
+            view.Refresh();
+            Assert.AreEqual("pause,restart", Sent, "the chat is back before the new version has been read");
+            StringAssert.StartsWith("Updated ChatGPT (Codex). Reading its new version", view.Line.text);
+
             _installed = "0.177.4";
             _facts.Age = Age.Current;
-            view.Refresh();
             view.Refresh();
             Assert.AreEqual("pause,restart", Sent);
             Assert.AreEqual("ChatGPT (Codex) is now 0.177.4.", view.Line.text);

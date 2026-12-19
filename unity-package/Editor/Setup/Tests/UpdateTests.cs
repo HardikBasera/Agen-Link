@@ -57,13 +57,13 @@ public class UpdateTests
 
         _run = Installer.State.Done;
         flow.Tick();
-        Assert.AreEqual("pause,install,check", Did);
+        Assert.AreEqual("pause,install,restart,check", Did, "the chat comes back as soon as the run has ended");
         flow.Tick();
         Assert.IsTrue(flow.Busy, "the version has not been read again yet");
 
         _installed = "0.177.4";
         flow.Tick();
-        Assert.AreEqual("pause,install,check,restart", Did);
+        Assert.AreEqual("pause,install,restart,check", Did);
         Assert.AreEqual(UpdateFlow.Step.Done, flow.M.Step);
         Assert.AreEqual("ChatGPT (Codex) is now 0.177.4.", flow.Message);
         Assert.IsFalse(flow.Busy);
@@ -106,7 +106,7 @@ public class UpdateTests
         flow.Tick();
         Assert.AreEqual(UpdateFlow.Step.Failed, flow.M.Step, "the run ended well, but the old version is still the one installed");
         StringAssert.Contains("didn't change", flow.Message);
-        StringAssert.EndsWith("restart", Did);
+        Assert.AreEqual("pause,install,restart,check", Did);
     }
 
     [Test]

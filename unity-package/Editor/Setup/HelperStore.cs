@@ -422,7 +422,7 @@ namespace AgenLink.Setup
             {
                 UnityEditor.PackageManager.PackageInfo info =
                     UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(HelperStore).Assembly);
-                return info == null || string.IsNullOrEmpty(info.resolvedPath) ? null : Path.Combine(info.resolvedPath, "Helpers~");
+                return info == null || string.IsNullOrEmpty(info.resolvedPath) ? null : Path.Combine(info.resolvedPath, PackageFiles.SubFolder(info.resolvedPath), "Helpers~");
             }
             catch { return null; }   // not installed as a package
         }

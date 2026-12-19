@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-19
+
+### Fixed
+- **Installed from the git link, Agen-Link could not find its own files.** The setup window and the chat had no styling,
+  the setup window said "Agen-Link's helper files are missing", and the GitHub tab could not find its `.gitignore`
+  template. From the link the package is the whole repository, so these files sit one folder deeper than in a folder
+  install. 0.5.0 could not be used from the link; installs from a folder were not affected.
+
 ## [0.5.0] - 2026-12-19
 
 Tested on Unity 2022.3.16f1 and 6000.3.25f1. Unity 2021.3, 6000.0 and 6.7 were not run.
@@ -357,7 +365,8 @@ Initial public release.
 ### Security
 - All listeners bind to localhost only; terminal host uses per-session token authentication.
 
-[Unreleased]: https://github.com/HardikBasera/Agen-Link/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/HardikBasera/Agen-Link/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/HardikBasera/Agen-Link/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/HardikBasera/Agen-Link/compare/v0.4.5...v0.5.0
 [0.4.5]: https://github.com/HardikBasera/Agen-Link/compare/v0.4.0...v0.4.5
 [0.4.0]: https://github.com/HardikBasera/Agen-Link/compare/v0.3.2...v0.4.0

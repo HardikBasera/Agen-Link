@@ -336,7 +336,7 @@ namespace AgenLink
                 var pi = PackageInfo.FindForAssembly(typeof(BridgeSettings).Assembly);
                 if (pi != null && !string.IsNullOrEmpty(pi.resolvedPath))
                 {
-                    string p = Path.Combine(pi.resolvedPath, "templates", "unity.gitignore");
+                    string p = Path.Combine(pi.resolvedPath, AgenLink.Setup.PackageFiles.SubFolder(pi.resolvedPath), "templates", "unity.gitignore");
                     if (File.Exists(p)) return p;
                 }
             }

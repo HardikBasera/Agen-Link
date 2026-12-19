@@ -228,7 +228,11 @@ namespace AgenLink.Setup
             {
                 states[p] = Installer.RunState(p);
                 // An install that just ended: look again at once, so the list doesn't wait to show the program.
-                if (_states.TryGetValue(p, out Installer.State was) && was == Installer.State.Running && states[p] != Installer.State.Running)
+                bool seen = _states.TryGetValue(p, out Installer.State was);
+                bool justEnded = seen && was == Installer.State.Running && states[p] != Installer.State.Running;
+                // A list opened right after an install: "not found" may be the answer from before it.
+                bool oldAnswer = !seen && states[p] == Installer.State.Done && SetupState.Has(p) == false;
+                if (justEnded || oldAnswer)
                 {
                     _endedAt[p] = SetupState.Answered(p);
                     SetupState.LookAgain();
@@ -260,7 +264,7 @@ namespace AgenLink.Setup
         private VisualElement HelpersRow(StringBuilder said)
         {
             bool? ok = SetupState.Helpers;
-            string note = ok == null ? "Looking…" : ok.Value ? "Ready" : HelperStore.Problem ?? "Agen-Link's helper files are missing.";
+            string note = ok == null ? "Looking…" : ok.Value ? "Included with Agen-Link" : HelperStore.Problem ?? "Agen-Link's helper files are missing.";
             said.Append("helpers ").Append(note).Append('\n');
             VisualElement row = Row("Helpers", ok == null ? "" : ok.Value ? "Ready" : "Problem", "Agen-Link helpers", note);
             return Item("Helpers", row);
@@ -289,7 +293,16 @@ namespace AgenLink.Setup
             bool? found = Has(p);
             said.Append(p).Append(' ').Append(state).Append(' ').Append(found).Append(' ').Append(mark);
 
-            if (state == Installer.State.Running)
+            if (state == Installer.State.Running && Installer.Stopping(p))
+            {
+                // Told to end, and not gone yet. Nearly always over in a moment.
+                side.Add(Text("Stopping…", "setup-status"));
+                side.Add(DetailsButton(p));
+                string problem = Installer.StopProblem(p);
+                if (problem != null) item.Add(Text(problem, "setup-reason bad wrap"));
+                said.Append(" stopping ").Append(problem);
+            }
+            else if (state == Installer.State.Running)
             {
                 DateTime? started = Installer.StartedAt(p);
                 TimeSpan took = started.HasValue ? DateTime.UtcNow - started.Value : TimeSpan.Zero;

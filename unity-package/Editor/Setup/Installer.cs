@@ -29,8 +29,29 @@ namespace AgenLink.Setup
         /// <summary>How long a run may take. Then it and everything it started are ended. Replaced in tests.</summary>
         internal static TimeSpan Limit = TimeSpan.FromMinutes(15);
 
+        /// <summary>
+        /// Ends a process and everything it started. Gives taskkill's exit code, or null when it didn't finish in time.
+        /// Replaced in tests, to stand in for a stop that Windows refuses.
+        /// </summary>
+        internal static Func<int, int?> KillTree = TaskKill;
+
+        /// <summary>How long to wait before trying again to end a run that is still going. Replaced in tests.</summary>
+        internal static TimeSpan RetryEvery = TimeSpan.FromSeconds(5);
+
+        /// <summary>How long a run may go on after it was told to end before we say that it can't be stopped. Replaced in tests.</summary>
+        internal static TimeSpan StopPatience = TimeSpan.FromSeconds(15);
+
         private const string TooLong = "The install took longer than 15 minutes, so Agen-Link stopped it. Please try again.";
         private const string NoExitCode = "The install stopped before it finished, and didn't say why. Please try again.";
+        private const string CantStop = "Agen-Link couldn't stop this install. Close any installer window that is still open, or restart your PC. Then try again.";
+
+        // Written when Agen-Link begins to end a run: the time, so every Editor knows it was told to end.
+        private const string EndName = "end.txt";
+
+        // One run is ended at a time: the setup list and InstallWatch's timer can both ask.
+        private static readonly object Gate = new object();
+        private static readonly System.Collections.Generic.Dictionary<string, DateTime> LastTry =
+            new System.Collections.Generic.Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
         /// Starts <paramref name="r"/>'s script for <paramref name="p"/>. Does nothing while a run for it is going,
@@ -115,21 +136,72 @@ namespace AgenLink.Setup
             if (pid == null) return State.Idle;
             if (IsAlive(pid))
             {
-                DateTime? started = StartedAt(p);
-                if (started == null || DateTime.UtcNow - started.Value < Limit) return State.Running;
-                End(folder, TooLong);
-                return State.Failed;
+                if (EndBegan(folder) != null)
+                {
+                    End(folder, null, false);   // told to end and still going: try again
+                }
+                else
+                {
+                    DateTime? started = StartedAt(p);
+                    if (started == null || DateTime.UtcNow - started.Value < Limit) return State.Running;
+                    End(folder, TooLong, false);
+                }
+                // A run has ended only once its process is gone. Until then it is still running, so nothing can
+                // start a second one beside it.
+                if (!ReadExitCode(folder, out code)) return State.Running;
+                return code == 0 ? State.Done : State.Failed;
             }
 
             // The script writes its exit code just before it ends, so look once more before calling it lost.
-            return ReadExitCode(folder, out code) && code == 0 ? State.Done : State.Failed;
+            if (ReadExitCode(folder, out code)) return code == 0 ? State.Done : State.Failed;
+            if (EndBegan(folder) != null)
+            {
+                lock (Gate) WriteFailed(folder);   // we ended it, and now it is gone
+            }
+            return State.Failed;
         }
 
         /// <summary>
-        /// Ends the run for <paramref name="p"/> and everything it started; it then counts as failed. Works after a
-        /// script recompile and from another Editor. Does nothing when no run is going.
+        /// Ends the run for <paramref name="p"/> and everything it started; it counts as failed once it is gone. Works
+        /// after a script recompile and from another Editor. Does nothing when no run is going.
         /// </summary>
-        public static void Stop(Program p) => End(RunFolder(p), "You stopped the install.");
+        public static void Stop(Program p) => End(RunFolder(p), "You stopped the install.", true);
+
+        /// <summary>Whether the run for <paramref name="p"/> was told to end and is still going.</summary>
+        public static bool Stopping(Program p)
+        {
+            string folder = RunFolder(p);
+            if (ReadExitCode(folder, out _) || EndBegan(folder) == null) return false;
+            string pid = ReadText(Path.Combine(folder, "pid.txt"));
+            return pid != null && IsAlive(pid);
+        }
+
+        /// <summary>What to tell the user when a run that was told to end keeps going. Null when there is nothing to say.</summary>
+        public static string StopProblem(Program p)
+        {
+            if (!Stopping(p)) return null;
+            DateTime? began = EndBegan(RunFolder(p));
+            return began.HasValue && DateTime.UtcNow - began.Value >= StopPatience ? CantStop : null;
+        }
+
+        /// <summary>
+        /// Looks at every run once, which ends the ones that took too long. For <see cref="InstallWatch"/>; uses no
+        /// Unity call, so it can run on any thread.
+        /// </summary>
+        public static void Sweep()
+        {
+            foreach (Program p in (Program[])Enum.GetValues(typeof(Program)))
+            {
+                try
+                {
+                    if (File.Exists(Path.Combine(RunFolder(p), "pid.txt"))) RunState(p);
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                {
+                    // Looked at again on the next round.
+                }
+            }
+        }
 
         /// <summary>When the run for <paramref name="p"/> started, in UTC, from pid.txt. Null when there is none.</summary>
         public static DateTime? StartedAt(Program p)
@@ -163,7 +235,8 @@ namespace AgenLink.Setup
             {
                 string pid = ReadText(Path.Combine(folder, "pid.txt"));
                 // Look once more: the script writes its exit code just before it ends.
-                if (pid != null && !IsAlive(pid) && !ReadExitCode(folder, out code)) note = NoExitCode;
+                // A run that Agen-Link ended has its reason in the log already.
+                if (pid != null && !IsAlive(pid) && !ReadExitCode(folder, out code) && EndBegan(folder) == null) note = NoExitCode;
             }
             if (note == null) return log;
             if (log.Length > 0 && !log.EndsWith("\n")) log += Environment.NewLine;
@@ -261,50 +334,102 @@ exit $code
         }
 
         /// <summary>
-        /// Ends the run in <paramref name="folder"/> with every process it started, after writing <paramref name="reason"/>
-        /// to its log and a failed exit code. Only when the process in pid.txt is still the run: the same id and the same
-        /// start time. Waits at most 0.4 s.
+        /// Ends the run in <paramref name="folder"/> with every process it started. The first time, it writes
+        /// <paramref name="reason"/> to the log and the time to end.txt. The failed exit code is written only once the
+        /// run's process is gone; while it is still there, a later look tries again, at most every
+        /// <see cref="RetryEvery"/> unless <paramref name="now"/> is set. Only when the process in pid.txt is still the
+        /// run: the same id and the same start time. Waits under half a second.
         /// </summary>
-        private static void End(string folder, string reason)
+        private static void End(string folder, string reason, bool now)
         {
-            string pidText = ReadText(Path.Combine(folder, "pid.txt"));
-            if (pidText == null || !ParsePid(pidText, out int id, out long started)) return;
-            System.Diagnostics.Process process;
-            try { process = System.Diagnostics.Process.GetProcessById(id); }
-            catch { return; }   // gone already
-            // While this handle is open, Windows can't give the id to another process, so taskkill finds our run.
-            using (process)
+            lock (Gate)
             {
-                try
+                string pidText = ReadText(Path.Combine(folder, "pid.txt"));
+                if (pidText == null || !ParsePid(pidText, out int id, out long started)) return;
+                System.Diagnostics.Process process;
+                try { process = System.Diagnostics.Process.GetProcessById(id); }
+                catch { return; }   // gone already
+                // While this handle is open, Windows can't give the id to another process, so taskkill finds our run.
+                using (process)
                 {
-                    if (process.HasExited || process.StartTime.ToUniversalTime().Ticks != started) return;
-                }
-                catch { return; }   // not ours to look at
+                    try
+                    {
+                        if (process.HasExited || process.StartTime.ToUniversalTime().Ticks != started) return;
+                    }
+                    catch { return; }   // not ours to look at
 
-                try
-                {
-                    AppendLine(Path.Combine(folder, "log.txt"), reason);
-                    File.WriteAllText(Path.Combine(folder, "exit.txt"), "1");
+                    string marker = Path.Combine(folder, EndName);
+                    bool began = File.Exists(marker);
+                    if (began && !now && LastTry.TryGetValue(folder, out DateTime last) && DateTime.UtcNow - last < RetryEvery)
+                        return;   // tried a moment ago
+                    LastTry[folder] = DateTime.UtcNow;
+
+                    if (!began && reason != null)
+                    {
+                        try
+                        {
+                            AppendLine(Path.Combine(folder, "log.txt"), reason);
+                            File.WriteAllText(marker, DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture));
+                        }
+                        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                        {
+                            // Ended all the same; with no exit code the run counts as failed once its process is gone.
+                        }
+                    }
+
+                    try { KillTree(id); }
+                    catch (Exception e)
+                    {
+                        UnityEngine.Debug.LogWarning("[Agen-Link] Could not stop the install: " + e.Message);
+                    }
+
+                    // The failed exit code is written only now that the run is really gone. If it is still there, the
+                    // next look tries again.
+                    bool gone;
+                    try { gone = process.WaitForExit(50); }
+                    catch { gone = false; }
+                    if (gone) WriteFailed(folder);
                 }
-                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
-                {
-                    // Ended all the same; with no exit code the run counts as failed once its process is gone.
-                }
-                try
-                {
-                    using (System.Diagnostics.Process kill = System.Diagnostics.Process.Start(new ProcessStartInfo
-                           {
-                               FileName = TaskKillExe(),
-                               Arguments = "/T /F /PID " + id.ToString(CultureInfo.InvariantCulture),
-                               UseShellExecute = false,
-                               CreateNoWindow = true,
-                           }))
-                        kill?.WaitForExit(400);
-                }
-                catch (Exception e)
-                {
-                    UnityEngine.Debug.LogWarning("[Agen-Link] Could not stop the install: " + e.Message);
-                }
+            }
+        }
+
+        /// <summary>Marks the run in <paramref name="folder"/> as failed, unless it wrote an exit code itself.</summary>
+        private static void WriteFailed(string folder)
+        {
+            string file = Path.Combine(folder, "exit.txt");
+            try
+            {
+                if (!File.Exists(file)) File.WriteAllText(file, "1");
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                // With no exit code the run counts as failed all the same, now that its process is gone.
+            }
+        }
+
+        /// <summary>When Agen-Link began ending the run in <paramref name="folder"/>, in UTC. Null when it didn't.</summary>
+        private static DateTime? EndBegan(string folder)
+        {
+            string text = ReadText(Path.Combine(folder, EndName));
+            if (text == null) return null;
+            bool read = long.TryParse(text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long ticks)
+                        && ticks >= DateTime.MinValue.Ticks && ticks <= DateTime.MaxValue.Ticks;
+            return read ? new DateTime(ticks, DateTimeKind.Utc) : DateTime.UtcNow;   // half written: it began just now
+        }
+
+        /// <summary>Windows' taskkill for a process and everything it started. Waits at most 0.4 s.</summary>
+        private static int? TaskKill(int id)
+        {
+            using (System.Diagnostics.Process kill = System.Diagnostics.Process.Start(new ProcessStartInfo
+                   {
+                       FileName = TaskKillExe(),
+                       Arguments = "/T /F /PID " + id.ToString(CultureInfo.InvariantCulture),
+                       UseShellExecute = false,
+                       CreateNoWindow = true,
+                   }))
+            {
+                if (kill == null || !kill.WaitForExit(400)) return null;
+                return kill.ExitCode;
             }
         }
 
@@ -389,6 +514,62 @@ exit $code
                     try { return File.Exists(provider.ResolveExe()); }
                     catch { return false; }   // not installed
             }
+        }
+    }
+
+    /// <summary>
+    /// Keeps the time limit for installs while no setup list is open: looks at every run now and then, from a timer of
+    /// its own, because Unity's editor loop stands still while the Editor has no focus.
+    /// </summary>
+    [UnityEditor.InitializeOnLoad]
+    internal static class InstallWatch
+    {
+        private static readonly TimeSpan Every = TimeSpan.FromSeconds(10);
+        private static readonly object Gate = new object();
+        private static System.Threading.Timer _timer;
+        private static int _looking;
+
+        static InstallWatch()
+        {
+            if (UnityEngine.Application.isBatchMode || UnityEditor.AssetDatabase.IsAssetImportWorkerProcess()) return;
+            Start(Every);
+            // A script recompile ends the timer's thread; the watch starts again when the scripts are loaded.
+            UnityEditor.AssemblyReloadEvents.beforeAssemblyReload += Stop;
+            UnityEditor.EditorApplication.quitting += Stop;
+        }
+
+        /// <summary>Whether the watch is going.</summary>
+        public static bool Running
+        {
+            get { lock (Gate) return _timer != null; }
+        }
+
+        /// <summary>Starts looking at every run each <paramref name="every"/>. Starting again replaces the old watch.</summary>
+        public static void Start(TimeSpan every)
+        {
+            lock (Gate)
+            {
+                _timer?.Dispose();
+                _timer = new System.Threading.Timer(_ => Look(), null, every, every);
+            }
+        }
+
+        /// <summary>Stops looking.</summary>
+        public static void Stop()
+        {
+            lock (Gate)
+            {
+                _timer?.Dispose();
+                _timer = null;
+            }
+        }
+
+        private static void Look()
+        {
+            if (System.Threading.Interlocked.Exchange(ref _looking, 1) == 1) return;   // the look before is still going
+            try { Installer.Sweep(); }
+            catch (Exception e) { UnityEngine.Debug.LogWarning("[Agen-Link] Could not check the running installs: " + e.Message); }
+            finally { System.Threading.Interlocked.Exchange(ref _looking, 0); }
         }
     }
 }

@@ -16,7 +16,8 @@ public class InstallerTests
 {
     private string _savedRoot, _savedKey;
     private Func<Program, bool> _savedIsFound;
-    private TimeSpan _savedLimit;
+    private TimeSpan _savedLimit, _savedRetry, _savedPatience;
+    private Func<int, int?> _savedKill;
     private string _root, _testKey, _plain;
     private bool _found;
     private System.Diagnostics.Process _sleeper;
@@ -28,6 +29,9 @@ public class InstallerTests
         _savedKey = Recipes.EnvironmentKey;
         _savedIsFound = Installer.IsFound;
         _savedLimit = Installer.Limit;
+        _savedRetry = Installer.RetryEvery;
+        _savedPatience = Installer.StopPatience;
+        _savedKill = Installer.KillTree;
 
         // Spaces, an apostrophe, ö and Hindi letters: the scripts must cope with all of them.
         _root = Path.Combine(Path.GetTempPath(), "agenlink-installer-" + Guid.NewGuid().ToString("N"), "Agen L'ink ö हिंदी");
@@ -49,6 +53,13 @@ public class InstallerTests
             try { if (!_sleeper.HasExited) _sleeper.Kill(); } catch { /* already gone */ }
             _sleeper.Dispose();
             _sleeper = null;
+        });
+        Try(InstallWatch.Stop);
+        Try(() =>
+        {
+            Installer.KillTree = _savedKill;
+            Installer.RetryEvery = _savedRetry;
+            Installer.StopPatience = _savedPatience;
         });
         Try(StopLeftoverRuns);
         Try(() =>
@@ -385,6 +396,83 @@ public static void UseConsole() {
         Assert.AreEqual(Installer.State.Failed, WaitForEnd(Program.Claude, 20));
         Assert.IsTrue(EndsWithin(child, 10), "the program the run started was ended too");
         StringAssert.Contains("took longer than 15 minutes, so Agen-Link stopped it", Installer.Log(Program.Claude));
+    }
+
+    private static int Count(string text, string part) => text.Split(new[] { part }, StringSplitOptions.None).Length - 1;
+
+    private string PidFile(Program p) => File.ReadAllText(Path.Combine(RunFolder(p), "pid.txt"));
+
+    [Test]
+    public void Stop_ARunThatIsStillGoingIsNotCalledEnded()
+    {
+        StartRunWithChild();
+        string run = PidFile(Program.Claude);
+        Installer.KillTree = id => null;   // the stop doesn't get through, as when Windows refuses it
+
+        Installer.Stop(Program.Claude);
+        Installer.Stop(Program.Claude);
+
+        Assert.IsFalse(File.Exists(Path.Combine(RunFolder(Program.Claude), "exit.txt")), "no end is written while the run still runs");
+        Assert.AreEqual(Installer.State.Running, Installer.Check(Program.Claude));
+        Assert.IsTrue(Installer.Stopping(Program.Claude));
+        Assert.AreEqual(1, Count(Installer.Log(Program.Claude), "You stopped the install."), "the reason is written once");
+
+        Installer.Start(Program.Claude, new Recipe { Name = "Claude", Script = "Write-Output 'a second run'" });
+        Assert.AreEqual(run, PidFile(Program.Claude), "no second run starts beside one that is still going");
+    }
+
+    [Test]
+    public void Stop_TriesAgainUntilTheRunIsGone()
+    {
+        int child = StartRunWithChild();
+        Installer.KillTree = id => null;
+        Installer.Stop(Program.Claude);
+        Assert.AreEqual(Installer.State.Running, Installer.Check(Program.Claude));
+
+        Installer.KillTree = _savedKill;
+        Installer.RetryEvery = TimeSpan.Zero;
+
+        Assert.AreEqual(Installer.State.Failed, WaitForEnd(Program.Claude, 10), "a later look tries again");
+        Assert.IsTrue(EndsWithin(child, 10), "the program the run started was ended too");
+        Assert.IsFalse(Installer.Stopping(Program.Claude));
+        Assert.AreEqual(1, Count(Installer.Log(Program.Claude), "You stopped the install."));
+        StringAssert.DoesNotContain("didn't say why", Installer.Log(Program.Claude));
+    }
+
+    [Test]
+    public void Stop_SaysSoWhenTheRunCanNotBeStopped()
+    {
+        StartRunWithChild();
+        Assert.IsNull(Installer.StopProblem(Program.Claude), "nothing to say about a run nobody stopped");
+        Installer.KillTree = id => null;
+        Installer.StopPatience = TimeSpan.FromMinutes(5);
+
+        Installer.Stop(Program.Claude);
+        Assert.IsNull(Installer.StopProblem(Program.Claude), "ending a run may take a moment");
+
+        Installer.StopPatience = TimeSpan.Zero;
+        StringAssert.Contains("couldn't stop this install", Installer.StopProblem(Program.Claude));
+    }
+
+    [Test]
+    public void Watch_EndsARunThatTakesTooLongWithNoListOpen()
+    {
+        Installer.Limit = TimeSpan.FromSeconds(1);
+        int child = StartRunWithChild();
+        string exit = Path.Combine(RunFolder(Program.Claude), "exit.txt");
+
+        InstallWatch.Start(TimeSpan.FromMilliseconds(200));
+        Assert.IsTrue(InstallWatch.Running);
+
+        // Only the files are read here: asking Installer for the state would itself end the run.
+        var clock = Stopwatch.StartNew();
+        while (!File.Exists(exit) && clock.Elapsed < TimeSpan.FromSeconds(20)) Thread.Sleep(100);
+        Assert.IsTrue(File.Exists(exit), "the watch ended the run by itself");
+        Assert.IsTrue(EndsWithin(child, 10), "the program the run started was ended too");
+        StringAssert.Contains("took longer than 15 minutes, so Agen-Link stopped it", File.ReadAllText(Path.Combine(RunFolder(Program.Claude), "log.txt")));
+
+        InstallWatch.Stop();
+        Assert.IsFalse(InstallWatch.Running);
     }
 
     [Test]

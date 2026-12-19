@@ -206,6 +206,78 @@ public class SetupTests
     }
 
     [Test]
+    public void SetupView_HelpersRowSaysReadyOnce()
+    {
+        LookEverywhere();
+        var view = new SetupView(null);
+        view.Refresh();
+        string text = AllText(view.Q("row-Helpers"));
+        Assert.AreEqual(1, text.Split(new[] { "Ready" }, StringSplitOptions.None).Length - 1, text);
+    }
+
+    [Test]
+    public void SetupView_OpenedRightAfterAnInstallLooksBeforeSayingItFailed()
+    {
+        LookEverywhere();   // Claude not found: the answer from before the install
+        string folder = Path.Combine(_root, "setup", Program.Claude.ToString());
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "exit.txt"), "0");
+        _has[Program.Claude] = true;   // the install put it there, and nothing has looked since
+
+        var view = new SetupView(null);
+        view.Refresh();
+        string text = AllText(view.Q("row-" + Program.Claude));
+        StringAssert.DoesNotContain("Didn't install", text);
+        StringAssert.Contains("Looking…", text, "the answer may be from before the install");
+
+        LookEverywhere();
+        view.Refresh();
+        StringAssert.Contains("Installed", AllText(view.Q("row-" + Program.Claude)));
+    }
+
+    [Test]
+    public void SetupView_SaysStoppingWhileARunIsBeingEnded()
+    {
+        LookEverywhere();
+        Func<int, int?> savedKill = Installer.KillTree;
+        TimeSpan savedPatience = Installer.StopPatience;
+        System.Diagnostics.Process sleeper = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = "powershell.exe",
+            Arguments = "-NoProfile -Command Start-Sleep -Seconds 30",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        });
+        try
+        {
+            string folder = Path.Combine(_root, "setup", Program.Claude.ToString());
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, "pid.txt"), sleeper.Id + " " + sleeper.StartTime.ToUniversalTime().Ticks);
+            Installer.KillTree = id => null;   // the stop doesn't get through
+            Installer.StopPatience = TimeSpan.FromMinutes(5);
+            var view = new SetupView(null);
+
+            Installer.Stop(Program.Claude);
+            view.Refresh();
+            VisualElement row = view.Q("row-" + Program.Claude);
+            StringAssert.Contains("Stopping…", AllText(row));
+            StringAssert.DoesNotContain("Didn't install", AllText(row));
+            Assert.IsNull(row.Q<Button>("stop-" + Program.Claude), "it is being stopped already");
+
+            Installer.StopPatience = TimeSpan.Zero;
+            view.Refresh();
+            StringAssert.Contains("couldn't stop this install", AllText(view.Q("row-" + Program.Claude)));
+        }
+        finally
+        {
+            Installer.KillTree = savedKill;
+            Installer.StopPatience = savedPatience;
+            try { if (!sleeper.HasExited) sleeper.Kill(); } catch { /* already gone */ }
+            sleeper.Dispose();
+        }
+    }
+
+    [Test]
     public void SetupView_RefreshLooksForNoProgram()
     {
         // Every program has a run that ended with 0, as after installs through the window. Run folders stay for good.
@@ -225,6 +297,10 @@ public class SetupTests
         view.Refresh();
 
         Assert.AreEqual(0, looks, "an open list only reads the run folders; lookups are SetupState's, one per tick");
+        // A list that opens on a finished run waits for one fresh answer before it says the run failed.
+        LookEverywhere();
+        view.Refresh();
+        Assert.AreEqual(0, looks);
         VisualElement row = view.Q("row-" + Program.Codex);
         StringAssert.Contains("Didn't install", AllText(row), "ended with 0, but the last look didn't find it");
         StringAssert.Contains("can't find ChatGPT (Codex)", AllText(row));

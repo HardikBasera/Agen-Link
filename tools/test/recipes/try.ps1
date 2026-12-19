@@ -24,6 +24,13 @@ $log = Join-Path $folder 'log.txt'
 if (Test-Path $log) { Get-Content $log } else { "(no log was written)" }
 "-------------------"
 
+# The user PATH as it is stored, after this program: the last step of the workflow says which install changed what.
+$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+$path = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+$kind = if ($key.GetValueNames() -contains 'Path') { $key.GetValueKind('Path').ToString() } else { 'none' }
+[IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP "agenlink\path-after-$Program.txt"), $path)
+"User PATH after $Program ($kind): $path"
+
 $exit = Join-Path $folder 'exit.txt'
 if (-not (Test-Path $exit)) { throw "install-$Program.ps1 wrote no exit.txt" }
 $code = (Get-Content $exit -Raw).Trim()

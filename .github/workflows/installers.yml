@@ -86,14 +86,28 @@ jobs:
           $now = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
           $kind = $key.GetValueKind('Path').ToString()
           "User PATH now ($kind): $now"
-          if ($kind -ne 'ExpandString') { throw "The PATH value's type changed to $kind; entries with %VARIABLES% would stop working." }
-          $have = $now.Split(';') | ForEach-Object { $_.Trim().TrimEnd('\').ToLowerInvariant() }
+          if ($now.Contains('%') -and $kind -ne 'ExpandString') { throw "The PATH value's type changed to $kind; its entries with %VARIABLES% no longer work." }
+          function Plain([string]$entry) { [Environment]::ExpandEnvironmentVariables($entry).Trim().TrimEnd('\').ToLowerInvariant() }
+          function Raw([string]$text) { $text.Split(';') | ForEach-Object { $_.Trim().TrimEnd('\').ToLowerInvariant() } }
+          $have = $now.Split(';') | ForEach-Object { Plain $_ }
           $before = [IO.File]::ReadAllText("$env:RUNNER_TEMP\agenlink\path-before.txt")
           foreach ($entry in $before.Split(';')) {
               if (-not $entry.Trim()) { continue }
-              if ($have -notcontains $entry.Trim().TrimEnd('\').ToLowerInvariant()) { throw "A PATH entry was lost: $entry" }
+              # Lost means: no entry leads to that folder any more.
+              if ($have -notcontains (Plain $entry)) { throw "A PATH entry was lost: $entry" }
           }
-          "Every old entry is still there."
+          "Every old entry still leads to its folder."
+          # An installer that stores %VARIABLES% as plain paths loses nothing today, but we want to know which one does it.
+          foreach ($entry in $before.Split(';')) {
+              if (-not $entry.Contains('%')) { continue }
+              foreach ($program in @('node', 'claude', 'codex', 'antigravity')) {
+                  $after = [IO.File]::ReadAllText("$env:RUNNER_TEMP\agenlink\path-after-$program.txt")
+                  if ((Raw $after) -notcontains $entry.Trim().TrimEnd('\').ToLowerInvariant()) {
+                      Write-Host "::warning::The $program install stored the PATH entry $entry as a plain path."
+                      break
+                  }
+              }
+          }
 
   github-cli:
     name: GitHub CLI install script, and where gh.exe ends up

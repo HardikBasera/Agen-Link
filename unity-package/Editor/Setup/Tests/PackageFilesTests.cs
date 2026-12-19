@@ -26,6 +26,17 @@ public class PackageFilesTests
     }
 
     [Test]
+    public void PackageManagersThreeLinksLeadToGitHub()
+    {
+        UnityEditor.PackageManager.PackageInfo info = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(PackageFiles).Assembly);
+        Assert.IsNotNull(info, "the package");
+        const string repo = "https://github.com/HardikBasera/Agen-Link";
+        Assert.AreEqual(repo + "#readme", info.documentationUrl);
+        Assert.AreEqual(repo + "/blob/main/CHANGELOG.md", info.changelogUrl);
+        Assert.AreEqual(repo + "/blob/main/LICENSE", info.licensesUrl);
+    }
+
+    [Test]
     public void TheStyleSheetHelpersAndTemplateAreFoundInThisInstall()
     {
         Assert.IsNotNull(AssetDatabase.LoadAssetAtPath<StyleSheet>(PackageFiles.Asset("Editor/Chat/ChatView.uss")), "the style sheet of the chat and the setup window");

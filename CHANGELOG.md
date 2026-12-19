@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-19
+
+### Fixed
+- **Documentation, Changelog and Licenses in Package Manager now open the pages on GitHub.** They used to open the
+  downloaded copy of Agen-Link in the file explorer.
+
 ## [0.5.1] - 2026-12-19
 
 ### Fixed
@@ -365,7 +371,8 @@ Initial public release.
 ### Security
 - All listeners bind to localhost only; terminal host uses per-session token authentication.
 
-[Unreleased]: https://github.com/HardikBasera/Agen-Link/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/HardikBasera/Agen-Link/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/HardikBasera/Agen-Link/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/HardikBasera/Agen-Link/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/HardikBasera/Agen-Link/compare/v0.4.5...v0.5.0
 [0.4.5]: https://github.com/HardikBasera/Agen-Link/compare/v0.4.0...v0.4.5

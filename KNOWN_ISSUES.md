@@ -5,6 +5,12 @@ something new — and fixes are welcome (see [CONTRIBUTING.md](CONTRIBUTING.md))
 
 Last reviewed: 2026-12-16.
 
+## Setup
+
+- **Installing ChatGPT (Codex) rewrites your user PATH.** Entries written with a variable, such as
+  `%USERPROFILE%\.cargo\bin`, are stored as plain paths afterwards. OpenAI's installer does this, not Agen-Link; every
+  folder stays on the PATH. Seen on a clean Windows machine on 2026-12-19 with Codex 0.179.0.
+
 ## Chat
 
 - **ChatGPT and Gemini chats aren't saved in History.** It lists when you chatted, but not what was said.

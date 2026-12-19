@@ -1140,6 +1140,7 @@ var require_rpc = __commonJS({
             this.ctl.delete(id);
             resolve({ error: { message: `${this.ai} didn't answer.` } });
           }, timeout) : null;
+          if (timer && timer.unref) timer.unref();
           this.ctl.set(id, (r) => {
             clearTimeout(timer);
             resolve(r.error || r.subtype === "error" ? { error: r.error || { message: "" } } : r.result || {});

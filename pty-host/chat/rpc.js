@@ -12,6 +12,8 @@ class RpcSession extends ChatSession {
     return new Promise((resolve) => {
       const id = this.nextId++;
       const timer = timeout ? setTimeout(() => { this.ctl.delete(id); resolve({ error: { message: `${this.ai} didn't answer.` } }); }, timeout) : null;
+      // A request whose program was stopped (a pause in the middle of a sign-in) must not keep this process alive.
+      if (timer && timer.unref) timer.unref();
       this.ctl.set(id, (r) => { clearTimeout(timer); resolve(r.error || r.subtype === 'error' ? { error: r.error || { message: '' } } : r.result || {}); });
       this.write({ jsonrpc: '2.0', id, method, params });
     });

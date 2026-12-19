@@ -310,15 +310,16 @@ class ChatSession {
         this.set({ mode: c.mode });
         if (c.mode === 'full') for (const [id, a] of [...this.open]) if (a.item.kind === 'ask') this.settle(id, 'allowed', (x) => x.yes(x.input));
         return this.child ? this.applyMode() : undefined;
-      case 'newChat': return this.fresh();
+      // Nothing may start the program while it is paused for an update.
+      case 'newChat': return this.session.phase === 'paused' ? this.refusePaused() : this.fresh();
       case 'pause': return this.pause();
       case 'restart':
         this.closeAsks();
         this.endTurn('error', 'Restarted before this reply finished.');
         this.kill();
         return this.start(this.sid);
-      case 'signIn': return this.signIn(c);
-      case 'signInCode': return void (this.login && this.login.code(c.code));
+      case 'signIn': return this.session.phase === 'paused' ? this.refusePaused() : this.signIn(c);
+      case 'signInCode': return this.session.phase === 'paused' ? this.refusePaused() : void (this.login && this.login.code(c.code));
       case 'cancelSignIn': if (this.login) this.login.cancel(); this.login = null; return this.set({ login: null, phase: this.child && this.signedIn !== false ? 'ready' : 'signedOut' });
       case 'signOut': return this.signOut();
       default: return undefined; // from a newer Unity package
@@ -360,9 +361,12 @@ class ChatSession {
   pause() {
     this.closeAsks();
     this.endTurn('stopped', 'Paused before this reply finished.');
+    // A sign-in under way would start the program again when it finishes.
+    if (this.login) { if (typeof this.login.cancel === 'function') this.login.cancel(); this.login = null; }
     this.kill();
-    this.set({ phase: 'paused', error: '' });
+    this.set({ phase: 'paused', error: '', login: null });
   }
+  refusePaused() { this.set({ error: `${this.ai} is paused for an update. Try again when it's back.` }); }
   clear() { clearTimeout(this.stopTimer); this.kill(); this.resetRun(); this.items = []; this.allowed.clear(); this.sid = null; this.session.title = ''; this.out({ t: 'clear' }); }
   fresh() { this.clear(); return this.start(); }
   signIn(c) {

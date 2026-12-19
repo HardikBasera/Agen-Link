@@ -153,6 +153,29 @@ test('"allow for this chat" on a search covers only that exact request', () => {
   assert.equal(ask('Read', { file_path: '../x.txt' }).code, ''); // no filters: the card looks as before
 });
 
+test('a write card names every path when one of them is outside the project', () => {
+  const good = path.join(cwd, 'Assets', 'A.cs'), bad = path.resolve(cwd, '..', 'N.ipynb');
+  const d = ask('NotebookEdit', { file_path: good, notebook_path: bad });
+  assert.match(d.detail, /outside your project/);
+  assert.ok(d.detail.includes(bad), d.detail);
+  assert.ok(d.detail.includes(good), 'the path inside the project is named too: ' + d.detail);
+});
+
+test('Gemini: an odd path into its own settings folder is judged like any other path', () => {
+  const { read } = require('../chat/antigravity');
+  const { inside } = require('../chat/policy');
+  const home = path.join(cwd, '..', 'agy-home');
+  for (const odd of [' ' + path.join(home, 'mcp_config.json'), path.join(home, 'x.json') + ' ', '~/' + 'x.json']) {
+    const [name, input] = read({ kind: 'read', locations: [{ path: odd }] });
+    assert.equal(name, 'Read');
+    assert.equal(input.file_path, odd, 'the path reaches the rules exactly as it was written');
+    assert.equal(inside(home, input.file_path), false, 'so it is not taken for a look at its own tools: ' + JSON.stringify(odd));
+    const [tool, change] = read({ kind: 'edit', name: 'write_file', rawInput: { Path: odd, Content: 'x' }, locations: [{ path: odd }] });
+    assert.equal(tool, 'Patch');
+    assert.match(ask(tool, change).detail, /outside your project/);
+  }
+});
+
 test('a path starting with ~ is outside the project, even though no folder of that name exists', () => {
   const { inside } = require('../chat/policy');
   for (const p of ['~', '~/secret.txt', '~\\secret.txt', '~other/x']) assert.equal(inside(cwd, p), false, p);

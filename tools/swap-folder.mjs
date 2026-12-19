@@ -21,14 +21,13 @@ export function swapIn(fresh, final, backup, { retryMs = 3000, log = console.war
   const mv = (from, to) => rename(from, to, retryMs);
   const name = path.basename(final);
   // Puts the backup back at final; if that fails too, says where the previous helpers are.
+  const lost = (e, cause) => new Error(`${name} is missing. The previous helpers are in ${backup}. Rename that folder back to ${name}. (${e.message})`, { cause });
   const restore = (cause) => {
-    try { mv(backup, final); } catch (e) {
-      throw new Error(`${name} is missing. The previous helpers are in ${backup}. Rename that folder back to ${name}. (${e.message})`, { cause });
-    }
+    try { mv(backup, final); } catch (e) { throw lost(e, cause); }
   };
   // An earlier run that died after moving the old folder away: that backup is the only copy, so it comes back first.
   if (!fs.existsSync(final) && fs.existsSync(backup)) {
-    try { mv(backup, final); } catch (e) { restore(e); }
+    try { mv(backup, final); } catch (e) { throw lost(e, e); } // said after the first failed try: mv has retried already
   }
   // Anything else left over is of no use. If it is locked, use another name instead of stopping.
   try {

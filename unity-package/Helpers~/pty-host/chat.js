@@ -138,7 +138,8 @@ var require_policy = __commonJS({
         // Dot folders (.git, .claude) can change what runs later, so "allow for this chat" never covers them.
         key: !out.length && !rels.some(dotted) ? "files" : "file:" + unique(paths.map((p) => where(cwd, p).toLowerCase())).join("|"),
         title: exists ? `Change ${name}?` : `Create ${name}?`,
-        detail: out.length ? `wants to write outside your project: ${unique(out.map((p) => where(cwd, p))).join(" and ")}` : rels.length > 1 ? `wants to change ${rels.join(" and ")}.` : exists ? `wants to edit ${rels[0]}.` : `wants to add ${name} to ${folder === "." ? "your project folder" : folder}.`,
+        // Every path is named, also the ones inside the project: the request touches them all.
+        detail: out.length ? `wants to write outside your project: ${unique(paths.map((p) => where(cwd, p))).join(" and ")}` : rels.length > 1 ? `wants to change ${rels.join(" and ")}.` : exists ? `wants to edit ${rels[0]}.` : `wants to add ${name} to ${folder === "." ? "your project folder" : folder}.`,
         code: clip(edits ? edits.map((e) => mark(e.old_string, "- ") + "\n" + mark(e.new_string, "+ ")).join("\n\n") : input.content != null ? input.content : input.new_source)
       };
     }
@@ -999,8 +1000,9 @@ var require_session = __commonJS({
               for (const [id, a] of [...this.open]) if (a.item.kind === "ask") this.settle(id, "allowed", (x) => x.yes(x.input));
             }
             return this.child ? this.applyMode() : void 0;
+          // Nothing may start the program while it is paused for an update.
           case "newChat":
-            return this.fresh();
+            return this.session.phase === "paused" ? this.refusePaused() : this.fresh();
           case "pause":
             return this.pause();
           case "restart":
@@ -1009,9 +1011,9 @@ var require_session = __commonJS({
             this.kill();
             return this.start(this.sid);
           case "signIn":
-            return this.signIn(c);
+            return this.session.phase === "paused" ? this.refusePaused() : this.signIn(c);
           case "signInCode":
-            return void (this.login && this.login.code(c.code));
+            return this.session.phase === "paused" ? this.refusePaused() : void (this.login && this.login.code(c.code));
           case "cancelSignIn":
             if (this.login) this.login.cancel();
             this.login = null;
@@ -1070,8 +1072,15 @@ var require_session = __commonJS({
       pause() {
         this.closeAsks();
         this.endTurn("stopped", "Paused before this reply finished.");
+        if (this.login) {
+          if (typeof this.login.cancel === "function") this.login.cancel();
+          this.login = null;
+        }
         this.kill();
-        this.set({ phase: "paused", error: "" });
+        this.set({ phase: "paused", error: "", login: null });
+      }
+      refusePaused() {
+        this.set({ error: `${this.ai} is paused for an update. Try again when it's back.` });
       }
       clear() {
         clearTimeout(this.stopTimer);

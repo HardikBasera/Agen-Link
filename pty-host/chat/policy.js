@@ -76,7 +76,8 @@ function describeWrite(tool, input, cwd) {
     // Dot folders (.git, .claude) can change what runs later, so "allow for this chat" never covers them.
     key: !out.length && !rels.some(dotted) ? 'files' : 'file:' + unique(paths.map((p) => where(cwd, p).toLowerCase())).join('|'),
     title: exists ? `Change ${name}?` : `Create ${name}?`,
-    detail: out.length ? `wants to write outside your project: ${unique(out.map((p) => where(cwd, p))).join(' and ')}`
+    // Every path is named, also the ones inside the project: the request touches them all.
+    detail: out.length ? `wants to write outside your project: ${unique(paths.map((p) => where(cwd, p))).join(' and ')}`
       : rels.length > 1 ? `wants to change ${rels.join(' and ')}.`
         : exists ? `wants to edit ${rels[0]}.`
           : `wants to add ${name} to ${folder === '.' ? 'your project folder' : folder}.`,

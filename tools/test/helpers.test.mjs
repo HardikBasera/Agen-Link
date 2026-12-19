@@ -247,12 +247,14 @@ test('a refused restore of an earlier backup at the start gives the same friendl
     fs.mkdirSync(backup); fs.writeFileSync(path.join(backup, 'a.txt'), 'old');
     fs.mkdirSync(fresh); fs.writeFileSync(path.join(fresh, 'a.txt'), 'new');
     const refuse = Object.assign(new Error('refused'), { code: 'EPERM' });
-    const rename = () => { throw refuse; };
+    let tries = 0;
+    const rename = () => { tries++; throw refuse; };
     assert.throws(() => swapIn(fresh, final, backup, { retryMs: 0, rename }), (e) => {
       assert.ok(e.message.includes(`Helpers~ is missing. The previous helpers are in ${backup}. Rename that folder back to Helpers~.`), e.message);
       assert.equal(e.cause, refuse);
       return true;
     });
+    assert.equal(tries, 1, 'the message comes after the first failed try, not after going through the retries twice');
     assert.equal(fs.readFileSync(path.join(backup, 'a.txt'), 'utf8'), 'old', 'the backup is left alone');
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });

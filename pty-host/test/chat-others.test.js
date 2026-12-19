@@ -21,7 +21,7 @@ async function gone(pid) {
   for (let i = 0; i < 100; i++) { try { process.kill(pid, 0); } catch (_) { return; } await new Promise((r) => setTimeout(r, 50)); }
   assert.fail(`process ${pid} is still running`);
 }
-const CLIS ={ codex: CodexSession, antigravity: AntigravitySession };
+const CLIS = { codex: CodexSession, antigravity: AntigravitySession };
 
 async function chat(cli, { mode = 'ask', loggedIn = true, state = {}, wait = true, ...config } = {}) {
   const cwd = path.join(root, 'p' + ++count), file = path.join(root, `s${count}.json`);
@@ -136,6 +136,29 @@ for (const cli of Object.keys(CLIS)) {
     assert.equal(c.state().resumed, cli === 'codex' ? 'th' : 's1');
     assert.equal(c.state().starts, 2);
     c.say('hi'); await c.ended(2);
+  });
+  test(`${cli}: while paused, a new chat or a sign-in does not start the program`, async () => {
+    const c = await chat(cli);
+    c.say('hi'); await c.ended();
+    c.s.handle({ t: 'pause' }); await c.phase('paused');
+    for (const t of ['newChat', 'signIn', 'signInCode']) {
+      c.s.set({ error: '' });
+      await c.s.handle({ t, code: '123' });
+      assert.equal(c.s.session.phase, 'paused', t);
+      assert.match(c.s.session.error, /paused for an update/, t);
+    }
+    assert.equal(c.state().starts, 1, 'the program was not started again');
+    assert.equal(c.find('user').length, 1, 'the conversation is still there');
+    c.s.handle({ t: 'restart' }); await c.phase('ready');
+    assert.equal(c.s.session.error, '');
+  });
+  test(`${cli}: pause cancels a sign-in that is under way`, async () => {
+    const c = await chat(cli, { loggedIn: false, wait: false, state: { loginWorksOn: 2 } });
+    await c.phase('signedOut');
+    c.s.handle({ t: 'signIn' }); await c.phase('signingIn');
+    c.s.handle({ t: 'pause' }); await c.phase('paused');
+    assert.equal(c.s.login, null, 'no sign-in is left that could start the program');
+    assert.equal(c.s.session.login, null);
   });
   test(`${cli}: a usage limit is passed on in its own words`, async () => {
     const c = await chat(cli);

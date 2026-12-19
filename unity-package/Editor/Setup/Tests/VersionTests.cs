@@ -330,6 +330,27 @@ public class VersionTests
     }
 
     [UnityTest]
+    public IEnumerator For_NoticesAnAnswerStoredByAnotherEditor()
+    {
+        AnswerLikeTheRealAddresses();
+        yield return Finish(VersionCheck.StartIfDue(Monday));
+        Assert.AreEqual(Age.Clearly, VersionCheck.For(Program.Codex, out string before, out _));
+
+        // Another open Editor updated Codex and stored what it found. This Editor's copy in memory is older.
+        string key = VersionCheck.KeyPrefix + Program.Codex + ".Installed";
+        string stored = UnityEditor.EditorPrefs.GetString(key);
+        StringAssert.Contains("\"" + before + "\"", stored);
+        UnityEditor.EditorPrefs.SetString(key, stored.Replace("\"" + before + "\"", "\"0.177.4\""));
+
+        VersionCheck.For(Program.Codex, out string soon, out _);
+        Assert.AreEqual(before, soon, "the stored answers are looked at only every few seconds");
+
+        VersionCheck.FileCheckInterval = TimeSpan.Zero;
+        Assert.AreEqual(Age.Current, VersionCheck.For(Program.Codex, out string after, out _));
+        Assert.AreEqual("0.177.4", after);
+    }
+
+    [UnityTest]
     public IEnumerator For_ReadsAChangedProgramAgain_AndAnUnchangedOneNot()
     {
         AnswerLikeTheRealAddresses();

@@ -26,9 +26,21 @@ public class PackagePageTests
     }
 
     [Test]
+    public void PackagePage_ACopyInsideTheProjectMustBeRemovedFirst()
+    {
+        PackagePage.Content page = Page(source: PackageSource.Embedded, id: Ours + "@file:Packages/com.hardikbasera.agenlink");
+        Assert.AreEqual("Version 0.6.0 is available", page.Heading);
+        Assert.AreEqual(Link, page.Link);
+        Assert.AreEqual(2, page.Notes.Length);
+        StringAssert.Contains("inside this project's Packages folder", page.Notes[0]);
+        StringAssert.Contains("Remove that copy first", page.Notes[0]);
+        StringAssert.Contains("paste this link", page.Notes[1]);
+    }
+
+    [Test]
     public void PackagePage_FolderInstallGetsTheLink()
     {
-        foreach (PackageSource source in new[] { PackageSource.Local, PackageSource.Embedded, PackageSource.LocalTarball })
+        foreach (PackageSource source in new[] { PackageSource.Local, PackageSource.LocalTarball })
         {
             PackagePage.Content page = Page(source: source, id: Ours + "@file:D:/Agen-Link/unity-package");
             Assert.AreEqual("Version 0.6.0 is available", page.Heading, source.ToString());

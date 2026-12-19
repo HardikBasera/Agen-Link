@@ -88,6 +88,8 @@ namespace AgenLink.Setup
             public Age Age;
             public DateTime FileCheckedUtc;   // when the file was last looked at
             public bool FileChanged;          // its version is being read again
+            public string Raw;                // the stored answers it was worked out from
+            public DateTime StoredCheckedUtc; // when the stored answers were last compared
         }
 
         private static readonly Dictionary<Program, Known> Answers = new Dictionary<Program, Known>();
@@ -101,6 +103,16 @@ namespace AgenLink.Setup
         public static Age For(Program p, out string installed, out Latest latest)
         {
             Known k = Remember(p);
+            if (DateTime.UtcNow - k.StoredCheckedUtc >= FileCheckInterval)
+            {
+                k.StoredCheckedUtc = DateTime.UtcNow;
+                // Another open Editor may have stored a newer answer, say after it updated the program.
+                if (k.Raw != Raw(p))
+                {
+                    Answers.Remove(p);
+                    k = Remember(p);
+                }
+            }
             if (!k.FileChanged && k.Path != null && DateTime.UtcNow - k.FileCheckedUtc >= FileCheckInterval)
             {
                 k.FileCheckedUtc = DateTime.UtcNow;
@@ -148,9 +160,14 @@ namespace AgenLink.Setup
                 }
             }
             k.Age = Versions.Judge(p, k.Installed, k.Latest);
+            k.Raw = Raw(p);
+            k.StoredCheckedUtc = DateTime.UtcNow;
             Answers[p] = k;
             return k;
         }
+
+        /// <summary>The stored answers for one program, exactly as they are in EditorPrefs, to see when they change.</summary>
+        private static string Raw(Program p) => Get(KeyPrefix, p + ".Installed") + "\n" + Get(KeyPrefix, p + ".Latest");
 
         /// <summary>Whether a newer Agen-Link is on GitHub, from the cache, with up to three "what's new" lines.</summary>
         public static bool AgenLinkUpdate(out string version, out string[] news)

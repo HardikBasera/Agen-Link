@@ -76,7 +76,11 @@ namespace AgenLink.Setup
             }
             else
             {
-                page.Notes = new[] { Steps };   // a folder, a tarball, or a Unity without the Update button
+                // A folder, a tarball, or a Unity without the Update button. A copy inside the project's own Packages
+                // folder wins over the link, so it has to go first.
+                page.Notes = source == PackageSource.Embedded
+                    ? new[] { "This copy of Agen-Link is inside this project's Packages folder. Remove that copy first, or the link has no effect.", Steps }
+                    : new[] { Steps };
                 page.Link = Link;
             }
             return page;

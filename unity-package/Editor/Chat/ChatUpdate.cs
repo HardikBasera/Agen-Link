@@ -66,6 +66,9 @@ namespace AgenLink.Chat
         /// <summary>Whether an update is running.</summary>
         public bool Busy => _flow != null && _flow.Busy;
 
+        /// <summary>"Update available" for beside the AI's name, when a newer version is out and no card says so.</summary>
+        public string Label { get; private set; }
+
         internal bool Showing => Shown(this);
 
         internal static bool Shown(VisualElement e)
@@ -99,6 +102,7 @@ namespace AgenLink.Chat
                 _flow.Tick();
                 Keep();
             }
+            Label = null;
             if (!allowed) { Show(this, false); return; }
 
             if (Busy)
@@ -119,7 +123,12 @@ namespace AgenLink.Chat
             Facts f = p == null || !talking ? null : _facts(p.Value);
             _card = f == null ? null : UpdateCard.Build(p.Value, f.Age, f.Installed, f.Latest, f.CanUpdate, f.Command,
                 EditorPrefs.GetString(NotNowKey(p.Value), ""), _model.Phase == "waiting");
-            if (_card == null) { Show(this, false); return; }
+            if (_card == null)
+            {
+                Label = f == null ? null : UpdateCard.Label(f.Age);
+                Show(this, false);
+                return;
+            }
             if (_card.Command == null) Draw(_card.Text, UpdateButton, NotNowButton);
             else Draw(_card.Text + " To update it, run this in a terminal: " + _card.Command, CopyButton, NotNowButton);
         }

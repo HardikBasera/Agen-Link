@@ -20,7 +20,7 @@ namespace AgenLink.Chat
         private readonly ChatComposer _composer;
         private readonly ChatUpdate _upd; // "your AI is out of date", and an update while it runs
         private readonly VisualElement _head, _setup, _update, _pop, _drop;
-        private readonly Label _title, _unity;
+        private readonly Label _title, _unity, _newer;
         private readonly Button _account;
         private ChatClient _client;
         private bool _started, _updateWaiting;
@@ -40,7 +40,7 @@ namespace AgenLink.Chat
             _unity = Text("", "hint conn");
             _account = Button("person", null, "btn icon-only", null, "Account");
             _account.clicked += () => Open(_account, true, m => ChatMenus.FillAccount(m, _model, Send, Close));
-            Add(_head = Box("head", _title, _unity, _account, Button("pen", "New chat", "btn", () => Send(new JObject { ["t"] = "newChat" }))));
+            Add(_head = Box("head", _title, _newer = Text("", "hint conn"), _unity, _account, Button("pen", "New chat", "btn", () => Send(new JObject { ["t"] = "newChat" }))));
             Add(_setup = Box("setup"));
             Add(_needs = new SetupView(null));
             Add(_thread = new ChatThread(_model, Send, text => _composer.SetDraft(text)));
@@ -76,7 +76,7 @@ namespace AgenLink.Chat
             schedule.Execute(ApplyTheme).Every(1000); // Unity's theme can be switched while the chat is open
             _model.SessionChanged = () => { _move = MoveStillPending(_move, _model.Phase); Refresh(); MoveToUpdatedHelper(); };
             schedule.Execute(CheckSetup).Every(500);
-            schedule.Execute(() => { bool was = _upd.Busy; _upd.Refresh(_needs.style.display.value == DisplayStyle.None); if (was != _upd.Busy) Refresh(); }).Every(1000);
+            schedule.Execute(() => { bool was = _upd.Busy; _upd.Refresh(_needs.style.display.value == DisplayStyle.None); ShowNewer(); if (was != _upd.Busy) Refresh(); }).Every(1000);
             _model.Rejected = (why, command) => _composer.Restore(why, command);
             _thread.Rebuild();
             Refresh();
@@ -301,6 +301,7 @@ namespace AgenLink.Chat
             Show(_composer, talking);
             Show(_update, _updateWaiting && talking && !_model.Busy);
             _upd.Refresh();
+            ShowNewer();
             Show(_head, !setup);
             _title.text = _model.Title.Length > 0 ? _model.Title : "New chat";
             _unity.text = _model.Unity == "missing" ? "Not connected to Unity" : _model.Unity == "ok" ? "Connected to Unity" : "";
@@ -309,6 +310,14 @@ namespace AgenLink.Chat
             _composer.Refresh();
             if (!talking) DrawSetup();
             else _setupShown = null;
+        }
+
+        /// <summary>The small "Update available" beside the chat's title.</summary>
+        private void ShowNewer()
+        {
+            _newer.text = _upd.Label ?? "";
+            _newer.tooltip = _upd.Label == null ? "" : "A newer " + _model.Ai + " is out.";
+            Show(_newer, _upd.Label != null);
         }
 
         /// <summary>Phases that sit above the message box and leave the conversation readable.</summary>

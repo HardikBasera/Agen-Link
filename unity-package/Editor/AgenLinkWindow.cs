@@ -193,6 +193,9 @@ namespace AgenLink
             using (new EditorGUI.DisabledScope(!PtyHostLauncher.HostAlive()))
                 if (GUILayout.Button("■ Stop", EditorStyles.toolbarButton, GUILayout.Width(70))) StopTerminal();
             GUILayout.FlexibleSpace();
+            AgenLink.Setup.Program? termProgram = Chat.ChatUpdate.ProgramOf(BridgeSettings.TerminalCli);
+            string termNewer = termProgram == null ? null : AgenLink.Setup.UpdateCard.Label(AgenLink.Setup.VersionCheck.For(termProgram.Value, out _, out _));
+            if (termNewer != null) GUILayout.Label(new GUIContent(termNewer, "A newer " + Cli.CliRegistry.Current.DisplayName + " is out. Open the chat to update it."), EditorStyles.miniLabel);
             if (PtyHostLauncher.HostOutdated()) GUILayout.Label("Restart to finish updating", EditorStyles.miniBoldLabel);
             EditorGUILayout.LabelField("status: " + _termStatus, EditorStyles.miniLabel, GUILayout.Width(180));
             EditorGUILayout.EndHorizontal();

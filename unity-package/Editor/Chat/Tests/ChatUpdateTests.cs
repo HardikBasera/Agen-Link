@@ -89,6 +89,26 @@ namespace AgenLink.Chat.Tests
         }
 
         [Test]
+        public void Label_SaysUpdateAvailableWhenNoCardIsShown()
+        {
+            _facts.Age = Age.Slightly;
+            ChatUpdate view = View(Model("ready"));
+            view.Refresh();
+            Assert.IsFalse(view.Showing, "slightly behind gets no card");
+            Assert.AreEqual("Update available", view.Label);
+
+            _facts.Age = Age.Clearly;
+            view.Refresh();
+            Assert.IsNull(view.Label, "the card says it already");
+            view.ClickNotNow();
+            Assert.AreEqual("Update available", view.Label, "hidden with Not now: the small label stays");
+
+            _facts.Age = Age.Current;
+            view.Refresh();
+            Assert.IsNull(view.Label);
+        }
+
+        [Test]
         public void Card_OffersTheCommandWhenAgenLinkCanNotUpdateIt()
         {
             _facts.CanUpdate = false;

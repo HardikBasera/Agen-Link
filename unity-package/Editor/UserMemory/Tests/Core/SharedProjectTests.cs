@@ -617,6 +617,9 @@ public class SharedProjectTests
     [TestCase("[branch \"main\"]\n\tremote = git@host.example:team/game.git\n")]
     [TestCase("[branch \"main\"] remote = \"C:\\\\Repos\\\\game.git\"\n")]
     [TestCase("[branch \"main\"]\n\tpushRemote = ssh://host.example/game.git\n")]
+    [TestCase("[remote]\n\tpushDefault = ../else.git\n")]
+    [TestCase("[remote]\n\tpushDefault = https://host.example/game.git\n")]
+    [TestCase("[Remote] PUSHDEFAULT = \"C:\\\\Repos\\\\game.git\"\n")]
     public void Detect_RemoteKeptSomewhereElseGivesTheCarefulAnswer(string extra)
     {
         string repo = Repo("game", "[core]\n\tbare = false\n" + extra);
@@ -653,6 +656,8 @@ public class SharedProjectTests
     [TestCase("[branch \"main\"]\n\tremote = .\n")]
     [TestCase("[branch \"feature/remote\"]\n\tmerge = refs/heads/main\n")]
     [TestCase("[core]\n\tremote = ../elsewhere.git\n")]
+    [TestCase("[remote]\n\tpushDefault = origin\n")]
+    [TestCase("[core]\n\tpushDefault = ../elsewhere.git\n")]
     [TestCase("[extensions]\n\tworktreeConfig = false\n")]
     [TestCase("[alias]\n\tinclude = log --oneline\n")]
     [TestCase("# [include]\n; path = extra.cfg\n")]

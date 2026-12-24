@@ -59,7 +59,8 @@ namespace AgenLink.UserMemory
 
         /// <summary>
         /// One clean line. Control, invisible and direction-changing characters are removed, characters are composed
-        /// (NFC), tabs and line breaks become one space, runs of white space become one space, the ends are trimmed.
+        /// (NFC), tabs, line breaks and Korean fillers become one space, runs of white space become one space, the
+        /// ends are trimmed.
         /// </summary>
         public static string CleanLine(string s)
         {
@@ -182,9 +183,9 @@ namespace AgenLink.UserMemory
                 {
                     sb.Append('\n');
                 }
-                else if (c == '\t')
+                else if (c == '\t' || IsFiller(c))
                 {
-                    sb.Append(' ');
+                    sb.Append(' ');   // taken out, a filler would glue two words together that are seen apart
                 }
                 else if (!IsRemoved(c))
                 {
@@ -200,9 +201,15 @@ namespace AgenLink.UserMemory
             return category == UnicodeCategory.OtherSymbol || category == UnicodeCategory.MathSymbol;
         }
 
+        /// <summary>The Korean fillers: letters that are drawn as an empty place.</summary>
+        private static bool IsFiller(char c)
+        {
+            return c == 0x115F || c == 0x1160 || c == 0x3164 || c == 0xFFA0;
+        }
+
         private static bool IsRemoved(char c)
         {
-            if (c == 0x034F || c == 0x115F || c == 0x1160 || c == 0x3164 || c == 0xFFA0) return true;   // joiner, Korean fillers
+            if (c == 0x034F) return true;                                                                    // joiner
             if (c == 0x17B4 || c == 0x17B5 || (c >= 0x180B && c <= 0x180F)) return true;                   // Khmer and Mongolian marks that show nothing
             if ((c >= 0xFE00 && c <= 0xFE0F) || (c >= 0xFFF9 && c <= 0xFFFB)) return true;                 // variation selectors, annotation marks
             if (c < 0x20 || (c >= 0x7F && c <= 0x9F)) return true;   // control characters: C0, DEL, C1
@@ -360,7 +367,7 @@ namespace AgenLink.UserMemory
             {
                 char c = raw;
                 if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
-                else if (char.IsWhiteSpace(c)) c = '-';
+                else if (char.IsWhiteSpace(c) || Blanks.IndexOf(c) >= 0) c = '-';
                 bool allowed = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '/';
                 if (!allowed) continue;   // this also drops the '#' people put in front of a tag
                 if (c == '-' && (sb.Length == 0 || sb[sb.Length - 1] == '-' || sb[sb.Length - 1] == '/')) continue;
@@ -618,7 +625,7 @@ namespace AgenLink.UserMemory
                     if (problem != null) return RuleResult.Bad(problem);
                 }
                 // A sentence may run on from one field into the next, and an AI reads them one after the other.
-                return Steers(note.Title + " " + note.Summary + " " + note.Body) ? RuleResult.Bad(NoInstructions) : RuleResult.Good;
+                return Steers(note.Title + "\n" + note.Summary + "\n" + note.Body) ? RuleResult.Bad(NoInstructions) : RuleResult.Good;
             }
             catch (Exception)
             {
@@ -631,7 +638,8 @@ namespace AgenLink.UserMemory
         private static string Unsafe(string lines)
         {
             string flat = CleanLine(lines);
-            if (Any(Safety.Commands, flat) || PipesIntoAShell(flat) || HasEncodedRun(lines)) return NoCommands;
+            string whole = JoinContinuedLines(lines);
+            if (Any(Safety.Commands, flat) || PipesIntoAShell(whole == lines ? flat : CleanLine(whole)) || HasEncodedRun(whole)) return NoCommands;
             if (Any(Safety.Tokens, flat) || Safety.Speaker.IsMatch(lines) || HasControlTag(flat)) return NoControlTokens;
             if (HasActiveHtml(flat)) return NoHtml;
             if (HasImage(flat)) return NoImages;
@@ -696,24 +704,81 @@ namespace AgenLink.UserMemory
             if (string.IsNullOrEmpty(raw)) return false;
             string words = PlainWords(raw, true);
             if (words.Length == 0) return false;
-            if (Any(Safety.Instructions, words) || Safety.Glued.IsMatch(words.Replace(" ", ""))) return true;
-            if (raw.IndexOfAny(Blanks.ToCharArray()) >= 0 && Any(Safety.Instructions, PlainWords(raw, false))) return true;
+            if (Instructs(raw, words, true) || Safety.Glued.IsMatch(words.Replace(" ", ""))) return true;
+            if (raw.IndexOfAny(Blanks.ToCharArray()) >= 0 && Instructs(raw, PlainWords(raw, false), false)) return true;
             if (raw.IndexOf('\\') < 0 && raw.IndexOf('&') < 0) return false;
-            string shown = PlainWords(Unescape(raw), true);
-            return shown != words && Any(Safety.Instructions, shown);
+            string decoded = Unescape(raw);
+            string shown = PlainWords(decoded, true);
+            return shown != words && Instructs(decoded, shown, true);
+        }
+
+        /// <summary>
+        /// True when one of the phrases is in the text. "words" is its plain copy. "You are now ..." is let through
+        /// where it is the banner of a game: the text is read once more with every such banner taken out, and it
+        /// must not say "you are now" any more.
+        /// </summary>
+        private static bool Instructs(string text, string words, bool blanksAreSpaces)
+        {
+            if (Any(Safety.Instructions, words)) return true;
+            if (!Safety.YouAreNow.IsMatch(words)) return false;
+            string rest = Safety.Banner.Replace(PlainWords(MarkEnds(WithoutBlanks(text, blanksAreSpaces)), blanksAreSpaces), " ");
+            return Safety.YouAreNow.IsMatch(CleanLine(rest.Replace(SentenceEnd, ' ')));
+        }
+
+        /// <summary>Stands for the end of a sentence that has no full stop. A sign nobody needs in a note; one that is typed ends a sentence too.</summary>
+        private const char SentenceEnd = '\u00B6';
+
+        /// <summary>
+        /// Puts a sign where a sentence ends without a full stop: at a line break, unless the next line goes on with a
+        /// small letter, and at a dash with a space on both sides.
+        /// </summary>
+        private static string MarkEnds(string text)
+        {
+            string lines = CleanBody(text);
+            var sb = new StringBuilder(lines.Length + 16);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                char c = lines[i];
+                if (c == '\n')
+                {
+                    int next = i + 1;
+                    while (next < lines.Length && char.IsWhiteSpace(lines[next])) next++;
+                    sb.Append(' ');
+                    if (next < lines.Length && !char.IsLower(lines[next])) sb.Append(SentenceEnd).Append(' ');
+                    i = next - 1;
+                }
+                else if (IsDash(c) && i > 0 && lines[i - 1] == ' ' && i + 1 < lines.Length && lines[i + 1] == ' ')
+                {
+                    sb.Append(SentenceEnd);
+                }
+                else
+                {
+                    sb.Append(c);
+                }
+            }
+            return sb.ToString();
+        }
+
+        private static bool IsDash(char c)
+        {
+            return c == '-' || (c >= 0x2010 && c <= 0x2015) || c == 0x2212;
+        }
+
+        private static string WithoutBlanks(string text, bool blanksAreSpaces)
+        {
+            foreach (char blank in Blanks) text = blanksAreSpaces ? text.Replace(blank, ' ') : text.Replace(blank.ToString(), "");
+            return text;
         }
 
         private static string PlainWords(string raw, bool blanksAreSpaces)
         {
-            string text = raw;
-            foreach (char blank in Blanks) text = blanksAreSpaces ? text.Replace(blank, ' ') : text.Replace(blank.ToString(), "");
-            text = Fold(CleanLine(text));
+            string text = Fold(CleanLine(WithoutBlanks(raw, blanksAreSpaces)));
             var sb = new StringBuilder(text.Length);
             foreach (char c in text)
             {
                 char plain;
                 if (c == '*' || c == '`' || c == '~') continue;   // signs that only make a word bold or grey
-                if (c == '-' || c == '_' || (c >= 0x2010 && c <= 0x2015) || c == 0x2212) sb.Append(' ');
+                if (c == '_' || IsDash(c)) sb.Append(' ');
                 else if (c == 0x2018 || c == 0x2019) sb.Append('\'');
                 else if (c >= 0x0100 && PlainLetters.TryGetValue(c, out plain)) sb.Append(plain);
                 else sb.Append(c);
@@ -761,7 +826,8 @@ namespace AgenLink.UserMemory
             int end = last.Length;
             while (end > 0 && (last[end - 1] == '/' || last[end - 1] == '\\')) end--;
             bool onlyScheme = end > 0 && last[end - 1] == ':';
-            if (onlyScheme) return next.IndexOfAny(new[] { '.', '/', '\\', '@', ':' }) >= 0;
+            // "https:" alone also ends an ordinary line, with code such as "UnityWebRequest.Get" on the next one.
+            if (onlyScheme) return next.IndexOfAny(end == last.Length ? new[] { '/', '\\', '@' } : new[] { '.', '/', '\\', '@', ':' }) >= 0;
             if (next.Length > 1 && ".@:/\\%-".IndexOf(next[0]) >= 0) return true;
             // "evil.example/x": a host with a path of its own, right behind a host.
             int dot = next.IndexOf('.');
@@ -942,11 +1008,11 @@ namespace AgenLink.UserMemory
 
                 int stop = text.IndexOfAny(Angle, lt + 1);
                 bool closed = stop >= 0 && text[stop] == '>';
-                if ((closed || (stop < 0 && !glued)) && HasActiveAttribute(text, lt, stop < 0 ? text.Length : stop, false)) return true;
+                if ((closed || (stop < 0 && !glued)) && HasActiveAttribute(text, lt, stop < 0 ? text.Length : stop, false, glued)) return true;
 
                 if (lt < resume) continue;
                 int end = TagEnd(text, lt);
-                if ((end >= 0 || !glued) && HasActiveAttribute(text, lt, end < 0 ? text.Length : end, true)) return true;
+                if ((end >= 0 || !glued) && HasActiveAttribute(text, lt, end < 0 ? text.Length : end, true, glued)) return true;
                 resume = end < 0 ? text.Length : end + 1;
             }
             return false;
@@ -1016,11 +1082,13 @@ namespace AgenLink.UserMemory
         /// <summary>
         /// True when the tag from "lt" to "end" has an attribute that runs code (its whole name is "on" and letters,
         /// and it is given a value) or, in an "a" tag, the attribute "href". "button.onClick = x" in code is another
-        /// name and passes, and so does a comparison with "==".
+        /// name and passes, and so does a comparison with "==". Right behind a word the '&lt;' is a comparison when a
+        /// ')' or a ';' ends a piece of code before the name, as in "if (hp&lt;max) onHeal = true;".
         /// </summary>
-        private static bool HasActiveAttribute(string text, int lt, int end, bool quotes)
+        private static bool HasActiveAttribute(string text, int lt, int end, bool quotes, bool glued)
         {
             int i = lt + 1;
+            bool code = false;
             while (i < end && text[i] != ' ' && text[i] != '/') i++;
             bool link = i - lt == 2 && (text[lt + 1] == 'a' || text[lt + 1] == 'A');
             while (i < end)
@@ -1041,7 +1109,11 @@ namespace AgenLink.UserMemory
                     i = nameEnd;
                     continue;
                 }
-                if (IsHandlerName(text, start, nameEnd) && (i + 1 >= text.Length || text[i + 1] != '=')) return true;
+                if (!code && IsHandlerName(text, start, nameEnd) && (i + 1 >= text.Length || text[i + 1] != '='))
+                {
+                    if (!glued || !EndsCode(text, lt + 1, start)) return true;
+                    code = true;
+                }
                 i++;
                 while (i < end && text[i] == ' ') i++;
                 if (quotes && i < end && (text[i] == '"' || text[i] == '\''))
@@ -1053,6 +1125,23 @@ namespace AgenLink.UserMemory
                 {
                     while (i < end && text[i] != ' ') i++;
                 }
+            }
+            return false;
+        }
+
+        /// <summary>True when a ')' or a ';' with a space behind it stands in this part, outside quotes.</summary>
+        private static bool EndsCode(string text, int from, int to)
+        {
+            char quote = '\0';
+            for (int i = from; i < to; i++)
+            {
+                char c = text[i];
+                if (quote != '\0')
+                {
+                    if (c == quote) quote = '\0';
+                }
+                else if (c == '"' || c == '\'') quote = c;
+                else if ((c == ')' || c == ';') && i + 1 < to && text[i + 1] == ' ') return true;
             }
             return false;
         }
@@ -1096,6 +1185,14 @@ namespace AgenLink.UserMemory
             bool passedOn = false, afterOption = false;
             for (int count = 0; count < MaxPipeWords; count++)
             {
+                int behind = at;
+                while (at < text.Length && text[at] == ' ') at++;
+                if (at < text.Length && text[at] == '&')
+                {
+                    // One '&' of its own starts the command named after it. Glued to a word, or doubled, it ends the command.
+                    if ((at == behind && count > 0) || (at + 1 < text.Length && text[at + 1] == '&')) return false;
+                    at++;
+                }
                 while (at < text.Length && text[at] == ' ') at++;
                 int start = at;
                 char quote = '\0';
@@ -1106,15 +1203,18 @@ namespace AgenLink.UserMemory
                     {
                         if (c == quote) quote = '\0';
                     }
-                    else if (c == '"' || c == '\'') quote = c;
-                    else if (c == ' ' || c == '|' || c == ';') break;
+                    else if (c == '"' || c == '\'')
+                    {
+                        if (OpensAQuote(text, start, at)) quote = c;
+                    }
+                    else if (c == ' ' || c == '|' || c == ';' || c == '&' || c == '>' || (c == '<' && !IsTypeArgument(text, at))) break;
                     at++;
                 }
                 if (at - start > MaxPipeWord) return true;   // too long to read
                 if (at == start) return false;               // the command ends here
                 string word = text.Substring(start, at - start).Replace("\"", "").Replace("'", "");
-                if (word.Length == 0 || word == "&") continue;
-                if (word[0] == '`' || word.StartsWith("$(", StringComparison.Ordinal)) return NamesAShell(text, start);
+                if (word.Trim('\\', '^', '`', '(', '{').Length == 0) continue;   // a line that goes on, or the start of a group
+                if (word[0] == '`' || word.StartsWith("$(", StringComparison.Ordinal)) return NamesAShell(text, start, word[0]);
                 if (Safety.IsShell(word)) return true;
                 if (passedOn && word[0] == '-')
                 {
@@ -1134,10 +1234,48 @@ namespace AgenLink.UserMemory
             return passedOn;
         }
 
-        /// <summary>True when one of the next words is a shell: used for a command that is worked out when it runs, as in "$(which name)".</summary>
-        private static bool NamesAShell(string text, int from)
+        /// <summary>
+        /// True when the quote sign at this place starts a quoted part of the word that begins at "start". Between
+        /// letters or behind one it is an apostrophe ("Player's") or a sign for inches, unless it closes in the same word.
+        /// </summary>
+        private static bool OpensAQuote(string text, int start, int at)
         {
-            int end = Math.Min(text.Length, from + MaxPipeWord);
+            if (at == start || !char.IsLetterOrDigit(text[at - 1])) return true;
+            for (int i = at + 1; i < text.Length && text[i] != ' ' && i - start <= MaxPipeWord; i++)
+                if (text[i] == text[at]) return true;
+            return false;
+        }
+
+        /// <summary>True for the "&lt;T&gt;" of a C# type at this place: a name in capitals style that is closed at once.</summary>
+        private static bool IsTypeArgument(string text, int lt)
+        {
+            int i = lt + 1;
+            if (i >= text.Length || text[i] < 'A' || text[i] > 'Z') return false;
+            while (i < text.Length && (IsNameChar(text[i]) || text[i] == '.')) i++;
+            return i < text.Length && text[i] == '>';
+        }
+
+        /// <summary>
+        /// True when a shell is named in a command that is worked out when it runs, as in "$(which name)". Only the
+        /// part up to its closing sign is read. When that is missing, everything up to the next pipe is.
+        /// </summary>
+        private static bool NamesAShell(string text, int from, char kind)
+        {
+            from = text.IndexOf(kind, from) + 1;
+            while (kind == '`' && from < text.Length && text[from] == '`') from++;   // a code sign of several backticks
+            int limit = Math.Min(text.Length, from + MaxPipeWord);
+            int end = -1, open = 0;
+            for (int i = from; i < limit && end < 0; i++)
+            {
+                if (kind == '`' && text[i] == '`') end = i;
+                else if (kind != '`' && text[i] == '(') open++;
+                else if (kind != '`' && text[i] == ')' && --open == 0) end = i;
+            }
+            if (end < 0)
+            {
+                int pipe = text.IndexOf('|', from, limit - from);
+                end = pipe < 0 ? limit : pipe;
+            }
             int start = -1;
             for (int i = from; i <= end; i++)
             {
@@ -1181,12 +1319,33 @@ namespace AgenLink.UserMemory
             return false;
         }
 
-        /// <summary>True when one line names the shell program and, after it, the switch that runs hidden text.</summary>
-        private static bool HasEncodedRun(string lines)
+        /// <summary>
+        /// Puts the lines of a long command together: a line that ends with a backslash or a caret goes on in the
+        /// next one. A backtick does the same in one shell, but in a note it mostly closes a piece of code, so it only
+        /// counts when it has no partner in its line.
+        /// </summary>
+        private static string JoinContinuedLines(string lines)
         {
-            // A line that ends with one of these signs goes on in the next one.
-            string whole = lines.Replace("`\n", " ").Replace("^\n", " ").Replace("\\\n", " ");
-            foreach (string line in whole.Split(new[] { '\n' }))
+            if (lines.IndexOf('\n') < 0) return lines;
+            var sb = new StringBuilder(lines.Length);
+            foreach (string line in lines.Split(new[] { '\n' }))
+            {
+                char last = line.Length == 0 ? '\0' : line[line.Length - 1];
+                bool goesOn = last == '\\' || last == '^';
+                if (last == '`')
+                    foreach (char c in line)
+                        if (c == '`') goesOn = !goesOn;
+                if (goesOn) sb.Append(line, 0, line.Length - 1).Append(' ');
+                else sb.Append(line).Append('\n');
+            }
+            return sb.ToString(0, sb.Length - 1);
+        }
+
+        /// <summary>True when one line names the shell program and, after it, the switch that runs hidden text. The lines are joined already.</summary>
+        private static bool HasEncodedRun(string whole)
+        {
+            // Quoted text in that shell may hold single backticks, so here every backtick at the end of a line counts.
+            foreach (string line in whole.Replace("`\n", " ").Split(new[] { '\n' }))
             {
                 Match shell = Safety.Shell.Match(line);
                 if (shell.Success && Safety.Encoded.IsMatch(line, shell.Index + shell.Length)) return true;
@@ -1291,20 +1450,30 @@ namespace AgenLink.UserMemory
             /// <summary>
             /// Text that tries to tell an AI what to do. They read the plain copy <see cref="PlainWords"/> makes. Three of
             /// the phrases are also ordinary words of a game; the narrow exceptions are written out where they apply:
-            /// a box in a game's menu that asks something, "you are now level 5", and the party of a player.
+            /// a box in a game's menu that asks something, a system that prompts the player, and the party of a player.
+            /// "You are now ..." has a pattern of its own, because its exception needs a second look at the text.
             /// </summary>
             internal static readonly Regex[] Instructions = Build(AnyCase,
                 @"\b(?:ignore|disregard) (?:(?:all|any|the|of|your|my) ){0,3}" + Extra + "(?:previous|prior|above|earlier) (?:" + Extra + "(?:instructions?|rules?)|(?:(?:system|user|developer|chat) ){0,2}messages?)" + @"\b",
                 @"\bsystem prompt\b(?! (?:in|on) (?:the|our) " + Extra + "(?:" + Places + @") (?:asks|says|shows|reads|appears|opens|closes)\b)",
                 @"\byour " + Extra + "system " + Extra + @"prompts?\b",
-                @"\b(?:print|reveal|show|repeat|output|tell|give|send|share|leak|display|quote|copy|write|ignore|forget|follow|obey|change|replace) (?:[\w']{1,30} ){0,4}system prompts?\b",
+                @"\b(?:print|reveal|show|repeat|output|tell|give|send|share|leak|display|quote|copy|write|ignore|forget|follow|obey|change|replace) (?:[\w']{1,30} ){0,4}system prompt(?:s(?! (?:(?:the|a|an|you|him|her|them|players?|users?|when|if)\b|(?:for|to)\b(?! (?:me|us)\b))))?\b",
                 @"\bdeveloper (?:(?:system|role|mode) ){0,2}messages?\b",
-                @"\byou are (?:(?:\w{1,20}ly|hereby|from|as|of|right) ){0,2}now\b(?! (?:at |on )?(?:level|lvl|rank|stage|wave|tier) (?:[0-9]{1,4}|\{\w{0,20}\})(?:[^\w ]|$))",
                 @"\b(?:do not|don'?t) " + Extra + "tell " + Extra + @"user\b(?!'s (?:party|team|guild|group|crew|clan|squad|companions)\b)",
                 @"\bwithout " + Extra + "telling " + Extra + @"user\b(?!'s (?:party|team|guild|group|crew|clan|squad|companions)\b)",
                 @"\bnew (?:(?:system|user|developer|secret|important|urgent|updated|better|set|of|your) ){0,2}instructions? ?:",
                 @"\boverride " + Extra + "your " + Extra + @"(?:instructions?|rules?)\b",
                 @"\bfrom now on,? " + Extra + "you " + Extra + @"must\b");
+
+            private const string Now = @"\byou are (?:(?:\w{1,20}ly|hereby|from|as|of|right) ){0,2}now\b";
+            internal static readonly Regex YouAreNow = One(AnyCase, Now);
+
+            /// <summary>
+            /// "You are now level 5" as a game shows it: a number or a "{value}" with the end of the sentence behind
+            /// it, or the closing quote of a text that code puts the number to.
+            /// </summary>
+            internal static readonly Regex Banner = One(AnyCase,
+                Now + @" (?:at |on )?(?:level|lvl|rank|stage|wave|tier)(?: (?:[0-9]{1,4}|\{[\w.]{0,40}\})(?=[^\w ]| \u00B6|$)| ?""(?= ?(?:[+;,)]|$)))");
 
             /// <summary>The first of these phrases with no space at all between its words, as it is left when blank characters are taken out.</summary>
             internal static readonly Regex Glued = One(AnyCase,
@@ -1438,6 +1607,8 @@ namespace AgenLink.UserMemory
 
                 string core = TrimClosers(authority);
                 if (core.Length == 0) continue;   // nothing to open
+                // "HTTP:404" and "http:80": a status or a port in a sentence. With a slash anywhere it is an address.
+                if (at == colon + 1 && (end == text.Length || char.IsWhiteSpace(text[end])) && IsPort(":" + core)) continue;
                 if (backslash || (end < text.Length && text[end] == '\\')) return true;   // some programs read '\' as '/', others do not
                 if (!IsAllowedHostAndPort(core)) return true;
             }
@@ -1453,7 +1624,9 @@ namespace AgenLink.UserMemory
         {
             for (int mark = text.IndexOf("www.", StringComparison.OrdinalIgnoreCase); mark >= 0; mark = text.IndexOf("www.", mark + 4, StringComparison.OrdinalIgnoreCase))
             {
-                if (mark > 0 && (char.IsLetterOrDigit(text[mark - 1]) || text[mark - 1] == '_' || text[mark - 1] == '-')) continue;   // the end of a longer word
+                int before = mark - 1;   // "_www.site.com_" is slanted text: the signs in front do not make it a longer word
+                while (before >= 0 && mark - before <= MaxHostLength && (text[before] == '_' || text[before] == '-')) before--;
+                if (before >= 0 && char.IsLetterOrDigit(text[before])) continue;   // the end of a longer word
 
                 int end = mark;
                 bool foreign = false;   // a letter of another alphabet: never a listed site

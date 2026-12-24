@@ -283,7 +283,8 @@ namespace AgenLink.UserMemory
 
         /// <summary>
         /// True for a setting that says a remote may be kept where this code does not look: a config file of its own
-        /// for each worktree, or a branch whose remote is an address or a path and not a remote's name.
+        /// for each worktree, or a branch (or the default for sending) that names an address or a path and not a
+        /// remote's name.
         /// </summary>
         private static bool NamesAnotherPlace(string section, string setting)
         {
@@ -296,7 +297,7 @@ namespace AgenLink.UserMemory
 
             if (section == "extensions" && key == "worktreeconfig")
                 return value != "false" && value != "no" && value != "off" && value != "0";
-            if (section == "branch" && (key == "remote" || key == "pushremote"))
+            if ((section == "branch" && (key == "remote" || key == "pushremote")) || (section == "remote" && key == "pushdefault"))
                 return value.IndexOfAny(new[] { '/', ':', '\\' }) >= 0;
             return false;
         }

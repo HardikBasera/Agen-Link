@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Threading;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -150,7 +151,9 @@ namespace AgenLink.UserMemory
         private const string NoMoreRevs = "This note cannot be changed any more. Make a new note with its text and delete this one.";
         private const string InTrash ="This note is in the trash. Restore it from the trash first.";
         private const string NotLocked = "A new memory can only be started while the memory is locked.";
-        private const string CannotSetAside = "The old memory could not be set aside. Close other programs that use its folder, then try again.";
+        internal const string KeyNotReadNow = "The key file cannot be read right now. Your notes are still there. Try again in a moment.";
+        internal const string FolderAwayText = "The folder of the memory cannot be reached. Connect the drive or the network, then try again.";
+        private const string CannotSetAside ="The old memory could not be set aside. Close other programs that use its folder, then try again.";
         private const string CannotProtect = "The key for the memory could not be protected on this system, so nothing was saved.";
         private const string FileInUse = "A file of the memory is in use by another program. Try again in a moment.";
         private const string FolderProblem = "The memory's folder could not be read or written. Try again in a moment.";
@@ -249,6 +252,12 @@ namespace AgenLink.UserMemory
         private bool _dirty;
         /// <summary>Something in the folder waits for the writer lock: a file to set aside, a file to check again.</summary>
         private bool _repair;
+        /// <summary>A note file nobody here knows yet could not be read. The marker stays and the file is read again until it can be.</summary>
+        private bool _notesWaiting;
+        /// <summary>The drive or the network folder that holds the memory is not there. Asked again after a pause.</summary>
+        private bool _folderAway;
+        /// <summary>Set when the store is being closed: whoever waits for the writer lock then gives up at once.</summary>
+        private volatile bool _closing;
         private long _repairPausedUntil;
         /// <summary>How often in a row a repair of the key files did not work. Each time the pause gets longer.</summary>
         private int _failedKeyRepairs;
@@ -643,6 +652,59 @@ namespace AgenLink.UserMemory
         }
 
         /// <summary>
+        /// The notes whose file failed its check and was set aside, while an earlier version of them still opens. Each
+        /// is shown as that version: its title, its type and the time it was written.
+        /// </summary>
+        public IReadOnlyList<TrashItem> Damaged()
+        {
+            lock (_gate)
+            {
+                Enter();
+                var items = new List<TrashItem>();
+                if (_state != StoreState.Ready) return items;
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (FileInfo file in ListQuietly(QuarantineDir, "*"))
+                {
+                    int end = 0;
+                    while (end < file.Name.Length && char.IsLetterOrDigit(file.Name[end])) end++;
+                    string id = file.Name.Substring(0, end);
+                    if (!Note.IsValidId(id) || !seen.Add(id)) continue;
+                    Note version = DamagedVersion(id);
+                    if (version != null) items.Add(new TrashItem { Id = id, Title = version.Title, Type = version.Type, DeletedAt = version.Updated });
+                }
+                return items;
+            }
+        }
+
+        /// <summary>Puts the newest earlier version of a damaged note back into the list. False when there is none, or the note is there.</summary>
+        public bool RestoreDamaged(string id, string actor)
+        {
+            lock (_gate)
+            {
+                if (!Writable(false) || !Note.IsValidId(id)) return false;
+                Note version = DamagedVersion(id);
+                if (version == null) return false;
+                // One above the lost version, which came right after this one: nobody takes the text for the lost one.
+                version.Rev = NextRev(NextRev(version.Rev));
+                return Import(version, actor) != null;
+            }
+        }
+
+        /// <summary>The newest earlier version that opens, for a note that is neither in the list nor in the trash. Else null.</summary>
+        private Note DamagedVersion(string id)
+        {
+            if (_slots.ContainsKey(id) || File.Exists(NotePath(id)) || File.Exists(TrashPath(id))) return null;
+            var revs = new List<long>(HistoryRevs(id));
+            revs.Sort();
+            for (int i = revs.Count - 1; i >= 0; i--)
+            {
+                Note note = ReadSealedNote(HistoryPath(id, revs[i]), id, revs[i]);
+                if (note != null) return note;
+            }
+            return null;
+        }
+
+        /// <summary>
         /// Deletes the notes that have been in the trash for more than <see cref="TrashDays"/> days, with their earlier
         /// versions and everything else <see cref="DeleteForever"/> removes. Gives the number of notes that are gone
         /// from the trash. A note of which a file is in use right now stays in the trash, is not counted and is tried
@@ -726,6 +788,9 @@ namespace AgenLink.UserMemory
                 Enter();
                 LoadState();
                 if (_state != StoreState.Locked) throw new MemoryStateException(NotLocked);
+                // Nothing is known about this memory: it may be a good one whose key file is only in use, or not there
+                // while the PC is offline. A good memory is never put out of use.
+                if (_undecided) throw new MemoryStateException(KeyNotReadNow);
 
                 string name = _folder + ".locked-" + Now().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
                 string target = name;
@@ -858,10 +923,16 @@ namespace AgenLink.UserMemory
             }
         }
 
-        /// <summary>Flushes the counters (waiting a second at most) and wipes the keys. Safe to call twice.</summary>
+        /// <summary>
+        /// Flushes the counters (waiting a second at most) and wipes the keys. Safe to call twice. A change on another
+        /// thread that waits for the writer lock gives up at once; one that is at work gets <see cref="LockTimeoutMs"/> to
+        /// end. When it needs longer, the store refuses every later call and the keys go with it.
+        /// </summary>
         public void Dispose()
         {
-            lock (_gate)
+            _closing = true;
+            if (!Monitor.TryEnter(_gate, Math.Max(0, LockTimeoutMs))) return;
+            try
             {
                 if (_disposed) return;
                 try
@@ -875,6 +946,10 @@ namespace AgenLink.UserMemory
                 _disposed = true;
                 DropKeyring();
             }
+            finally
+            {
+                Monitor.Exit(_gate);
+            }
         }
 
         // ---- the state -------------------------------------------------------------------------------------------
@@ -885,10 +960,15 @@ namespace AgenLink.UserMemory
         /// </summary>
         private void Enter(bool lookAtKey = false)
         {
-            if (_disposed) throw new ObjectDisposedException(nameof(MemoryStore));
+            if (_disposed || _closing) throw new ObjectDisposedException(nameof(MemoryStore));
             if (!_loaded)
             {
                 LoadState();
+            }
+            else if (_folderAway)
+            {
+                // Asking for a network folder that is not there can take seconds, so not at every call.
+                if (Running.ElapsedMilliseconds >= _lookAgainAt) LoadState();
             }
             else if (_state == StoreState.Ready)
             {
@@ -959,6 +1039,8 @@ namespace AgenLink.UserMemory
             _indexStamp = default(FileStamp);
             _dirty = false;
             _repair = false;
+            _notesWaiting = false;
+            _folderAway = false;
             _bad.Clear();
             _recheck.Clear();
             _activityLoaded = false;
@@ -1026,7 +1108,14 @@ namespace AgenLink.UserMemory
                 case KeyringState.Missing:
                     // Notes without their key cannot be opened by any new key. Making one would only hide that.
                     if (HasNoteFiles()) Close(StoreState.Locked, wait ?? KeyMissing, false);
-                    else Close(StoreState.Empty, "", true);
+                    else if (Reachable(_folder)) Close(StoreState.Empty, "", true);
+                    else
+                    {
+                        // Not a memory without notes: nobody can say what is in it.
+                        _folderAway = true;
+                        _lookAgainAt = Running.ElapsedMilliseconds + RepairPauseMs;
+                        Close(StoreState.Unavailable, FolderAwayText, false);
+                    }
                     return;
                 case KeyringState.Newer:
                     Close(StoreState.Newer, problem, false);
@@ -1150,6 +1239,50 @@ namespace AgenLink.UserMemory
         {
             if (_keyring != null) _keyring.Dispose();
             _keyring = null;
+        }
+
+        /// <summary>True while the drive or the network folder that holds the memory cannot be reached.</summary>
+        internal bool FolderAway
+        {
+            get { lock (_gate) return _folderAway; }
+        }
+
+        /// <summary>True while the memory is locked only because its key file cannot be read right now.</summary>
+        internal bool KeyUnreadNow
+        {
+            get { lock (_gate) return _state == StoreState.Locked && _undecided; }
+        }
+
+        /// <summary>True while a note file that is in use is missing from the list of notes.</summary>
+        internal bool NotesWaiting
+        {
+            get { lock (_gate) return _notesWaiting; }
+        }
+
+        /// <summary>
+        /// Can the place of this folder be looked at? The folder itself need not exist yet, but the nearest folder above
+        /// it that does must open: a drive that is unplugged has none, and a link to such a place exists but does not open.
+        /// </summary>
+        private static bool Reachable(string folder)
+        {
+            try
+            {
+                for (string at = Path.GetFullPath(folder); !string.IsNullOrEmpty(at); at = Path.GetDirectoryName(at))
+                {
+                    if (!Directory.Exists(at)) continue;
+                    foreach (string any in Directory.EnumerateFileSystemEntries(at)) return any != null;
+                    return true;
+                }
+                return false;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return true;   // it is there; what may be done in it shows later
+            }
+            catch (Exception e) when (e is IOException || e is ArgumentException || e is NotSupportedException)
+            {
+                return false;
+            }
         }
 
         /// <summary>True when a note, an earlier version or a deleted note is in the folder.</summary>
@@ -1381,6 +1514,7 @@ namespace AgenLink.UserMemory
             var result = new Dictionary<string, Slot>(Math.Max(16, files.Length), StringComparer.Ordinal);
             var stillBad = new Dictionary<string, FileStamp>(StringComparer.Ordinal);
             HashSet<string> setAside = null;
+            bool waiting = false;
             foreach (FileInfo file in files)
             {
                 string name = file.Name;
@@ -1443,7 +1577,11 @@ namespace AgenLink.UserMemory
                             continue;
                         case Found.Busy:
                             use = theirs ?? mine;   // cannot be read right now: what is known stays
-                            if (use == null) continue;
+                            if (use == null)
+                            {
+                                waiting = true;     // nothing is known: it has to be read again when it is free
+                                continue;
+                            }
                             break;
                         default:
                             continue;               // gone since the listing
@@ -1477,10 +1615,16 @@ namespace AgenLink.UserMemory
             _dirty = _disk == null || different > 0 || _disk.Count != result.Count;
             _bad = stillBad;
             if (report != null) report.Repaired += different;
+            _notesWaiting = waiting;
             if (underLock)
             {
                 _recheck.Clear();
-                _repair = false;
+                _repair = waiting;
+                if (waiting) _repairPausedUntil = Running.ElapsedMilliseconds + RepairPauseMs;
+            }
+            else if (waiting)
+            {
+                _repair = true;
             }
         }
 
@@ -1727,7 +1871,7 @@ namespace AgenLink.UserMemory
         private T UnderLock<T>(int timeoutMs, bool mayCreate, CheckReport report, Func<DateTime, List<ActivityEvent>, T> change, bool askedFor = true)
         {
             DateTime now = Now();
-            using (MemoryFiles.Lock(LockPath, timeoutMs))
+            using (MemoryFiles.Lock(LockPath, timeoutMs, () => _closing))
             {
                 _indexInUse = false;
                 if (!_loaded || _state == StoreState.Empty || KeyFilesChanged() || LookAgain()) LoadState();
@@ -1821,7 +1965,8 @@ namespace AgenLink.UserMemory
                     // The list of changes is not worth failing a change for.
                 }
             }
-            if (!indexRight) return;
+            // An index without a note that is in use right now looks right to everybody, so the marker has to say it is not.
+            if (!indexRight || _notesWaiting) return;
             try
             {
                 File.Delete(PendingPath);

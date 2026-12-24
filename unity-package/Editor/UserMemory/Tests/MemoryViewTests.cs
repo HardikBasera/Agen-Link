@@ -1213,7 +1213,7 @@ public class MemoryViewTests
         _store = new MemoryStore(_folder, new StandInProtector(), () => _now);
         MemoryView view = View();
         view.Activate();
-        _ports.RestoreFile = (store, path, passphrase, own) =>
+        _ports.RestoreFile = (store, path, passphrase, own, progress) =>
         {
             if (known) throw new MemoryBackupException(MemoryBackup.DoesNotFit);
             throw new InvalidOperationException("Something inside.");
@@ -1235,7 +1235,7 @@ public class MemoryViewTests
         _pass = "a long enough passphrase";
         _own = own;
         var given = new List<string>();
-        _ports.RestoreFile = (store, path, passphrase, userSaysOwn) =>
+        _ports.RestoreFile = (store, path, passphrase, userSaysOwn, progress) =>
         {
             given.Add(path + "|" + passphrase + "|" + userSaysOwn);
             return new RestoredCounts { Added = 5, Updated = 4, Skipped = 3, Refused = 2, Unconfirmed = 7, SetAside = 1 };
@@ -1247,6 +1247,86 @@ public class MemoryViewTests
         string said = MemoryListModel.RestoreDone(5, 4, 3, 2, 7, 1);
         CollectionAssert.AreEqual(new[] { said }, _told);
         Assert.AreEqual(said, view.StatusText);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void RestoreBackup_KeepsScriptsFromReloadingAndTellsHowFarItIs(bool fails)
+    {
+        Add("Use tabs in shaders");
+        MemoryView view = View();
+        view.Activate();
+        _file = Path.Combine(_root, "backup." + MemoryListModel.BackupExtension);
+        _pass = "a long enough passphrase";
+        var steps = new List<string>();
+        _ports.HoldReloads = hold => steps.Add("hold " + hold);
+        _ports.MarkRestore = running => steps.Add("mark " + running);
+        _ports.RestoreFile = (store, path, passphrase, own, progress) =>
+        {
+            progress(1200, 3000);
+            steps.Add(TextOf(view, "notice-text"));
+            view.Do(MemoryActions.New);
+            steps.Add(view.StatusText);
+            if (fails) throw new IOException("x");
+            return new RestoredCounts { Added = 1 };
+        };
+
+        view.Do(MemoryActions.RestoreBackup);
+
+        CollectionAssert.AreEqual(new[]
+        {
+            "mark True", "hold True", "Restoring notes: 1,200 of 3,000. This can take a few minutes. Keep Unity open.", MemoryTexts.PleaseWait, "hold False", "mark False",
+        }, steps);
+        Assert.AreEqual(DisplayStyle.None, view.Q("notice").style.display.value);
+    }
+
+    [Test]
+    public void RestoreBackup_ThatWasCutShortIsSaidUntilTheUserHasReadIt()
+    {
+        Add("Use tabs in shaders");
+        MemoryView view = View();
+        bool? marked = null;
+        _ports.RestoreCutShort = () => true;
+        _ports.MarkRestore = running => marked = running;
+        view.Activate();
+        Assert.AreEqual(MemoryTexts.RestoreInterrupted, TextOf(view, "notice-text"));
+        Assert.AreEqual(DisplayStyle.Flex, view.Q("notice").style.display.value);
+        Click(view.Q<Button>("notice-ok"));
+        Assert.AreEqual(false, marked);
+        Assert.AreEqual(DisplayStyle.None, view.Q("notice").style.display.value);
+    }
+
+    [Test]
+    public void Form_HalfTypedComesBackAfterAScriptReload()
+    {
+        string kept = "";
+        _ports.Draft = () => kept;
+        _ports.SetDraft = text => kept = text;
+        Note note = Add("Use tabs in shaders");
+        MemoryView before = View();
+        before.Activate();
+        before.Open(note.Id);
+        before.Do(MemoryActions.Edit);
+        before.FillForm(new MemoryEdit { Title = "Use tabs in shaders", Body = "Half a sen", Type = NoteTypes.Style });
+        before.KeepDraft();
+
+        MemoryView after = View();
+        after.KeepDraft();
+        Assert.AreNotEqual("", kept, "a second reload before the tab was looked at loses nothing");
+        after.Activate();
+        Assert.IsTrue(after.Editing);
+        Assert.AreEqual("Half a sen", after.Q<TextField>("f-body").value);
+        Assert.AreEqual(MemoryTexts.DraftBack, after.StatusText);
+
+        after.Do(MemoryActions.Save);
+        Assert.AreEqual("Half a sen", _store.Read(note.Id).Body, "it is saved into the same note");
+        Assert.AreEqual("", kept);
+
+        after.Do(MemoryActions.New);
+        after.KeepDraft();
+        Assert.AreNotEqual("", kept);
+        after.Do(MemoryActions.Cancel);
+        Assert.AreEqual("", kept, "a form that was closed does not come back");
     }
 
     /// <summary>

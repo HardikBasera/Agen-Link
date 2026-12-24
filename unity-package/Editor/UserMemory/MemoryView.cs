@@ -44,8 +44,19 @@ namespace AgenLink.UserMemory
         public Func<string, string> PickFolder = title => null;
         /// <summary>True asks twice (a new backup). Null when the user cancelled.</summary>
         public Func<bool, MemoryLimits, PassphraseAnswer> AskPassphrase = (twice, limits) => null;
-        /// <summary>The memory, the backup file, its passphrase, and whether the user calls it their own backup. Any thread.</summary>
-        public Func<MemoryStore, string, string, bool, RestoredCounts> RestoreFile = RestoreFromFile;
+        /// <summary>The memory, the backup file, its passphrase, whether the user calls it their own backup, and who is told how far it is. Any thread.</summary>
+        public Func<MemoryStore, string, string, bool, Action<int, int>, RestoredCounts> RestoreFile = RestoreFromFile;
+        /// <summary>Notes down that a restore runs (true) or has ended or was reported (false). It outlives this Unity. UI thread.</summary>
+        public Action<bool> MarkRestore = running => { };
+        /// <summary>True when a restore was noted down and nothing is working on it any more. UI thread.</summary>
+        public Func<bool> RestoreCutShort = () => false;
+        /// <summary>Keeps Unity from reloading its scripts (true), and lets it again (false). UI thread, always in pairs.</summary>
+        public Action<bool> HoldReloads = hold => { };
+        /// <summary>The half-typed form that a script reload interrupted, or empty. In Unity's memory only.</summary>
+        public Func<string> Draft = () => "";
+        public Action<string> SetDraft = text => { };
+        /// <summary>The user's Windows folder.</summary>
+        public Func<string> Profile = () => "";
         /// <summary>Opens a backup without changing anything, and throws its plain sentence when it does not open. Any thread.</summary>
         public Action<string, string> TryBackup = MemoryBackup.TryOpen;
         public Action<string> Reveal = path => { };
@@ -81,15 +92,35 @@ namespace AgenLink.UserMemory
             ports.SetLastBackup = when => EditorPrefs.SetString(LastBackupKey, Note.Stamp(when));
             ports.Confirm = (title, message, yes, no) => EditorUtility.DisplayDialog(title, message, yes, no);
             ports.Tell = (title, message) => EditorUtility.DisplayDialog(title, message, MemoryTexts.Ok);
-            ports.SaveFile = (title, name) => Chosen(EditorUtility.SaveFilePanel(title, Documents(), name, MemoryListModel.BackupExtension));
-            ports.OpenFile = title => Chosen(EditorUtility.OpenFilePanelWithFilters(title, Documents(),
+            ports.SaveFile = (title, name) => Chosen(EditorUtility.SaveFilePanel(title, OtherDrive(), name, MemoryListModel.BackupExtension));
+            ports.OpenFile = title => Chosen(EditorUtility.OpenFilePanelWithFilters(title, OtherDrive(),
                 new[] { MemoryTexts.BackupFileKind, MemoryListModel.BackupExtension, "All files", "*" }));
             ports.PickFolder = title => Chosen(EditorUtility.OpenFolderPanel(title, Documents(), ""));
             ports.AskPassphrase = (twice, limits) => MemoryDialogs.AskPassphrase(twice, limits);
             ports.Reveal = path => EditorUtility.RevealInFinder(path);
             ports.Copy = text => EditorGUIUtility.systemCopyBuffer = text;
             if (openSettings != null) ports.OpenSettings = openSettings;
-            ports.Background = work => Task.Run(work);
+            ports.Profile = () => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            ports.MarkRestore = running =>
+            {
+                _restoring = running;
+                if (running) EditorPrefs.SetInt(RestoreKey, System.Diagnostics.Process.GetCurrentProcess().Id);
+                else EditorPrefs.DeleteKey(RestoreKey);
+            };
+            ports.RestoreCutShort = () =>
+            {
+                int by = EditorPrefs.GetInt(RestoreKey, 0);
+                if (by == 0 || _restoring) return false;
+                return by == System.Diagnostics.Process.GetCurrentProcess().Id || !Runs(by);   // another open Unity may still be at it
+            };
+            ports.HoldReloads = hold =>
+            {
+                if (hold) EditorApplication.LockReloadAssemblies();
+                else EditorApplication.UnlockReloadAssemblies();
+            };
+            ports.Draft = () => SessionState.GetString(DraftKey, "");
+            ports.SetDraft = text => SessionState.SetString(DraftKey, text ?? "");
+            ports.Background = UserMemoryHost.RunCounted;   // so that a script reload waits a moment for a change that is being written
             ports.ToMain = work => MainThreadDispatcher.RunAsync(work);
             return ports;
         }
@@ -100,14 +131,54 @@ namespace AgenLink.UserMemory
             return new MemoryLimits { MaxPinned = MemoryService.MaxPinned, TrashDays = MemoryStore.TrashDays, MinPassphrase = MemoryBackup.MinPassphrase };
         }
 
-        private static RestoredCounts RestoreFromFile(MemoryStore store, string path, string passphrase, bool ownBackup)
+        private static RestoredCounts RestoreFromFile(MemoryStore store, string path, string passphrase, bool ownBackup, Action<int, int> progress)
         {
-            RestoreReport report = MemoryBackup.Restore(store, path, passphrase, ownBackup);
+            RestoreReport report = MemoryBackup.Restore(store, path, passphrase, ownBackup, progress);
             return new RestoredCounts
             {
                 Added = report.Added, Updated = report.Updated, Skipped = report.Skipped, Refused = report.Refused,
-                Unconfirmed = report.Unconfirmed, SetAside = report.SetAside,
+                Unconfirmed = report.Unconfirmed, SetAside = report.SetAside, InTrash = report.InTrash,
             };
+        }
+
+        private const string RestoreKey = "AgenLink.UserMemory.Restoring", DraftKey = "AgenLink.UserMemory.Draft";
+        /// <summary>A restore of this Unity is running. A script reload forgets it, and that is the point.</summary>
+        private static bool _restoring;
+
+        private static bool Runs(int process)
+        {
+            try
+            {
+                using (var found = System.Diagnostics.Process.GetProcessById(process)) return !found.HasExited;
+            }
+            catch (ArgumentException)
+            {
+                return false;   // no such program any more
+            }
+            catch (Exception)
+            {
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Where a backup is safe from a new Windows: a USB stick or another drive. Empty when there is none, and then the
+        /// dialog opens where it likes. Never Documents, which goes with the user's Windows folder.
+        /// </summary>
+        private static string OtherDrive()
+        {
+            try
+            {
+                string own = Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+                foreach (DriveType kind in new[] { DriveType.Removable, DriveType.Fixed })
+                    foreach (DriveInfo drive in DriveInfo.GetDrives())
+                        if (drive.DriveType == kind && drive.IsReady && !string.Equals(drive.Name, own, StringComparison.OrdinalIgnoreCase)) return drive.Name;
+            }
+            catch (Exception)
+            {
+                // Then the dialog chooses.
+            }
+            return "";
         }
 
         private static string Documents()
@@ -124,7 +195,7 @@ namespace AgenLink.UserMemory
     /// <summary>What a restore did, as the tab reports it.</summary>
     internal sealed class RestoredCounts
     {
-        public int Added, Updated, Skipped, Refused, Unconfirmed, SetAside;
+        public int Added, Updated, Skipped, Refused, Unconfirmed, SetAside, InTrash;
     }
 
     /// <summary>
@@ -161,6 +232,11 @@ namespace AgenLink.UserMemory
         private bool _openInTrash, _reading;
         private string _readProblem;   // why the open note could not be read; it is tried again at the next look
         private string _trouble;       // what the status line says about a look at the memory that failed
+        private VisualElement _notice;
+        private Label _noticeText;
+        private Button _noticeOk;
+        private bool _lookedBack;
+        private volatile bool _formSaved;
         private Note _note, _earlier, _editing;
         private IReadOnlyList<HistoryItem> _versions;
         private TextField _fTitle, _fWhen, _fBody, _fTags, _fTriggers, _fApplies;
@@ -198,6 +274,13 @@ namespace AgenLink.UserMemory
             _detail.AddToClassList("mem-detail");
             Add(_body = Box("mem-body", Box("mem-list-pane", _list), Box("mem-detail-pane", _detail)));
             Add(_screen = Box("mem-screen"));
+            // How far a restore is, or that one was cut short. Apart from the status line, which any other message replaces.
+            Add(_notice = Box("mem-notice", _noticeText = Text("", "notice mem-status wrap"),
+                _noticeOk = Button(null, MemoryTexts.Ok, "mem-chip", () => { _ports.MarkRestore(false); Notice("", false); }, "")));
+            _notice.name = "notice";
+            _noticeText.name = "notice-text";
+            _noticeOk.name = "notice-ok";
+            Show(_notice, false);
             Add(_status = Text("", "notice mem-status wrap"));
             _status.name = "status";
             Add(_foot = Box("mem-foot"));
@@ -516,9 +599,10 @@ namespace AgenLink.UserMemory
         {
             try
             {
+                string applies = MemoryListModel.ModeChange(_mode, mode);
                 _ports.SetMode(mode);
                 _mode = mode;
-                Say(MemoryTexts.ModeApplies, false);
+                Say(applies, false);
             }
             catch (Exception)
             {
@@ -543,6 +627,7 @@ namespace AgenLink.UserMemory
             StoreState state = store.State;
             snapshot.State = state.ToString();
             snapshot.StateDetail = store.StateDetail ?? "";
+            snapshot.KeyUnreadNow = store.KeyUnreadNow;
             snapshot.CanWrite = store.CanWrite;
             snapshot.Folder = store.Folder ?? "";
             if (state != StoreState.Ready) return snapshot;
@@ -563,6 +648,8 @@ namespace AgenLink.UserMemory
             {
                 foreach (TrashItem item in store.Trash())
                     if (item != null) snapshot.Trash.Add(new MemoryTrashEntry { Id = item.Id, Title = item.Title, Type = item.Type, DeletedAt = item.DeletedAt });
+                foreach (TrashItem item in store.Damaged())
+                    snapshot.Trash.Add(new MemoryTrashEntry { Id = item.Id, Title = item.Title, Type = item.Type, DeletedAt = item.DeletedAt, Damaged = true });
             }
             else
             {
@@ -597,6 +684,41 @@ namespace AgenLink.UserMemory
                 Draw();
             }
             RetryOpenNote();
+            if (!_lookedBack && MemoryListModel.Writable(snapshot)) LookBack();
+        }
+
+        /// <summary>Once, when the memory can first be used: what a script reload or an end of Unity interrupted.</summary>
+        private void LookBack()
+        {
+            _lookedBack = true;
+            if (!_busy && _ports.RestoreCutShort()) Notice(MemoryTexts.RestoreInterrupted, true);
+            Note note;
+            MemoryEdit edit;
+            if (_editing != null || !MemoryListModel.ReadDraft(_ports.Draft(), out note, out edit)) return;
+            StartEdit(note);
+            FillForm(edit);
+            Say(MemoryTexts.DraftBack, false);
+        }
+
+        /// <summary>The window goes away, for a script reload for example: a half-typed form is kept until the tab is back.</summary>
+        internal void KeepDraft()
+        {
+            if (!_lookedBack) return;   // a kept form was not shown yet, so it stays kept
+            _ports.SetDraft(_editing == null || _formSaved ? "" : MemoryListModel.DraftText(_editing, Typed()));
+        }
+
+        private void Notice(string text, bool canClose)
+        {
+            _noticeText.text = text;
+            Show(_noticeOk, canClose);
+            Show(_notice, text.Length > 0);
+        }
+
+        /// <summary>True while another change runs. Says so: a button that does nothing looks broken.</summary>
+        private bool MustWait()
+        {
+            if (_busy) Say(MemoryTexts.PleaseWait, false);
+            return _busy;
         }
 
         /// <summary>
@@ -986,7 +1108,7 @@ namespace AgenLink.UserMemory
             foreach (MemoryModeChoice choice in MemoryListModel.Modes())
             {
                 string id = choice.Id;
-                Button button = Button(null, choice.Name, "mem-chip" + (choice.Name == footer.ModeName ? " on" : ""), () => SetMode(id), choice.Hint + " " + MemoryTexts.ModeApplies);
+                Button button = Button(null, choice.Name, "mem-chip" + (choice.Name == footer.ModeName ? " on" : ""), () => SetMode(id), choice.Hint + (id == _mode ? "" : " " + MemoryListModel.ModeChange(_mode, id)));
                 button.name = "mode-" + id;
                 modes.Add(button);
             }
@@ -1040,8 +1162,9 @@ namespace AgenLink.UserMemory
 
         private void StartEdit(Note note)
         {
-            if (note == null || !MemoryListModel.Writable(_snapshot) || _busy) return;
+            if (note == null || !MemoryListModel.Writable(_snapshot) || MustWait()) return;
             _editing = note;
+            _formSaved = false;
             _earlier = null;
             EnableInClassList("mem-open", true);
             Show(_body, true);
@@ -1106,22 +1229,30 @@ namespace AgenLink.UserMemory
         {
             if (_editing == null) return;
             _editing = null;
+            _ports.SetDraft("");
             if (_openId == null) EnableInClassList("mem-open", false);
             Say("", false);
             _drawn = null;
             Draw();
         }
 
-        private void SaveEdit()
+        /// <summary>What stands in the form now.</summary>
+        private MemoryEdit Typed()
         {
-            Note original = _editing;
-            if (original == null) return;
-            var edit = new MemoryEdit
+            return new MemoryEdit
             {
                 Title = _fTitle.value, When = _fWhen.value, Body = _fBody.value, Type = _fType,
                 Tags = _fTags.value, Triggers = _fTriggers.value, AppliesTo = _fApplies.value,
             };
-            DateTime now = _ports.Now();
+        }
+
+        private void SaveEdit()
+        {
+            Note original = _editing;
+            if (original == null) return;
+            MemoryEdit edit = Typed();
+            MemoryPorts ports = _ports;
+            DateTime now = ports.Now();
             Run(store =>
             {
                 // The rules and the search for keys and passwords run here, off the UI thread. What the user saves in
@@ -1131,6 +1262,7 @@ namespace AgenLink.UserMemory
                 try
                 {
                     Note saved = store.Save(ready.Note, Actor, original.Id == null ? -1 : original.Rev);
+                    _formSaved = true;   // a script reload from here on has nothing to keep
                     string id = saved == null ? ready.Note.Id : saved.Id;
                     return new Outcome
                     {
@@ -1138,6 +1270,7 @@ namespace AgenLink.UserMemory
                         Then = () =>
                         {
                             _editing = null;
+                            ports.SetDraft("");
                             if (id == null) CloseNote();
                             else Open(id);
                         },
@@ -1186,9 +1319,10 @@ namespace AgenLink.UserMemory
         /// One change to the memory: off the UI thread, one at a time. Whatever happens, the tab says one plain sentence
         /// and looks at the memory again.
         /// </summary>
-        private void Run(Func<MemoryStore, Outcome> work)
+        /// <param name="ended">Runs on the UI thread when the work is over, however it ended.</param>
+        private void Run(Func<MemoryStore, Outcome> work, Action ended = null)
         {
-            if (_busy) return;
+            if (MustWait()) return;
             _busy = true;
             Say(MemoryTexts.Working, false);
             MemoryPorts ports = _ports;
@@ -1202,12 +1336,13 @@ namespace AgenLink.UserMemory
                 }
                 catch (Exception e)
                 {
-                    outcome = new Outcome { Said = Sentence(e), Bad = true };
+                    outcome = new Outcome { Said = StoreSentence(e), Bad = true };
                 }
                 if (outcome == null) outcome = new Outcome();
                 ports.ToMain(() =>
                 {
                     _busy = false;
+                    if (ended != null) ended();
                     _trashStale = true;
                     Say(outcome.Said, outcome.Bad);
                     try
@@ -1375,10 +1510,12 @@ namespace AgenLink.UserMemory
         {
             string id = _openId;
             if (id == null || !_openInTrash) return;
+            MemoryTrashEntry item = MemoryListModel.TrashEntry(_snapshot, id);
+            bool damaged = item != null && item.Damaged;
             MemoryLimits limits = Limits;
             Run(store =>
             {
-                if (!store.RestoreFromTrash(id, Actor)) return Gone();
+                if (damaged ? !store.RestoreDamaged(id, Actor) : !store.RestoreFromTrash(id, Actor)) return Gone();
                 string about = AfterTrash(store, id, limits);
                 return new Outcome { Said = MemoryTexts.TrashRestoredDone + (about.Length > 0 ? " " + about : ""), Then = CloseNote };
             });
@@ -1460,7 +1597,7 @@ namespace AgenLink.UserMemory
 
         private void BackUp()
         {
-            if (_busy) return;
+            if (MustWait()) return;
             string path = _ports.SaveFile(MemoryTexts.BackupTitle, MemoryListModel.BackupFileName(_ports.Now()));
             if (string.IsNullOrEmpty(path)) return;
             string projectFolder = _project == null ? null : _project.Folder;
@@ -1490,13 +1627,14 @@ namespace AgenLink.UserMemory
                     if (answer == null || string.IsNullOrEmpty(answer.Passphrase)) return;
                     string passphrase = answer.Passphrase;
                     DateTime now = ports.Now();
+                    string lost = MemoryListModel.BackupPlace(path, ports.Profile());
                     Run(store =>
                     {
                         int notes = MemoryBackup.Write(store, path, passphrase);
                         long bytes = 0;
                         try { bytes = new FileInfo(path).Length; }
                         catch (Exception) { bytes = 0; }
-                        return new Outcome { Said = MemoryListModel.BackupDone(notes, bytes), Then = () => ports.SetLastBackup(now) };
+                        return new Outcome { Said = MemoryListModel.BackupDone(notes, bytes) + lost, Then = () => ports.SetLastBackup(now) };
                     });
                 });
             });
@@ -1504,7 +1642,7 @@ namespace AgenLink.UserMemory
 
         private void RestoreBackup()
         {
-            if (_busy) return;
+            if (MustWait()) return;
             bool locked = _snapshot != null && _snapshot.State == "Locked";
             string cancel = MemoryActions.Label(MemoryActions.Cancel);
             if (locked && !_ports.Confirm(MemoryTexts.RestoreTitle, MemoryTexts.RestoreIntoNewQuestion, MemoryActions.Label(MemoryActions.StartNew), cancel)) return;
@@ -1513,6 +1651,15 @@ namespace AgenLink.UserMemory
             PassphraseAnswer answer = _ports.AskPassphrase(false, Limits);
             if (answer == null || string.IsNullOrEmpty(answer.Passphrase)) return;
             MemoryPorts ports = _ports;
+            if (MustWait()) return;   // the two questions took a while
+            // A script reload would cut the restore short, so Unity waits with it. Should Unity end all the same, the mark says so later.
+            ports.MarkRestore(true);
+            ports.HoldReloads(true);
+            Notice("", false);
+            Action<int, int> progress = (count, all) =>
+            {
+                if (count % 20 == 0 || count == all) ports.ToMain(() => { if (_busy) Notice(MemoryListModel.RestoreProgress(count, all), false); });
+            };
             Run(store =>
             {
                 bool started = locked && store.State == StoreState.Locked;
@@ -1524,21 +1671,26 @@ namespace AgenLink.UserMemory
                 RestoredCounts done;
                 try
                 {
-                    done = ports.RestoreFile(store, path, answer.Passphrase, answer.OwnBackup);
+                    done = ports.RestoreFile(store, path, answer.Passphrase, answer.OwnBackup, progress);
                 }
                 catch (Exception e) when (started)
                 {
                     string why = Sentence(e);
                     return new Outcome { Said = MemoryTexts.StartedNew + " " + (why == MemoryTexts.Problem ? MemoryTexts.BackupNotRestored : why), Bad = true };
                 }
-                string said = MemoryListModel.RestoreDone(done.Added, done.Updated, done.Skipped, done.Refused, done.Unconfirmed, done.SetAside);
+                string said = MemoryListModel.RestoreDone(done.Added, done.Updated, done.Skipped, done.Refused, done.Unconfirmed, done.SetAside, done.InTrash);
                 return new Outcome { Said = said, Then = () => ports.Tell(MemoryTexts.RestoreTitle, said) };
+            }, () =>
+            {
+                ports.HoldReloads(false);
+                ports.MarkRestore(false);
+                Notice("", false);
             });
         }
 
         private void Export()
         {
-            if (_busy) return;
+            if (MustWait()) return;
             string folder = _ports.PickFolder(MemoryTexts.ExportPick);
             if (string.IsNullOrEmpty(folder)) return;
             string cancel = MemoryActions.Label(MemoryActions.Cancel);

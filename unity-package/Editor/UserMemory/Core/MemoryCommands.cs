@@ -26,8 +26,8 @@ namespace AgenLink.UserMemory
         internal const string NotAllowed = "This request may not use the memory.";
         internal const string OtherProject = "This request is for another project.";
         internal const string Unreadable = "The memory request could not be read.";
-        internal const string NotReady = "The memory is not ready yet. Try again in a moment.";
-        internal const string Trouble = "The memory had a problem. Try again in a moment.";
+        internal const string NotReady = "The memory is not ready yet.";
+        internal const string Trouble = "The memory had a problem.";
 
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
 
@@ -80,6 +80,9 @@ namespace AgenLink.UserMemory
                             Limit = Number(p, "limit"),
                             Session = Text(p, "session"),
                             SessionChars = Number(p, "sessionChars"),
+                            RuleChars = Number(p, "ruleChars"),
+                            ReservedChars = Number(p, "reservedChars"),
+                            PinnedIds = Texts(p, "pinnedIds"),
                             IncludePinned = Flag(p, "includePinned"),
                         }) ?? new ServiceReply();
                         data = new JObject
@@ -135,7 +138,9 @@ namespace AgenLink.UserMemory
                     {
                         // With the session's name the service knows what this session was told already, so its
                         // first search does not repeat these rules. Without one the caller counts as "no name".
-                        data = new JObject { ["rules"] = Strings(service.Pinned(Text(p, "session"))) };
+                        var ids = new List<string>();
+                        data = new JObject { ["rules"] = Strings(service.Pinned(Text(p, "session"), ids)) };
+                        data["ids"] = Strings(ids);
                         break;
                     }
                 }

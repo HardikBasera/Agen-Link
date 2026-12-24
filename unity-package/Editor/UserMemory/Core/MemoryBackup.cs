@@ -22,8 +22,10 @@ namespace AgenLink.UserMemory
         /// back. The version that was here went to the note's history.
         /// </summary>
         public int Updated;
-        /// <summary>Unchanged: notes that are the same or newer here, and notes that are in this PC's trash.</summary>
+        /// <summary>Unchanged: notes that are the same or newer here.</summary>
         public int Skipped;
+        /// <summary>Notes that are in this PC's trash. The user deleted them, so they stay there.</summary>
+        public int InTrash;
         /// <summary>
         /// Entries that were not taken: not a note, too large, against the note rules, with an impossible revision, refused
         /// by the scrubber, or a note of a newer Agen-Link that this version may not take or change. In a backup that is
@@ -620,6 +622,8 @@ namespace AgenLink.UserMemory
                     Note note = store.Read(entry.Id);
                     if (note != null) notes.Add(MemoryJson.ParseObject(note.ToJson()));
                 }
+                // A note whose file is in use is not in the list yet. A backup without it would look complete.
+                if (store.NotesWaiting) throw new MemoryBackupException(CannotReadMemory);
                 // An empty backup has no use, and written over an older file it would destroy a good one.
                 if (notes.Count == 0) throw new MemoryBackupException(NothingToBackUp);
                 plain = Content(store, notes);
@@ -737,7 +741,8 @@ namespace AgenLink.UserMemory
         /// has changed since, gets its state back. From any other backup only notes that are new here are taken, all of them
         /// unconfirmed; a note that is here is never replaced, and a note of a newer Agen-Link is refused.
         /// </summary>
-        public static RestoreReport Restore(MemoryStore store, string filePath, string passphrase, bool userSaysOwnBackup = false)
+        /// <param name="progress">Told how many of how many entries are done: at the start, and after each one. On this thread. May be null.</param>
+        public static RestoreReport Restore(MemoryStore store, string filePath, string passphrase, bool userSaysOwnBackup = false, Action<int, int> progress = null)
         {
             if (store == null) throw new ArgumentNullException(nameof(store));
             RequireWritable(store);
@@ -765,8 +770,10 @@ namespace AgenLink.UserMemory
 
             var report = new RestoreReport { OriginProven = proven };
             DateTime now = Clock().ToUniversalTime();
+            int at = 0;
             foreach (JToken entry in entries)
             {
+                if (progress != null) progress(at++, entries.Count);
                 bool unsafeText, fromTheFuture;
                 Note note = CheckedNote(entry, trusted, now, out unsafeText, out fromTheFuture);
                 if (note == null)
@@ -776,7 +783,7 @@ namespace AgenLink.UserMemory
                 }
                 if (trashed.Contains(note.Id))
                 {
-                    report.Skipped++;   // the user deleted it on this PC: it stays deleted
+                    report.InTrash++;   // the user deleted it on this PC: it stays deleted
                     continue;
                 }
                 bool known = here.Contains(note.Id);
@@ -813,6 +820,7 @@ namespace AgenLink.UserMemory
                 if (!trusted) report.Unconfirmed++;
                 if (unsafeText) report.SetAside++;
             }
+            if (progress != null) progress(entries.Count, entries.Count);
             return report;
         }
 
@@ -1002,7 +1010,7 @@ namespace AgenLink.UserMemory
         /// <summary>The note rules and the scrubber, on the note itself, as before every write. False when one of them refuses it.</summary>
         private static bool Tidy(Note note)
         {
-            return NoteRules.Normalize(note).Ok && !SecretScrubber.ScrubNote(note).Refuse;
+            return !SecretScrubber.DropBadWords(note).Refuse && NoteRules.Normalize(note).Ok && !SecretScrubber.ScrubNote(note).Refuse;
         }
 
         /// <summary>The note as it was written, or null when the store refused this one note. A store that cannot be written at all ends the restore.</summary>

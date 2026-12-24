@@ -38,6 +38,15 @@ namespace AgenLink.UserMemory
         /// <summary>A note with fewer words than this is never looked for.</summary>
         private const int Shortest = 5;
 
+        /// <summary>
+        /// Chinese, Japanese, Thai and a few others write no spaces, so there a whole clause would be one word. Each such
+        /// character is a unit of its own, and this many of them are worth one word: 24 in a row count as a copy. The
+        /// guard of the project notes (mcp-server/src/userMemory.ts) has the same rule.
+        /// </summary>
+        private const int PerWord = 3;
+        /// <summary>The most units one run can have.</summary>
+        private const int MostUnits = Run * PerWord;
+
         // FNV-1a, 64 bit. Written out here because string.GetHashCode gives other numbers on another runtime, and in every
         // run on some. A word is hashed over its letters, a run over the hashes of its words.
         private const ulong Offset = 14695981039346656037UL;
@@ -69,11 +78,33 @@ namespace AgenLink.UserMemory
         public static HashSet<ulong> Shingles(string text)
         {
             var shingles = new HashSet<ulong>();
-            List<ulong> words = WordHashes(text);
-            if (words.Count < Shortest) return shingles;
-            int size = Math.Min(words.Count, Run);
-            for (int start = 0; start + size <= words.Count; start++) shingles.Add(RunHash(words, start, size));
+            List<bool> single;
+            List<ulong> words = WordHashes(text, out single);
+            foreach (KeyValuePair<int, int> run in RunsOf(single)) shingles.Add(RunHash(words, run.Key, run.Value));
             return shingles;
+        }
+
+        /// <summary>
+        /// The stretches that are looked for, as start and number of units: every shortest one that is worth
+        /// <see cref="Run"/> words, or the whole text when it is worth less but at least <see cref="Shortest"/> words.
+        /// A character of a script without spaces is worth a third of a word.
+        /// </summary>
+        private static List<KeyValuePair<int, int>> RunsOf(List<bool> single)
+        {
+            var runs = new List<KeyValuePair<int, int>>();
+            int end = 0, sum = 0;
+            for (int start = 0; start < single.Count; start++)
+            {
+                while (end < single.Count && sum < Run * PerWord) sum += single[end++] ? 1 : PerWord;
+                if (sum < Run * PerWord)
+                {
+                    if (start == 0 && sum >= Shortest * PerWord) runs.Add(new KeyValuePair<int, int>(0, single.Count));
+                    break;
+                }
+                runs.Add(new KeyValuePair<int, int>(start, end - start));
+                sum -= single[start] ? 1 : PerWord;
+            }
+            return runs;
         }
 
         /// <summary>
@@ -200,28 +231,57 @@ namespace AgenLink.UserMemory
 
         // ---- words and their numbers ---------------------------------------------------------------------------------
 
-        private static List<ulong> WordHashes(string text)
+        /// <summary>A letter of a script that is written without spaces between the words. The marks of such a script are no letters and are stepped over.</summary>
+        private static bool IsUnspaced(char c)
+        {
+            if (c < '\u0e01') return false;
+            bool inRange = c <= '\u0eff'                      // Thai, Lao
+                || (c >= '\u1000' && c <= '\u109f')           // Myanmar
+                || (c >= '\u1780' && c <= '\u17ff')           // Khmer
+                || (c >= '\u3005' && c <= '\u3007')
+                || (c >= '\u3041' && c <= '\u30ff')           // Hiragana, Katakana
+                || (c >= '\u31f0' && c <= '\u31ff')
+                || (c >= '\u3400' && c <= '\u4dbf')           // Han
+                || (c >= '\u4e00' && c <= '\u9fff')
+                || (c >= '\uf900' && c <= '\ufaff')
+                || (c >= '\uff66' && c <= '\uff9d');
+            return inRange && char.IsLetterOrDigit(c);
+        }
+
+        /// <summary>The number of every unit of a text: a word, or one character of a script without spaces (<paramref name="single"/> says which).</summary>
+        private static List<ulong> WordHashes(string text, out List<bool> single)
         {
             var words = new List<ulong>();
+            single = new List<bool>();
             if (text == null) return words;
             ulong word = Offset;
             bool inWord = false;
             for (int i = 0; i < text.Length; i++)
             {
                 char c = text[i];
-                if (char.IsLetterOrDigit(c))
+                bool alone = IsUnspaced(c);
+                if (!alone && char.IsLetterOrDigit(c))
                 {
                     word = unchecked((word ^ char.ToLowerInvariant(c)) * Prime);
                     inWord = true;
+                    continue;
                 }
-                else if (inWord)
+                if (inWord)
                 {
                     words.Add(word);
+                    single.Add(false);
                     word = Offset;
                     inWord = false;
                 }
+                if (!alone) continue;
+                words.Add(unchecked((Offset ^ c) * Prime));
+                single.Add(true);
             }
-            if (inWord) words.Add(word);
+            if (inWord)
+            {
+                words.Add(word);
+                single.Add(false);
+            }
             return words;
         }
 
@@ -258,9 +318,10 @@ namespace AgenLink.UserMemory
             public readonly bool HasNotes;
 
             // What is looked for: for each run length, the notes that hold a run with that number.
-            private readonly Dictionary<ulong, List<int>>[] _tables = new Dictionary<ulong, List<int>>[Run + 1];
+            private readonly Dictionary<ulong, List<int>>[] _tables = new Dictionary<ulong, List<int>>[MostUnits + 1];
             private readonly List<string> _ids = new List<string>();
-            private readonly int _smallest = Run + 1;
+            private readonly int _smallest = MostUnits + 1;
+            private readonly int _largest;
             private readonly HashSet<string> _seen = new HashSet<string>(StringComparer.Ordinal);
 
             /// <summary>
@@ -284,9 +345,9 @@ namespace AgenLink.UserMemory
             private bool _allPlus;
 
             // The words added to this file so far.
-            private readonly ulong[] _last = new ulong[Run];
+            private readonly ulong[] _last = new ulong[MostUnits];
             private int _at;
-            private int _streak;        // how many of the newest words, without a gap, are words of some note (counted up to Run)
+            private int _streak;        // how many of the newest units, without a gap, are units of some note (counted up to MostUnits)
             private ulong _word = Offset;
             private bool _inWord;
 
@@ -295,22 +356,25 @@ namespace AgenLink.UserMemory
                 if (noteTextById == null) return;
                 foreach (KeyValuePair<string, string> note in noteTextById)
                 {
-                    List<ulong> words = WordHashes(note.Value);
-                    if (words.Count < Shortest) continue;
+                    List<bool> single;
+                    List<ulong> words = WordHashes(note.Value, out single);
+                    List<KeyValuePair<int, int>> runs = RunsOf(single);
+                    if (runs.Count == 0) continue;
 
-                    int size = Math.Min(words.Count, Run);
                     int index = _ids.Count;
                     _ids.Add(note.Key ?? "");
-                    if (_tables[size] == null) _tables[size] = new Dictionary<ulong, List<int>>();
-                    if (size < _smallest) _smallest = size;
                     foreach (ulong word in words)
                     {
                         int group = (int)(word >> 48);
                         _noteWords[group >> 6] |= 1UL << (group & 63);
                     }
-                    for (int start = 0; start + size <= words.Count; start++)
+                    foreach (KeyValuePair<int, int> part in runs)
                     {
-                        ulong run = RunHash(words, start, size);
+                        int size = part.Value;
+                        if (_tables[size] == null) _tables[size] = new Dictionary<ulong, List<int>>();
+                        if (size < _smallest) _smallest = size;
+                        if (size > _largest) _largest = size;
+                        ulong run = RunHash(words, part.Key, size);
                         List<int> notes;
                         if (!_tables[size].TryGetValue(run, out notes)) _tables[size][run] = notes = new List<int>(1);
                         if (notes.Count == 0 || notes[notes.Count - 1] != index) notes.Add(index);
@@ -467,6 +531,18 @@ namespace AgenLink.UserMemory
                             return i + 1;
                         }
                     }
+                    else if (IsUnspaced(c))
+                    {
+                        _word = word;
+                        _inWord = inWord;
+                        EndWord();                              // the word before it, if there is one
+                        _word = unchecked((Offset ^ c) * Prime);
+                        _inWord = true;
+                        EndWord();
+                        word = Offset;
+                        inWord = false;
+                        continue;
+                    }
                     else if (char.IsLetterOrDigit(c))
                     {
                         word = unchecked((word ^ char.ToLowerInvariant(c)) * Prime);
@@ -503,21 +579,21 @@ namespace AgenLink.UserMemory
                     return;
                 }
                 _last[_at] = word;
-                _at = _at + 1 == Run ? 0 : _at + 1;
-                if (_streak < Run) _streak++;
+                _at = _at + 1 == MostUnits ? 0 : _at + 1;
+                if (_streak < MostUnits) _streak++;
 
-                for (int size = _smallest; size <= Run; size++)
+                for (int size = _smallest; size <= _largest; size++)
                 {
                     Dictionary<ulong, List<int>> table = _tables[size];
                     if (table == null || _streak < size) continue;
 
                     ulong run = Offset;
                     int at = _at - size;
-                    if (at < 0) at += Run;
+                    if (at < 0) at += MostUnits;
                     for (int n = 0; n < size; n++)
                     {
                         run = unchecked((run ^ _last[at]) * Prime);
-                        at = at + 1 == Run ? 0 : at + 1;
+                        at = at + 1 == MostUnits ? 0 : at + 1;
                     }
 
                     List<int> notes;

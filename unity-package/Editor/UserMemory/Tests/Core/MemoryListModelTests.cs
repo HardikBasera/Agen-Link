@@ -1113,11 +1113,64 @@ public class MemoryListModelTests
         MemorySnapshot snapshot = Snap();
         snapshot.Quarantined = 1;
         snapshot.QuarantineFolder = Roaming + @"\AgenLink\memory\quarantine";
-        Assert.AreEqual(@"1 file failed its check and was set aside. It is kept in %APPDATA%\AgenLink\memory\quarantine.",
+        Assert.AreEqual(@"1 file failed its check and was set aside. It is kept in %APPDATA%\AgenLink\memory\quarantine. If a note is missing, restore a backup to get it back.",
             MemoryListModel.Footer(snapshot, "learn", null, Now).Quarantine);
         snapshot.Quarantined = 3;
-        Assert.AreEqual(@"3 files failed their check and were set aside. They are kept in %APPDATA%\AgenLink\memory\quarantine.",
+        Assert.AreEqual(@"3 files failed their check and were set aside. They are kept in %APPDATA%\AgenLink\memory\quarantine. If a note is missing, restore a backup to get it back.",
             MemoryListModel.Footer(snapshot, "learn", null, Now).Quarantine);
+
+        // An earlier version of the damaged note still opens: the line names it and says where it is.
+        var item = new MemoryTrashEntry { Id = "k7m2q9x4bt", Title = "Pool the bullets", Type = NoteTypes.Technique, DeletedAt = Now.AddDays(-3), Damaged = true };
+        snapshot.Trash.Add(item);
+        StringAssert.EndsWith(" \"Pool the bullets\" can be brought back from an earlier version: open Trash.", MemoryListModel.Footer(snapshot, "learn", null, Now).Quarantine);
+        MemoryDetail detail = MemoryListModel.TrashDetail(item, snapshot, Now);
+        StringAssert.StartsWith("This note's file was damaged and was set aside.", detail.Notices[0]);
+        CollectionAssert.AreEqual(new[] { MemoryActions.RestoreFromTrash }, detail.Actions);
+    }
+
+    [Test]
+    public void Screen_AKeyFileThatCannotBeReadNowOffersNothingThatPutsTheNotesAway()
+    {
+        MemorySnapshot snapshot = Snap();
+        snapshot.State = "Locked";
+        snapshot.KeyUnreadNow = true;
+        MemoryScreenText text = MemoryListModel.ScreenText(snapshot);
+        CollectionAssert.AreEqual(new[] { MemoryStore.KeyNotReadNow }, text.Lines);
+        Assert.AreEqual(0, text.Buttons.Count);
+    }
+
+    [TestCase("learn", "off", ExpectedResult = MemoryTexts.ModeAtOnce)]
+    [TestCase("learn", "use", ExpectedResult = MemoryTexts.ModeAtOnce)]
+    [TestCase("use", "off", ExpectedResult = MemoryTexts.ModeAtOnce)]
+    [TestCase("off", "use", ExpectedResult = MemoryTexts.ModeNextSession)]
+    [TestCase("use", "learn", ExpectedResult = MemoryTexts.ModeNextSession)]
+    public string Mode_AStricterOneCountsAtOnce(string from, string to)
+    {
+        return MemoryListModel.ModeChange(from, to);
+    }
+
+    [Test]
+    public void Draft_ComesBackWithItsNoteAndItsWords()
+    {
+        var edit = new MemoryEdit { Title = "Half a ti", When = "w", Body = "line one\nline \"two\"", Type = NoteTypes.Style, Tags = "a, b", Triggers = "CS0104", AppliesTo = "urp" };
+        Note note;
+        MemoryEdit back;
+        Assert.IsTrue(MemoryListModel.ReadDraft(MemoryListModel.DraftText(MemoryListModel.NewNote("", "", ""), edit), out note, out back));
+        Assert.IsNull(note.Id, "a new note is still one");
+        foreach (System.Reflection.FieldInfo field in typeof(MemoryEdit).GetFields()) Assert.AreEqual(field.GetValue(edit), field.GetValue(back), field.Name);
+
+        var stored = new Note { Id = "k7m2q9x4bt", Rev = 7, Title = "Old", Type = NoteTypes.Style, Status = NoteStatus.Active, Source = NoteSource.User };
+        Assert.IsTrue(MemoryListModel.ReadDraft(MemoryListModel.DraftText(stored, edit), out note, out back));
+        Assert.AreEqual("k7m2q9x4bt", note.Id);
+        Assert.AreEqual(7, note.Rev, "so a change made meanwhile is noticed");
+        foreach (string text in new[] { null, "", "x", "{}" }) Assert.IsFalse(MemoryListModel.ReadDraft(text, out note, out back));
+    }
+
+    [Test]
+    public void Backup_InTheWindowsUserFolderSaysThatItIsLostWithIt()
+    {
+        StringAssert.Contains(MemoryTexts.LostWithWindows, MemoryListModel.BackupPlace(@"C:\Users\devuser\Documents\a.agenlinkmemory", @"C:\Users\devuser"));
+        Assert.AreEqual("", MemoryListModel.BackupPlace(@"E:\Backups\a.agenlinkmemory", @"C:\Users\devuser"));
     }
 
     [Test]

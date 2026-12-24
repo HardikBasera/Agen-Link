@@ -772,14 +772,24 @@ public class UserMemoryHostTests
         Reload();
 
         var kept = new System.Collections.Generic.List<string>(UserMemoryHost.RecalledIds);
-        Assert.AreEqual(UserMemoryHost.MostRecalledIds, kept.Count, "At most 200 ids are kept");
+        Assert.AreEqual(UserMemoryHost.MostRecalledIds, kept.Count, "The oldest are dropped");
         CollectionAssert.Contains(kept, FakeId(UserMemoryHost.MostRecalledIds + 4), "The newest are the ones kept");
         CollectionAssert.DoesNotContain(kept, FakeId(0), "The oldest make room");
         foreach (string id in kept) Assert.IsTrue(Note.IsValidId(id), "Only things that look like ids come back");
 
         Reload();
         string[] saved = SessionState.GetString(MemorySettings.KeyPrefix + "RecalledIds", "").Split('\n');
-        Assert.AreEqual(UserMemoryHost.MostRecalledIds, saved.Length, "The saved string holds at most 200 ids as well");
+        Assert.AreEqual(UserMemoryHost.MostRecalledIds, saved.Length, "The saved string holds no more either");
+    }
+
+    [Test]
+    public void Context_FollowsASwitchOfTheRenderPipeline()
+    {
+        UserMemoryHost.Load();
+        string before = UserMemoryHost.Context.Pipeline;
+        UserMemoryHost.PipelineTypeName = () => "HDRenderPipelineAsset";
+        UserMemoryHost.LookAtPipeline();
+        Assert.AreNotEqual(before, UserMemoryHost.Context.Pipeline);
     }
 
     /// <summary>Something shaped like a note id, different for every number.</summary>

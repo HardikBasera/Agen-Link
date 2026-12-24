@@ -385,6 +385,47 @@ namespace AgenLink.UserMemory
             }
         }
 
+        /// <summary>
+        /// Drops every tag and scope word that holds a secret or personal data. It has to run BEFORE
+        /// <see cref="NoteRules.Normalize"/>: that writes these words in small letters and takes the colons, slashes and
+        /// at signs out, and then no rule here knows a user folder, an address or a password in them. What was dropped
+        /// is in the findings; hand the result to <see cref="Joined"/> so that the user hears of it.
+        /// </summary>
+        internal static ScrubResult DropBadWords(Note note)
+        {
+            if (note == null) return new ScrubResult();
+            try
+            {
+                var passes = new List<Pass>();
+                int length = 0;
+                bool dropped = false;
+                foreach (string word in note.Tags ?? new List<string>()) length += (word ?? "").Length;
+                foreach (string word in note.Scope ?? new List<string>()) length += (word ?? "").Length;
+                if (length > MaxLength) return Refused(TooLong);
+                List<string> tags = Items(note.Tags, passes, ref length, ref dropped);
+                List<string> scope = Items(note.Scope, passes, ref length, ref dropped);
+                foreach (Pass p in passes)
+                    if (p.Refuse != null) return ToResult(passes, p.Refuse, p.RefuseRule, "", false);
+                if (note.Tags != null) note.Tags = tags;
+                if (note.Scope != null) note.Scope = scope;
+                return ToResult(passes, null, null, "", dropped);
+            }
+            catch (Exception)
+            {
+                return Refused(CouldNotCheck);
+            }
+        }
+
+        /// <summary>The result of <see cref="ScrubNote"/> with the findings of <see cref="DropBadWords"/> added.</summary>
+        internal static ScrubResult Joined(ScrubResult words, ScrubResult note)
+        {
+            if (words == null || note == null || words.Findings.Count == 0 || note.Refuse) return note;
+            foreach (ScrubFinding found in words.Findings)
+                for (int i = 0; i < found.Count; i++) Count(note.Findings, found.Rule);
+            note.Changed = true;
+            return note;
+        }
+
         /// <summary>One sentence for the AI and the user: rule names and counts only, never a value. Empty when nothing was changed.</summary>
         public static string Describe(ScrubResult result)
         {

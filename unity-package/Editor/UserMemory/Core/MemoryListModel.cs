@@ -41,6 +41,8 @@ namespace AgenLink.UserMemory
     {
         public string Id, Title, Type;
         public DateTime DeletedAt;
+        /// <summary>Not deleted by the user: its file was damaged, and this is an earlier version that still opens.</summary>
+        public bool Damaged;
     }
 
     /// <summary>
@@ -55,6 +57,8 @@ namespace AgenLink.UserMemory
         public string State = "";
         /// <summary>The store's own plain sentence about its state, when it has one.</summary>
         public string StateDetail = "";
+        /// <summary>Locked only because the key file cannot be read right now. Then nothing is offered that would put the notes out of use.</summary>
+        public bool KeyUnreadNow;
         public bool CanWrite;
         public List<IndexEntry> Entries = new List<IndexEntry>();
         public List<MemoryTrashEntry> Trash = new List<MemoryTrashEntry>();
@@ -304,7 +308,7 @@ namespace AgenLink.UserMemory
         internal const string NoMatch = "Nothing found in titles, summaries and tags.";
         internal const string NothingHere = "No notes here yet.";
         internal const string NothingToReview = "Nothing to review. Notes that an AI saves on its own show up here.";
-        internal const string ReviewTip = "Notes an AI saved on its own. Check them, then press Looks right or delete them.";
+        internal const string ReviewTip = "Notes you have not approved yet. Check them, then press Looks right or delete them.";
         internal const string NothingArchived = "No archived notes.";
         internal const string TrashEmpty = "The trash is empty.";
         internal const string PickANote = "Choose a note to read it.";
@@ -327,9 +331,9 @@ namespace AgenLink.UserMemory
         internal const string EmptyThree = "The notes stay on this PC, encrypted, and you can read, change or delete each one here.";
 
         // The note pane.
-        internal const string UnconfirmedNote = "Unconfirmed. An AI saved this on its own. Press Looks right if it is correct, or delete it.";
+        internal const string UnconfirmedNote = "Unconfirmed. You have not approved this note yet. Press Looks right if it is correct, or delete it.";
         internal const string ArchivedNote = "Archived. The AI does not find this note. Restore it to use it again.";
-        internal const string UnconfirmedArchivedNote = "Unconfirmed. An AI saved this on its own and you have not approved it. Restore it first, then press Looks right if it is correct.";
+        internal const string UnconfirmedArchivedNote = "Unconfirmed. You have not approved this note yet. Restore it first, then press Looks right if it is correct.";
         /// <summary>What pinning does, in the words that are true: the rules go out once, with the AI's first look, not with every message.</summary>
         internal const string PinnedMeans = "Told to the AI once per session, the first time it looks at the project or at your memory.";
         internal const string PinnedNote = "Pinned. " + PinnedMeans;
@@ -385,7 +389,12 @@ namespace AgenLink.UserMemory
 
         // The footer.
         internal const string ThisProject = "This project:";
-        internal const string ModeApplies = "A change applies to AI sessions you start from now on.";
+        internal const string ModeAtOnce = "This works at once, also for an AI that is running.";
+        internal const string ModeNextSession = "Start a new AI session to use it.";
+        internal const string RestoreInterrupted = "The restore was interrupted. The notes restored so far are kept. Choose Restore again with the same file to finish.";
+        internal const string PleaseWait = "Please wait. Agen-Link is still working on the last step.";
+        internal const string LostWithWindows = "This folder is lost when Windows is reinstalled. Copy the file to another drive or a USB stick.";
+        internal const string DraftBack = "Unity reloaded the scripts. Your text is still here and not saved yet.";
         internal const string SharedLine = "Shared git project: yes. Nothing from the memory is written into this project.";
         internal const string SentThisWeek = "Sent to AIs this week: ";
         internal const string StoredIn = "Stored in ";
@@ -697,6 +706,7 @@ namespace AgenLink.UserMemory
         private static string DeletedText(MemoryTrashEntry item, DateTime now)
         {
             string when = DateText(item.DeletedAt, now);
+            if (item.Damaged) return TypeWord(item.Type) + Dot + "file damaged";
             return when.Length == 0 ? TypeWord(item.Type) : TypeWord(item.Type) + Dot + "deleted " + when;
         }
 
@@ -753,6 +763,11 @@ namespace AgenLink.UserMemory
                     break;
                 case MemoryScreen.Locked:
                     text.Title = MemoryTexts.LockedTitle;
+                    if (snapshot.KeyUnreadNow)
+                    {
+                        text.Lines.Add(MemoryStore.KeyNotReadNow);
+                        break;
+                    }
                     text.Lines.Add(detail.Length > 0 ? detail : MemoryTexts.LockedWhy);
                     text.Lines.Add(MemoryTexts.LockedWhatNow);
                     text.Buttons.Add(MemoryActions.RestoreBackup);
@@ -859,6 +874,14 @@ namespace AgenLink.UserMemory
             detail.Id = item.Id;
             detail.Title = TitleOf(item.Title);
             detail.Meta = DeletedText(item, now);
+
+            if (item.Damaged)
+            {
+                string from = DateText(item.DeletedAt, now);
+                detail.Notices.Add("This note's file was damaged and was set aside. Restore brings back the earlier version" + (from.Length > 0 ? " from " + from : "") + ".");
+                if (Writable(snapshot)) detail.Actions.Add(MemoryActions.RestoreFromTrash);
+                return detail;
+            }
 
             string left = "soon";
             if (item.DeletedAt.Year > 1900)
@@ -1133,6 +1156,17 @@ namespace AgenLink.UserMemory
                 footer.Quarantine = snapshot.Quarantined == 1
                     ? "1 file failed its check and was set aside. It is kept in " + where + "."
                     : Number(snapshot.Quarantined) + " files failed their check and were set aside. They are kept in " + where + ".";
+                int back = 0;
+                string title = "";
+                foreach (MemoryTrashEntry item in TrashOf(snapshot))
+                {
+                    if (item == null || !item.Damaged) continue;
+                    back++;
+                    title = item.Title;
+                }
+                if (back == 1) footer.Quarantine += " " + Named(title) + " can be brought back from an earlier version: open Trash.";
+                else if (back > 1) footer.Quarantine += " " + Number(back) + " notes can be brought back from an earlier version: open Trash.";
+                else footer.Quarantine += " If a note is missing, restore a backup to get it back.";
             }
             if (snapshot.State == "Ready" && !snapshot.CanWrite) footer.ReadOnly = MemoryTexts.ReadOnlyLine;
             return footer;
@@ -1174,7 +1208,7 @@ namespace AgenLink.UserMemory
             hash = Mix(hash, snapshot.SwitchedOn ? 1 : 0);
             hash = Mix(hash, snapshot.State);
             hash = Mix(hash, snapshot.StateDetail);
-            hash = Mix(hash, snapshot.CanWrite ? 1 : 0);
+            hash = Mix(hash, (snapshot.CanWrite ? 1 : 0) + (snapshot.KeyUnreadNow ? 2 : 0));
             hash = Mix(hash, snapshot.Shared ? 1 : 0);
             hash = Mix(hash, snapshot.Folder);
             hash = Mix(hash, snapshot.CharsThisWeek);
@@ -1401,13 +1435,13 @@ namespace AgenLink.UserMemory
                 if (NoteTypes.IsValid(edit.Type)) note.Type = edit.Type;
                 note.Tags = Edited(original.Tags, JoinList(original.Tags), edit.Tags, text => SplitList(text, false));
                 note.Triggers = Edited(original.Triggers, JoinLines(original.Triggers), edit.Triggers, SplitLines);
-                note.Scope = Edited(original.Scope, JoinList(original.Scope), edit.AppliesTo, text => SplitList(text, true));
+                note.Scope = Edited(original.Scope, JoinList(original.Scope), edit.AppliesTo, text => SplitList(text, false));   // split at spaces too once it is checked
                 if (approvedAt.HasValue)
                 {
                     if (note.Status == NoteStatus.Candidate) note.Status = NoteStatus.Active;
                     note.Confirmed = approvedAt;
                 }
-                return Check(note);
+                return Check(note, original.Scope == null || JoinList(original.Scope) != (edit.AppliesTo ?? ""));
             }
             catch (Exception)
             {
@@ -1441,11 +1475,16 @@ namespace AgenLink.UserMemory
             }
         }
 
-        private static MemoryEditResult Check(Note note)
+        /// <param name="scopeWasTyped">The words of "where it applies" were typed, so spaces separate them too.</param>
+        private static MemoryEditResult Check(Note note, bool scopeWasTyped = false)
         {
+            ScrubResult words = SecretScrubber.DropBadWords(note);   // before the signs are taken out of them
+            if (words.Refuse) return MemoryEditResult.Bad(SecretScrubber.Describe(words));
+            // Only now: "password:" and the password behind it say nothing once they are two words.
+            if (scopeWasTyped) note.Scope = SplitList(JoinList(note.Scope), true);
             RuleResult rules = NoteRules.Normalize(note);
             if (rules == null || !rules.Ok) return MemoryEditResult.Bad(Reword(rules == null ? null : rules.Problem));
-            ScrubResult scrub = SecretScrubber.ScrubNote(note);
+            ScrubResult scrub = SecretScrubber.Joined(words, SecretScrubber.ScrubNote(note));
             if (scrub == null || scrub.Refuse) return MemoryEditResult.Bad(scrub == null ? SecretScrubber.CouldNotCheck : SecretScrubber.Describe(scrub));
             RuleResult safe = NoteRules.CheckSafe(note);   // last, on the very text that would be stored
             if (safe == null || !safe.Ok) return MemoryEditResult.Bad(safe == null ? null : safe.Problem);
@@ -1515,6 +1554,71 @@ namespace AgenLink.UserMemory
             return name.Length == 0 ? "The note" : "\"" + name + "\"";
         }
 
+        /// <summary>What to add when a backup went into the user's Windows folder, which a clean reinstall removes with the memory. Else empty.</summary>
+        public static string BackupPlace(string file, string profileFolder)
+        {
+            return !string.IsNullOrEmpty(profileFolder) && MemoryFiles.IsInside(file, profileFolder) ? " " + MemoryTexts.LostWithWindows : "";
+        }
+
+        /// <summary>How far a restore is. It says that waiting is right, because it can take minutes.</summary>
+        public static string RestoreProgress(int done, int all)
+        {
+            return "Restoring notes: " + Number(done) + " of " + Number(all) + "." + (all > 100 ? " This can take a few minutes." : "") + " Keep Unity open.";
+        }
+
+        /// <summary>When a new choice for the project counts: a stricter one at once, also for an AI that is running; a wider one from the next session.</summary>
+        public static string ModeChange(string from, string to)
+        {
+            return Width(to) < Width(from) || Width(to) == 0 ? MemoryTexts.ModeAtOnce : MemoryTexts.ModeNextSession;
+        }
+
+        private static int Width(string mode)
+        {
+            return mode == "learn" ? 2 : mode == "use" ? 1 : 0;
+        }
+
+        // ---- a form that a script reload interrupts ------------------------------------------------------------------
+
+        /// <summary>A half-typed form as one text, kept in Unity's memory while the scripts reload. Never written to a file.</summary>
+        public static string DraftText(Note note, MemoryEdit edit)
+        {
+            if (note == null || edit == null) return "";
+            return new JObject
+            {
+                ["isNew"] = note.Id == null, ["note"] = MemoryJson.ParseObject(note.ToJson()),
+                ["title"] = edit.Title, ["when"] = edit.When, ["body"] = edit.Body, ["type"] = edit.Type,
+                ["tags"] = edit.Tags, ["triggers"] = edit.Triggers, ["appliesTo"] = edit.AppliesTo,
+            }.ToString(Formatting.None);
+        }
+
+        /// <summary>The form of <see cref="DraftText"/>. False when the text is not one.</summary>
+        public static bool ReadDraft(string text, out Note note, out MemoryEdit edit)
+        {
+            note = null;
+            edit = null;
+            if (string.IsNullOrEmpty(text)) return false;
+            try
+            {
+                JObject o = MemoryJson.ParseObject(text);
+                var stored = (JObject)o["note"];
+                bool isNew = (bool)o["isNew"];
+                if (isNew) stored["id"] = PlaceholderId;
+                Note read = Note.FromJson(stored.ToString(Formatting.None));
+                if (isNew) read.Id = null;
+                edit = new MemoryEdit
+                {
+                    Title = (string)o["title"] ?? "", When = (string)o["when"] ?? "", Body = (string)o["body"] ?? "", Type = (string)o["type"] ?? NoteTypes.Plain,
+                    Tags = (string)o["tags"] ?? "", Triggers = (string)o["triggers"] ?? "", AppliesTo = (string)o["appliesTo"] ?? "",
+                };
+                note = read;
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
         public static string BackupDone(int notes, long bytes)
         {
             string size = bytes > 0 ? " (" + SizeText(bytes) + ")" : "";
@@ -1525,15 +1629,20 @@ namespace AgenLink.UserMemory
         /// What a restore did. <paramref name="unconfirmed"/> of the added and updated notes wait for the user's
         /// approval; <paramref name="setAside"/> of them, from the user's own backup, broke the rules and are in the archive.
         /// </summary>
-        public static string RestoreDone(int added, int updated, int skipped, int refused, int unconfirmed = 0, int setAside = 0)
+        public static string RestoreDone(int added, int updated, int skipped, int refused, int unconfirmed = 0, int setAside = 0, int inTrash = 0)
         {
-            if (added <= 0 && updated <= 0 && skipped <= 0 && refused <= 0 && setAside <= 0) return "The backup held no notes.";
-            string already = skipped == 1 ? "1 was already here." : Number(skipped) + " were already here.";
+            if (added <= 0 && updated <= 0 && skipped <= 0 && refused <= 0 && setAside <= 0 && inTrash <= 0) return "The backup held no notes.";
+            string already = skipped <= 0 ? "" : skipped == 1 ? "1 was already here." : Number(skipped) + " were already here.";
+            // Deleted notes stay deleted. A user who wants them back has to know where they are.
+            if (inTrash > 0)
+                already += (already.Length > 0 ? " " : "") + (inTrash == 1
+                    ? "1 is in the trash and stayed there. Open Trash to bring it back."
+                    : Number(inTrash) + " are in the trash and stayed there. Open Trash to bring them back.");
             if (added <= 0 && updated <= 0 && refused <= 0 && setAside <= 0) return "Nothing new: " + already;
             var parts = new List<string>();
             if (added > 0) parts.Add(added == 1 ? "1 note added." : Number(added) + " notes added.");
             if (updated > 0) parts.Add(Number(updated) + " updated.");
-            if (skipped > 0) parts.Add(already);
+            if (already.Length > 0) parts.Add(already);
             if (refused > 0) parts.Add(refused == 1 ? "1 was refused because it broke the rules for a note." : Number(refused) + " were refused because they broke the rules for a note.");
             if (unconfirmed > 0) parts.Add(Number(unconfirmed) + " came in unconfirmed. Approve " + (unconfirmed == 1 ? "it" : "them") + " under To review.");
             if (setAside > 0)

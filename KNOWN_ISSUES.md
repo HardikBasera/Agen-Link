@@ -36,7 +36,7 @@ Last reviewed: 2026-12-16.
   GitHub tab's **Commit now**, **Initialize repo** and **Push** check for it. A commit the AI makes by itself is not
   checked.
 - **Gemini in the Terminal view learns about the memory only from the tool descriptions.** Claude and ChatGPT in the
-  Terminal, and all three in the Chat, also get one sentence of instructions about it. So Gemini in the Terminal may
+  Terminal, and all three in the Chat, also get a few sentences of instructions about it. So Gemini in the Terminal may
   use the memory less often. With two projects open it also has the limit described under Terminal below.
 - **After switching the memory on, start a new AI session.** This goes for the main switch in Settings and for the
   project's switch in the Memory tab. Switching off works at once: a running AI is refused, although its tool list still
@@ -45,11 +45,9 @@ Last reviewed: 2026-12-16.
   show the links between notes or the lines at the top of each file as plain text.
 - **The AI tools find the right Unity Editor by a token file and the Editor's process number.** If the Editor crashed,
   Windows gave its number to another of your programs, and a program of another Windows account took the port at that
-  moment, one request could reach that program. Closing and opening the project makes a new token.
+  moment, memory requests could reach that program until you open the project again. That makes a new token.
 - **A password written as an ordinary word can get through.** The filter finds keys, tokens and passwords by their
   shape and by the words around them. Check a saved note in the Memory tab and delete it if needed.
-- After the Editor crashes, a program of another Windows account could receive a memory request if it takes Agen-Link's
-  port at the moment when Windows has given the crashed Editor's process number to another program of yours.
 
 ## Terminal
 

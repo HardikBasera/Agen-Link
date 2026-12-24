@@ -22,7 +22,7 @@ public class MemoryServiceTests
     /// <summary>How every refused save ends: the AI must not put the lesson somewhere else instead.</summary>
     private const string Elsewhere = " Do not save it anywhere else; tell the user.";
     private const string Unconfirmed = " It stays unconfirmed until the user approves it in the Memory tab.";
-    private const string Approved = "The user approved this note. Save the new version as a new note; the user decides which one stays.";
+    private const string Approved = "The user approved this note. Save the new version as a new note, with force; the user decides which one stays.";
 
     /// <summary>"Wraps" a key by turning it around. Nothing is protected; the store only needs the round trip.</summary>
     private sealed class StandIn : IKeyProtector
@@ -389,7 +389,7 @@ public class MemoryServiceTests
         ServiceReply reply = null;
         Assert.DoesNotThrow(() => reply = service.Recall(new RecallRequest { Query = "CS0104" }));
         Assert.IsFalse(reply.Ok);
-        Assert.AreEqual("The memory had a problem. Try again in a moment.", reply.Text);
+        Assert.AreEqual("The memory had a problem. Go on without it.", reply.Text);
         StringAssert.DoesNotContain("zebra", reply.Text);
     }
 
@@ -422,7 +422,7 @@ public class MemoryServiceTests
         CollectionAssert.AreEqual(new[] { note.Id }, reply.Ids);
         CollectionAssert.AreEqual(new[] { note.Body }, reply.Bodies, "the body goes back as it is stored, for the project-notes guard");
         Assert.AreEqual(reply.Text.Length, reply.Chars);
-        CollectionAssert.AreEqual(new[] { note.Id }, _service.RecalledIds);
+        Assert.AreEqual(note.Id, new List<string>(_service.RecalledIds)[0], "after it only the titles that stand beside it");
     }
 
     [Test]
@@ -471,7 +471,7 @@ public class MemoryServiceTests
         CollectionAssert.AreEqual(ids.GetRange(0, 3), reply.Ids);
         StringAssert.EndsWith("\n\nOnly 3 notes can be read at once. Ask again for the others.", reply.Text);
         StringAssert.DoesNotContain(ids[3], reply.Text);
-        Assert.AreEqual(3, _service.RecalledIds.Count);
+        CollectionAssert.IsSubsetOf(ids.GetRange(0, 3), _service.RecalledIds);
 
         StringAssert.DoesNotContain("Only 3", _service.Recall(new RecallRequest { Ids = ids.GetRange(0, 3) }).Text, "three is fine");
     }
@@ -489,7 +489,7 @@ public class MemoryServiceTests
         StringAssert.DoesNotContain("agen_recall with ids", reply.Text);
         CollectionAssert.AreEqual(new[] { note.Id }, reply.Ids);
         Assert.AreEqual(1, reply.Bodies.Count);
-        CollectionAssert.AreEqual(new[] { note.Id }, _service.RecalledIds);
+        Assert.AreEqual(note.Id, new List<string>(_service.RecalledIds)[0], "after it only the titles that stand beside it");
     }
 
     // ---- recall: cards ------------------------------------------------------------------------------------------------
@@ -515,7 +515,7 @@ public class MemoryServiceTests
         CollectionAssert.AreEquivalent(new[] { stick.Id, legacy.Id }, reply.Ids);
         Assert.AreEqual(0, reply.Bodies.Count, "a card holds no body");
         Assert.AreEqual(reply.Text.Length, reply.Chars);
-        Assert.AreEqual(0, _service.RecalledIds.Count, "a card is not the note in full");
+        CollectionAssert.IsSubsetOf(reply.Ids, _service.RecalledIds, "a card holds words of the note");
         StringAssert.DoesNotContain("OnScreenStick", reply.Text);
     }
 
@@ -784,7 +784,7 @@ public class MemoryServiceTests
         Assert.AreEqual(MemoryService.Header + "\n[" + note.Id + "] Qualify UnityEngine.Debug in files that import System.Diagnostics\n"
             + "This session's memory budget is used up. Only ids and titles are shown now.", bySearch.Text);
 
-        Assert.AreEqual(0, _service.RecalledIds.Count, "a title is not the note in full");
+        CollectionAssert.Contains(_service.RecalledIds, note.Id, "a title holds words of the note");
         Assert.AreEqual(0, Uses(note.Id));
 
         ServiceReply justUnder = _service.Recall(new RecallRequest { Ids = L(note.Id), SessionChars = MemoryService.MaxSessionChars - 1 });
@@ -1283,7 +1283,7 @@ public class MemoryServiceTests
         Assert.IsFalse(reply.Ok);
         Assert.IsFalse(reply.Wrote);
         Assert.AreEqual("Similar notes exist: [" + first.Ids[0] + "] Use the new Input System for player input. "
-            + "Update one (action update with its id), or repeat with force if this one is different.", reply.Text);
+            + "Update [" + first.Ids[0] + "] (action update with its id), or repeat with force if this one is different.", reply.Text);
         CollectionAssert.AreEqual(first.Ids, reply.Ids);
         Assert.AreEqual(1, _store.Entries().Count);
 
@@ -1303,8 +1303,8 @@ public class MemoryServiceTests
 
         string first = "[" + one.Id + "] Use the new Input System for player input";
         string second = "[" + two.Id + "] Use the new Input System for player input.";
-        string end = ". Update one (action update with its id), or repeat with force if this one is different.";
-        CollectionAssert.Contains(new[] { "Similar notes exist: " + first + "; " + second + end, "Similar notes exist: " + second + "; " + first + end }, reply.Text,
+        string start = "The user approved similar notes: ", end = ". If yours says something new, repeat with force; the user decides which one stays.";
+        CollectionAssert.Contains(new[] { start + first + "; " + second + end, start + second + "; " + first + end }, reply.Text,
             "both are named, with a semicolon between them");
         Assert.IsFalse(reply.Ok);
         Assert.IsFalse(reply.Wrote);
@@ -1654,7 +1654,7 @@ public class MemoryServiceTests
                 ServiceReply reply = _service.Remember(change);
                 Assert.IsFalse(reply.Ok);
                 Assert.IsFalse(reply.Wrote);
-                Assert.AreEqual("The user approved this note. Save the new version as a new note; the user decides which one stays.", reply.Text);
+                Assert.AreEqual("The user approved this note. Save the new version as a new note, with force; the user decides which one stays.", reply.Text);
             }
             Assert.AreEqual(before, _store.Read(id).ToJson(), "trusted text is never rewritten by an AI, and never un-approved by an edit");
         }
@@ -1877,7 +1877,7 @@ public class MemoryServiceTests
         ServiceReply reply = _service.Remember(again);
         Assert.IsFalse(reply.Ok);
         Assert.IsFalse(reply.Wrote);
-        StringAssert.StartsWith("Similar notes exist: [" + note.Id + "]", reply.Text);
+        StringAssert.StartsWith("The user approved a similar note: [" + note.Id + "]", reply.Text);
 
         again.Type = NoteTypes.Technique;
         Assert.IsTrue(_service.Remember(again).Wrote, "another type is another note");
@@ -1974,7 +1974,7 @@ public class MemoryServiceTests
         CollectionAssert.AreEqual(new[] { "A note from your memory may apply: [" + note.Id + "] Qualify UnityEngine.Debug in files that import System.Diagnostics" }, reply.Lines);
         CollectionAssert.AreEqual(new[] { note.Id }, reply.Ids);
         Assert.AreEqual(1, Recurrences(note.Id), "the mistake came back once");
-        Assert.AreEqual(0, _service.RecalledIds.Count);
+        CollectionAssert.AreEqual(new[] { note.Id }, _service.RecalledIds, "its title went out, so a commit is checked for it");
     }
 
     [Test]
@@ -2089,7 +2089,7 @@ public class MemoryServiceTests
         Seed(NoteTypes.Style, "Comments in plain English", "", "", n => n.Pinned = true);
 
         CollectionAssert.AreEqual(new[] { "Never save the scene without asking", "Comments in plain English" }, _service.Pinned());
-        Assert.AreEqual(0, _service.RecalledIds.Count);
+        Assert.AreEqual(2, _service.RecalledIds.Count, "a commit is checked for them");
     }
 
     [Test]
@@ -2148,7 +2148,7 @@ public class MemoryServiceTests
         SeedCs0104();
         Assert.AreEqual("No notes match. No need to search again for this task.", Search("volumetric clouds raymarching").Text);
         Assert.AreEqual("The memory is busy. Go on without it.", MemoryService.WhenRecallFails(new MemoryBusyException("The memory is busy.")));
-        Assert.AreEqual("The memory had a problem. Try again in a moment.", MemoryService.WhenRecallFails(new InvalidOperationException("a piece of a note")));
+        Assert.AreEqual("The memory had a problem. Go on without it.", MemoryService.WhenRecallFails(new InvalidOperationException("a piece of a note")));
     }
 
     [Test]
@@ -2366,7 +2366,8 @@ public class MemoryServiceTests
         Assert.AreEqual(none.Text.Length, none.Chars);
         Assert.AreEqual(MemoryService.NoMatch, _service.Recall(new RecallRequest { Query = "volumetric clouds raymarching", Session = "s2" }).Text);
         StringAssert.EndsWith("Search with a few words about your task." + block, _service.Recall(new RecallRequest { Session = "s3" }).Text);
-        CollectionAssert.AreEqual(new[] { hit.Id }, _service.RecalledIds, "a title in the block is not a note in full");
+        CollectionAssert.Contains(_service.RecalledIds, hit.Id);
+        Assert.AreEqual(6, _service.RecalledIds.Count, "the titles in the block count as well");
     }
 
     [Test]
@@ -2431,7 +2432,7 @@ public class MemoryServiceTests
             _service.Recall(new RecallRequest { Type = "style", Session = "z", Limit = 3 }).Ids);
         Assert.AreEqual(8, _service.Recall(new RecallRequest { Type = "style", Session = "z", Limit = 500 }).Ids.Count);
         CollectionAssert.DoesNotContain(second.Ids, guessed.Id);
-        Assert.AreEqual(0, _service.RecalledIds.Count, "a card is not a note in full");
+        CollectionAssert.IsSubsetOf(second.Ids, _service.RecalledIds, "a card holds words of the note");
     }
 
     [Test]
@@ -2489,8 +2490,10 @@ public class MemoryServiceTests
         const string nothing = "volumetric clouds raymarching";
 
         // The rules went out with the project info: the first lookup does not repeat them.
-        CollectionAssert.AreEqual(new[] { "Never save the scene without asking" }, _service.Pinned("s1"));
-        Assert.AreEqual(MemoryService.NoMatch + "\n\nAlways for this user:\n- Comments in plain English", _service.Recall(new RecallRequest { Query = nothing, Session = "s1" }).Text);
+        var given = new List<string>();
+        CollectionAssert.AreEqual(new[] { "Never save the scene without asking" }, _service.Pinned("s1", given));
+        Assert.AreEqual(MemoryService.NoMatch + "\n\nAlways for this user:\n- Comments in plain English",
+            _service.Recall(new RecallRequest { Query = nothing, Session = "s1", PinnedIds = given }).Text);
         Assert.AreEqual(0, _service.Pinned("s1").Count, "nothing more once the block has been sent");
 
         // The lookup came first: it carries the pinned rule, and asking for the rules afterwards gives nothing.
@@ -2569,18 +2572,20 @@ public class MemoryServiceTests
     {
         SeedPinned(5);
         Assert.AreEqual("12", RulesIn(_service.Recall(new RecallRequest { Query = Nothing, Session = "s1" }).Text));
-        List<string> rest = _service.Pinned("s1");
+        var given = new List<string>();
+        List<string> rest = _service.Pinned("s1", given);
         Assert.AreEqual("345", RulesIn("- " + string.Join("\n- ", rest.ToArray())), "the rest, and not the two again");
+        Assert.AreEqual(MemoryService.NoMatch, _service.Recall(new RecallRequest { Query = Nothing, Session = "s1", PinnedIds = given }).Text);
         Assert.AreEqual(0, _service.Pinned("s1").Count);
-        Assert.AreEqual(MemoryService.NoMatch, _service.Recall(new RecallRequest { Query = Nothing, Session = "s1" }).Text);
     }
 
     [Test]
     public void Pinned_MoreThanFiveRulesAllArrive()
     {
         SeedPinned(7, 20);
-        Assert.AreEqual("12345", RulesIn("- " + string.Join("\n- ", _service.Pinned("s1").ToArray())));
-        Assert.AreEqual("67", RulesIn(_service.Recall(new RecallRequest { Query = Nothing, Session = "s1" }).Text));
+        var given = new List<string>();
+        Assert.AreEqual("12345", RulesIn("- " + string.Join("\n- ", _service.Pinned("s1", given).ToArray())));
+        Assert.AreEqual("67", RulesIn(_service.Recall(new RecallRequest { Query = Nothing, Session = "s1", PinnedIds = given }).Text));
         Assert.AreEqual(0, _service.Pinned("s1").Count);
 
         // The same by the prefix: what went out there counts as told.
@@ -2648,8 +2653,8 @@ public class MemoryServiceTests
         foreach (Thread thread in threads) thread.Join();
 
         Assert.IsNull(failure);
-        Assert.LessOrEqual(blocks, 1, "one first lookup, however many ask at once");
-        Assert.IsTrue((blocks == 1) != (rules > 0), "the rule reached the session one way or the other, never both: block " + blocks + ", rules " + rules);
+        // Nobody said that a rule given by memory_pinned was shown, so the block has to carry it.
+        Assert.AreEqual(1, blocks, "one first lookup, however many ask at once; rules " + rules);
     }
 
     // ---- the ids for the commit guard ----------------------------------------------------------------------------------

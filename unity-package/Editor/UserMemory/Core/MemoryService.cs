@@ -40,6 +40,12 @@ namespace AgenLink.UserMemory
         public int Limit;
         /// <summary>How many characters of the memory this AI session has been given so far.</summary>
         public int SessionChars;
+        /// <summary>How many characters of pinned rules the caller itself has shown to this session, this answer's included.</summary>
+        public int RuleChars;
+        /// <summary>How many characters the caller puts in front of this answer. They count as a part of it.</summary>
+        public int ReservedChars;
+        /// <summary>The pinned rules the caller has shown to this session: only it knows whether an answer really arrived. May be null.</summary>
+        public List<string> PinnedIds;
         public bool IncludePinned;
     }
 
@@ -127,7 +133,7 @@ namespace AgenLink.UserMemory
         internal const string GoOn = " Go on without it.";
         internal const string NotElsewhere = " Do not save it anywhere else; tell the user.";
         internal const string StandingStart = "Always for this user:";
-        internal const string ApprovedByUser = "The user approved this note. Save the new version as a new note; the user decides which one stays.";
+        internal const string ApprovedByUser = "The user approved this note. Save the new version as a new note, with force; the user decides which one stays.";
         internal const string StaysUnconfirmed = " It stays unconfirmed until the user approves it in the Memory tab.";
         /// <summary>How many AI sessions are remembered, how many standing rules ride on a first lookup and in how many characters, and how many recalled ids are kept.</summary>
         internal const int MaxSessions = 64, MaxStanding = 5, MaxStandingChars = 600, MaxRecalledIds = 4000;
@@ -137,7 +143,7 @@ namespace AgenLink.UserMemory
         internal const string BudgetUsedUp = "This session's memory budget is used up. Only ids and titles are shown now.";
         internal const string TooManyIds = "Only 3 notes can be read at once. Ask again for the others.";
         internal const string UnknownType = "The type is not known. Use one of: style, workflow, mistake, technique, note.";
-        internal const string RecallProblem = "The memory had a problem. Try again in a moment.";
+        internal const string RecallProblem = "The memory had a problem.";
         internal const string UseOnly = "This project uses the memory without adding to it.";
         internal const string EnoughForOneSession = "That is enough notes for one session. Tell the user what else is worth keeping.";
         internal const string HadAProblem = "The memory had a problem. Nothing was saved.";
@@ -168,7 +174,7 @@ namespace AgenLink.UserMemory
         internal Action BetweenReadAndWrite;
 
         private readonly object _gate = new object();
-        /// <summary>Guarded by _gate. The ids of the notes that were given in full, in the order of their first time.</summary>
+        /// <summary>Guarded by _gate. The ids of the notes an AI was given words of, in the order of their first time.</summary>
         private readonly List<string> _recalled = new List<string>();
         private readonly HashSet<string> _recalledSet = new HashSet<string>(StringComparer.Ordinal);
         /// <summary>Guarded by _gate. Note id to the revision that is known to have been through the current scrubber rules.</summary>
@@ -185,7 +191,8 @@ namespace AgenLink.UserMemory
         }
 
         /// <summary>
-        /// The ids of the notes this service gave to an AI in full since it was made. Ids only, never text. Agen-Link's
+        /// The ids of the notes an AI was given words of since this service was made: in full, as a card, as a rule, as a
+        /// hint or by title. Ids only, never text. Agen-Link's
         /// own Commit button uses it to check that no recalled note ends up in a commit.
         /// </summary>
         public IReadOnlyCollection<string> RecalledIds
@@ -298,10 +305,10 @@ namespace AgenLink.UserMemory
             }
         }
 
-        /// <summary>The sentence for a lookup that failed. A busy memory is no reason to ask again: the AI goes on without it.</summary>
+        /// <summary>The sentence for a lookup that failed. That is no reason to ask again: the AI goes on without the memory.</summary>
         internal static string WhenRecallFails(Exception error)
         {
-            return Plain(error, RecallProblem) + (error is MemoryBusyException ? GoOn : "");
+            return Plain(error, RecallProblem) + GoOn;
         }
 
         // ---- recall ---------------------------------------------------------------------------------------------------
@@ -335,7 +342,9 @@ namespace AgenLink.UserMemory
                 Session session = SessionFor(SessionOf(request.Session));
                 int used;
                 lock (_gate) used = Math.Max(request.SessionChars, session.Chars);
-                bool budgetLeft = used < MaxSessionChars;
+                bool budgetLeft = (long)used + Math.Max(0, request.RuleChars) < MaxSessionChars;
+                // What the caller puts in front takes its room from this answer. Never more than half of it.
+                int full = MaxResultChars - Math.Max(0, Math.Min(request.ReservedChars, MaxResultChars / 2));
 
                 Found found;
                 string text;
@@ -345,6 +354,9 @@ namespace AgenLink.UserMemory
                 {
                     // The notes this answer shows already. The standing rules below do not name them a second time.
                     var shown = new HashSet<string>(StringComparer.Ordinal);
+                    if (request.PinnedIds != null)
+                        for (int i = 0; i < request.PinnedIds.Count && i < MaxPinned; i++)
+                            if (Note.IsValidId(request.PinnedIds[i])) session.Pinned.Add(request.PinnedIds[i]);
                     string prefix = "";
                     if (request.IncludePinned)
                     {
@@ -354,6 +366,7 @@ namespace AgenLink.UserMemory
                         {
                             prefix = PinnedStart + "\n- " + string.Join("\n- ", rules.ToArray()) + "\n\n";
                             shown.UnionWith(ruleIds);
+                            Handed(ruleIds);
                         }
                     }
 
@@ -363,7 +376,7 @@ namespace AgenLink.UserMemory
                     bool first = !session.Looked && (request.SessionChars <= 0 || session.WasFull);
                     bool rides = budgetLeft && (first || session.PinnedLeft);
                     // The room for the pinned rules is taken before the result is fitted: a full result must not push out a rule.
-                    int room = MaxResultChars - prefix.Length - (rides ? RoomForPinned(entries, actor, shown, session.Pinned) : 0);
+                    int room = full - prefix.Length - (rides ? RoomForPinned(entries, actor, shown, session.Pinned) : 0);
 
                     List<string> asked = CleanIds(request.Ids);
                     bool hasQuery = !string.IsNullOrWhiteSpace(request.Query), hasType = Word(request.Type).Length > 0;
@@ -384,7 +397,7 @@ namespace AgenLink.UserMemory
                         if (rides)
                         {
                             bool noRoom;
-                            string rules = Standing(entries, actor, shown, session, !first, MaxResultChars - text.Length - 2, out noRoom);
+                            string rules = Standing(entries, actor, shown, session, !first, full - text.Length - 2, out noRoom);
                             if (rules != null)
                             {
                                 text += "\n\n" + rules;
@@ -402,13 +415,14 @@ namespace AgenLink.UserMemory
                     }
                 }
 
-                if (text.Length > MaxResultChars) text = Cut(text, MaxResultChars);
+                if (text.Length > full) text = Cut(text, full);
                 reply.Ok = found.Ok;
                 reply.Text = text;
                 reply.Ids.AddRange(found.Ids);
                 reply.Bodies.AddRange(found.Bodies);
                 if (fromMemory) reply.Chars = text.Length;
                 lock (_gate) session.Chars = (int)Math.Min(int.MaxValue, (long)session.Chars + reply.Chars);
+                Handed(found.Ids);
                 Served(found.FullIds, reply.Chars);
                 return reply;
             }
@@ -480,6 +494,7 @@ namespace AgenLink.UserMemory
                         session.Heard.Add(rule.Id);
                         if (rule.Pinned) session.Pinned.Add(rule.Id);
                     }
+                    Handed(rules.ConvertAll(rule => rule.Id));
                     return sb.ToString();
                 }
                 titles.RemoveAt(titles.Count - 1);
@@ -699,7 +714,8 @@ namespace AgenLink.UserMemory
         private Found InFull(List<Note> notes, List<IndexEntry> noteEntries, IReadOnlyList<IndexEntry> entries, string actor, int room, string lastLine)
         {
             var blocks = new List<string>();
-            for (int i = 0; i < notes.Count; i++) blocks.Add(FullBlock(notes[i], noteEntries[i], entries, actor));
+            var named = new List<string>();
+            for (int i = 0; i < notes.Count; i++) blocks.Add(FullBlock(notes[i], noteEntries[i], entries, actor, named));
 
             int kept;
             string text = Fit(blocks, "\n\n", room, k => DidNotFit(notes, k), lastLine, out kept);
@@ -711,6 +727,8 @@ namespace AgenLink.UserMemory
                 found.FullIds.Add(notes[i].Id);
                 found.Bodies.Add(notes[i].Body ?? "");
             }
+            Handed(found.Ids);
+            Handed(named);
             return found;
         }
 
@@ -787,7 +805,8 @@ namespace AgenLink.UserMemory
         /// One note as the AI reads it: "[id] type · Title", "When: summary", the body, one line of facts, and the related
         /// notes. A line with nothing to say is left out.
         /// </summary>
-        private string FullBlock(Note note, IndexEntry entry, IReadOnlyList<IndexEntry> entries, string actor)
+        /// <param name="named">Gets the ids of the related notes, whose titles are in the text.</param>
+        private string FullBlock(Note note, IndexEntry entry, IReadOnlyList<IndexEntry> entries, string actor, List<string> named)
         {
             var sb = new StringBuilder(256);
             sb.Append('[').Append(note.Id).Append("] ").Append(OneLine(note.Type)).Append(Dot).Append(OneLine(note.Title));
@@ -810,7 +829,9 @@ namespace AgenLink.UserMemory
             foreach (IndexEntry other in SearchEngine.Related(entries, entry, MaxRelated))
             {
                 IndexEntry shown = Shown(other, actor);
-                if (shown != null) related.Add("[" + shown.Id + "] " + OneLine(shown.Title));
+                if (shown == null) continue;
+                related.Add("[" + shown.Id + "] " + OneLine(shown.Title));
+                named.Add(shown.Id);
             }
             if (related.Count > 0) sb.Append("\nRelated: ").Append(string.Join("; ", related.ToArray()));
             return sb.ToString();
@@ -869,20 +890,27 @@ namespace AgenLink.UserMemory
                 : Number(ids.Count) + " more notes did not fit: " + list + ". Ask for them again by id.";
         }
 
-        /// <summary>Remembers which notes went out in full and counts the use. A counter that fails never costs the answer.</summary>
+        /// <summary>
+        /// Remembers which notes an AI was given words of: in full, as a card, as a rule, as a hint or by title. A title or
+        /// a summary can be copied into a file as well as a body can, so the check before a commit looks for all of them.
+        /// </summary>
+        private void Handed(IEnumerable<string> ids)
+        {
+            lock (_gate)
+                foreach (string id in ids)
+                {
+                    if (id == null || !_recalledSet.Add(id)) continue;
+                    _recalled.Add(id);
+                    if (_recalled.Count <= MaxRecalledIds) continue;
+                    // Never reached with a real memory (it holds fewer notes). The newest ids are the ones to keep.
+                    _recalledSet.Remove(_recalled[0]);
+                    _recalled.RemoveAt(0);
+                }
+        }
+
+        /// <summary>Counts the use of the notes that went out in full. A counter that fails never costs the answer.</summary>
         private void Served(List<string> fullIds, int chars)
         {
-            if (fullIds.Count > 0)
-                lock (_gate)
-                    foreach (string id in fullIds)
-                    {
-                        if (!_recalledSet.Add(id)) continue;
-                        _recalled.Add(id);
-                        if (_recalled.Count <= MaxRecalledIds) continue;
-                        // Never reached with a real memory (it holds fewer notes). The newest ids are the ones to keep.
-                        _recalledSet.Remove(_recalled[0]);
-                        _recalled.RemoveAt(0);
-                    }
             if (chars <= 0) return;
             try
             {
@@ -1093,16 +1121,24 @@ namespace AgenLink.UserMemory
             if (!request.Force)
             {
                 var alike = new List<string>();
+                // An AI may only change a note nobody approved yet. Sent to an approved one, it would come back with a
+                // refusal, save again and be sent there once more.
+                string open = null;
                 foreach (IndexEntry similar in SearchEngine.Similar(entries, note.Title, note.Summary, 3, note.Triggers, note.Type))
                 {
                     IndexEntry shown = Shown(similar, actor);
                     if (shown == null) continue;
                     alike.Add("[" + shown.Id + "] " + OneLine(shown.Title));
                     reply.Ids.Add(shown.Id);
+                    if (open == null && !similar.Pinned && similar.Status == NoteStatus.Candidate) open = shown.Id;
                 }
+                Handed(reply.Ids);
+                string names = string.Join("; ", alike.ToArray());
+                if (open != null)
+                    return Say(reply, false, "Similar notes exist: " + names + ". Update [" + open + "] (action update with its id), or repeat with force if this one is different.");
                 if (alike.Count > 0)
-                    return Say(reply, false, "Similar notes exist: " + string.Join("; ", alike.ToArray())
-                        + ". Update one (action update with its id), or repeat with force if this one is different.");
+                    return Say(reply, false, (alike.Count == 1 ? "The user approved a similar note: " : "The user approved similar notes: ") + names
+                        + ". If yours says something new, repeat with force; the user decides which one stays.");
             }
 
             if (BetweenReadAndWrite != null) BetweenReadAndWrite();
@@ -1177,6 +1213,10 @@ namespace AgenLink.UserMemory
             DropProjectPath(note.Tags, context.ProjectFolder);
             DropProjectPath(note.Scope, context.ProjectFolder);
 
+            // The same for a tag or a scope word with a secret or personal data in it.
+            ScrubResult words = SecretScrubber.DropBadWords(note);
+            if (words.Refuse) return OrProblem(SecretScrubber.Describe(words));
+
             RuleResult shape = NoteRules.Normalize(note);
             if (!shape.Ok) return OrProblem(shape.Problem);
 
@@ -1184,7 +1224,9 @@ namespace AgenLink.UserMemory
             if (scrub == null) return SecretScrubber.CouldNotCheck;
             if (scrub.Refuse) return OrProblem(SecretScrubber.Describe(scrub));
             // "[removed: password]" can be longer than the password was. A note over its limits is never stored.
-            if (scrub.Changed && !NoteRules.Normalize(note).Ok) return SecretLeftNoRoom;
+            bool changed = scrub.Changed;
+            scrub = SecretScrubber.Joined(words, scrub);
+            if (changed && !NoteRules.Normalize(note).Ok) return SecretLeftNoRoom;
 
             RuleResult safe = NoteRules.CheckSafe(note);
             return safe.Ok ? null : OrProblem(safe.Problem);
@@ -1352,6 +1394,7 @@ namespace AgenLink.UserMemory
                     {
                     }
                 }
+                Handed(reply.Ids);
                 return reply;
             }
             catch (Exception)
@@ -1362,11 +1405,14 @@ namespace AgenLink.UserMemory
 
         /// <summary>The titles of the notes the user pinned as "always tell the AI": at most 5, each at most 200 characters. Empty when the memory is off or not ready.</summary>
         /// <param name="session">
-        /// The AI session that asks. What it is told here is not repeated by its first lookup, and once that lookup has
-        /// carried the standing rules this gives nothing: a session hears each rule once. A caller without a name
-        /// always gets the rules: it cannot be told apart from the next one, and a pinned rule must not get lost.
+        /// The AI session that asks. Once its first lookup has carried the standing rules this gives only what is still
+        /// missing. What is given here does NOT count as told: the answer may come too late to be shown. The caller says
+        /// with <see cref="RecallRequest.PinnedIds"/> what the AI really saw, and only then it is not repeated. A caller
+        /// without a name always gets the rules: it cannot be told apart from the next one, and a pinned rule must not
+        /// get lost.
         /// </param>
-        public List<string> Pinned(string session = null)
+        /// <param name="givenIds">Gets the id of each title, in the same order. May be null.</param>
+        public List<string> Pinned(string session = null, List<string> givenIds = null)
         {
             try
             {
@@ -1383,7 +1429,8 @@ namespace AgenLink.UserMemory
                     // Before the first lookup a session may ask twice and gets the rules twice, the ones it has not heard
                     // first. After it, only what is still missing.
                     List<string> titles = PinnedTitles(_store.Entries(), Actor(context), ids, named ? asking.Pinned : null, named && asking.Told);
-                    if (named) asking.Pinned.UnionWith(ids);
+                    Handed(ids);
+                    if (givenIds != null) givenIds.AddRange(ids);
                     return titles;
                 }
             }
@@ -1453,12 +1500,12 @@ namespace AgenLink.UserMemory
             return mode == ModeUse ? ModeUse : ModeOff;
         }
 
-        private static string WhyNotReady(StoreState state)
+        private string WhyNotReady(StoreState state)
         {
             switch (state)
             {
                 case StoreState.Locked: return IsLocked;
-                case StoreState.Unavailable: return NeedsWindows;
+                case StoreState.Unavailable: return _store.FolderAway ? MemoryStore.FolderAwayText : NeedsWindows;
                 case StoreState.Newer: return MadeByNewer;
                 default: return null;
             }

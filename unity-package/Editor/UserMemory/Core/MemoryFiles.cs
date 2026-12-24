@@ -67,6 +67,9 @@ namespace AgenLink.UserMemory
         private const int ERROR_FILE_NOT_FOUND = 2;
         private const int ERROR_PATH_NOT_FOUND = 3;
         private const int ERROR_ACCESS_DENIED = 5;
+        private const int ERROR_WRITE_PROTECT = 19;
+        private const int ERROR_HANDLE_DISK_FULL = 39;
+        private const int ERROR_DISK_FULL = 112;
         private const int ERROR_SHARING_VIOLATION = 32;
         private const int ERROR_LOCK_VIOLATION = 33;
         private const int ERROR_FILE_EXISTS = 80;
@@ -169,13 +172,26 @@ namespace AgenLink.UserMemory
             }
         }
 
+        /// <summary>What the user can do about a write that failed for a reason they can mend, or null.</summary>
+        internal static string WhySaveFailed(int error)
+        {
+            switch (error)
+            {
+                case ERROR_HANDLE_DISK_FULL:
+                case ERROR_DISK_FULL: return "Could not save. The disk is full. Free some space, then save again.";
+                case ERROR_ACCESS_DENIED:
+                case ERROR_WRITE_PROTECT: return "Could not save. Windows does not allow writing to the memory's folder.";
+                default: return null;
+            }
+        }
+
         /// <summary>
         /// A failure to save that is not "the file is already there". Only <see cref="AlreadyThere"/> may carry
         /// <see cref="AlreadyThereHResult"/>, whatever number the system gave for something else.
         /// </summary>
         private static IOException CouldNotSave(string name, int error, int hresult)
         {
-            return new IOException("Could not save " + name + Code(error) + ".", hresult == AlreadyThereHResult ? HResultOf(UnknownError) : hresult);
+            return new IOException(WhySaveFailed(error) ?? "Could not save " + name + Code(error) + ".", hresult == AlreadyThereHResult ? HResultOf(UnknownError) : hresult);
         }
 
         private static void PutInPlace(string temp, string target, string name, bool replace, int retries)
@@ -383,7 +399,8 @@ namespace AgenLink.UserMemory
         /// Not fair either: there is no queue. Whoever asks at the right moment gets it, so a thread that takes the
         /// lock again and again without a pause can keep the others waiting until they time out.
         /// </summary>
-        public static IDisposable Lock(string lockPath, int timeoutMs = 3000)
+        /// <param name="giveUp">Asked before every wait. True ends the waiting at once, as if the time were over.</param>
+        public static IDisposable Lock(string lockPath, int timeoutMs = 3000, Func<bool> giveUp = null)
         {
             string full = FileToChange(lockPath, nameof(lockPath));
             var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -410,7 +427,7 @@ namespace AgenLink.UserMemory
                 }
 
                 // The waits asked for are counted as well as the clock, so a test that does not really wait still ends.
-                if (waited >= timeoutMs || watch.ElapsedMilliseconds >= timeoutMs) throw new MemoryBusyException(BusyMessage);
+                if (waited >= timeoutMs || watch.ElapsedMilliseconds >= timeoutMs || (giveUp != null && giveUp())) throw new MemoryBusyException(BusyMessage);
                 int wait = LockWaitMinMs + UpTo(LockWaitMaxMs - LockWaitMinMs);
                 Wait(wait);
                 waited += wait;

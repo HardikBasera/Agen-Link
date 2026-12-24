@@ -118,6 +118,7 @@ namespace AgenLink
 
         private void OnDisable()
         {
+            _memory?.KeepDraft(); // a half-typed note survives a recompile
             _chat?.Detach(); // its helper keeps running too, so a recompile can't interrupt a reply
             // Drop the terminal socket but DO NOT stop the host — it must survive reloads/closes.
             _termClient?.Disconnect();
@@ -164,6 +165,7 @@ namespace AgenLink
         /// </summary>
         private void SyncMemory()
         {
+            UserMemory.UserMemoryHost.LookAtPipeline();
             bool show = _tab == MemoryTab;
             if (_memory == null)
             {

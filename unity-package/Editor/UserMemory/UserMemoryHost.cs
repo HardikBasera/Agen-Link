@@ -47,8 +47,40 @@ namespace AgenLink.UserMemory
         /// <summary>How long it then waits for another Editor that holds the store, to write the use counters.</summary>
         internal const int CloseLockMs = 200;
 
-        /// <summary>The most note ids kept for the commit guard. A session recalls a handful; the newest are kept.</summary>
-        internal const int MostRecalledIds = 200;
+        /// <summary>
+        /// The most note ids kept for the commit guard; the newest are kept. Every line of a list counts, not only notes
+        /// given in full, so a long session names a few hundred.
+        /// </summary>
+        internal const int MostRecalledIds = 1000;
+
+        /// <summary>
+        /// Work of the Memory tab off the UI thread, counted like a request, so that a script reload waits a moment for a
+        /// change that is being written.
+        /// </summary>
+        internal static void RunCounted(Action work)
+        {
+            Interlocked.Increment(ref _running);
+            try
+            {
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    try { work(); }
+                    finally { Interlocked.Decrement(ref _running); }
+                });
+            }
+            catch (Exception)
+            {
+                Interlocked.Decrement(ref _running);
+                throw;
+            }
+        }
+
+        /// <summary>Unity says nothing when the render pipeline is switched, so the open window compares. UI thread.</summary>
+        internal static void LookAtPipeline()
+        {
+            MemoryContext context = Context;
+            if (context != null && context.Pipeline != PipelineWord(PipelineTypeName())) RefreshContext();
+        }
 
         /// <summary>Whether the open project is a shared git project is looked up at most this often.</summary>
         internal const int SharedRefreshSeconds = 60;

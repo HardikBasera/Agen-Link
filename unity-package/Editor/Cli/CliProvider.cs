@@ -63,13 +63,13 @@ namespace AgenLink.Cli
         /// </summary>
         public const string MemoryPrompt =
             "This user has a private game-dev memory. Before a new kind of task, but not for simple editor operations, " +
-            "and when an error repeats, call agen_recall with a few words about it. When the user corrects you or states a lasting preference, save it with agen_remember. " +
+            "and when an error repeats, call agen_recall with a few words. When the user corrects you or states a lasting preference, save it with agen_remember. " +
             "Never copy memory notes into project files.";
 
         /// <summary>The same for a project that reads the memory without adding to it (MEMORY_INSTRUCTIONS_USE).</summary>
         public const string MemoryPromptUseOnly =
             "This user has a private game-dev memory. Before a new kind of task, but not for simple editor operations, " +
-            "and when an error repeats, call agen_recall with a few words about it. Never copy memory notes into project files.";
+            "and when an error repeats, call agen_recall with a few words. Never copy memory notes into project files.";
 
         /// <summary>
         /// <see cref="SystemPrompt"/> for a session that starts now: with the memory sentence while the personal memory

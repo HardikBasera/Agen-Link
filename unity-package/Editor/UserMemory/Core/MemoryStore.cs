@@ -291,6 +291,39 @@ namespace AgenLink.UserMemory
             }
         }
 
+        /// <summary>
+        /// The id of this memory (32 hex digits), or an empty text while there is none or it cannot be opened. It is no
+        /// secret: it only tells two memories apart.
+        /// </summary>
+        public string StoreId
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    Enter(true);
+                    if (_keyring == null) return "";
+                    var hex = new StringBuilder(2 * _keyring.StoreId.Length);
+                    foreach (byte b in _keyring.StoreId) hex.Append(b.ToString("x2", CultureInfo.InvariantCulture));
+                    return hex.ToString();
+                }
+            }
+        }
+
+        /// <summary>
+        /// Shows that this very memory made some data (see <see cref="MemoryKeys.OriginProof"/>), or null while the memory
+        /// is not open.
+        /// </summary>
+        public byte[] OriginProof(byte[] data)
+        {
+            if (data == null) throw new ArgumentNullException(nameof(data));
+            lock (_gate)
+            {
+                Enter(true);
+                return _keyring == null ? null : _keyring.Keys.OriginProof(data);
+            }
+        }
+
         private string KeyPath { get { return Path.Combine(_folder, "keyring.alk"); } }
         private string IndexPath { get { return Path.Combine(_folder, "index" + Extension); } }
         private string ActivityPath { get { return Path.Combine(_folder, "activity" + Extension); } }

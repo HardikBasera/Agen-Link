@@ -53,9 +53,10 @@ export const memoryTools: ToolDef[] = [
   {
     name: "agen_memory_append",
     description:
-      "Append a durable note to the SHARED project memory (read by both the Claude and Antigravity CLIs working " +
+      "Append a durable note to the SHARED project notes (read by both the Claude and Antigravity CLIs working " +
       "in this Unity project). Use it for architecture decisions, gotchas, where a system lives, conventions — " +
-      "anything the other CLI should not have to rediscover. Keep each note focused.",
+      "anything the other CLI should not have to rediscover. Keep each note focused. Never put the user's private " +
+      "memory here.",
     schema: {
       text: z.string().min(1).describe("The note to remember (a focused fact or decision)."),
       tags: z.array(z.string()).optional().describe("Optional keywords to aid later search."),
@@ -78,7 +79,7 @@ export const memoryTools: ToolDef[] = [
   {
     name: "agen_memory_search",
     description:
-      "Search the SHARED project memory BEFORE scanning the project. Returns notes (from either CLI) whose " +
+      "Search the SHARED project notes BEFORE scanning the project. Returns notes (from either CLI) whose " +
       "text/tags/scope match the query terms, most relevant first. Call this early to reuse prior understanding.",
     schema: {
       query: z.string().min(1).describe("Keywords to search for."),
@@ -107,7 +108,7 @@ export const memoryTools: ToolDef[] = [
   },
   {
     name: "agen_memory_list",
-    description: "List the most recent SHARED project memory notes (newest first), optionally filtered by scope.",
+    description: "List the most recent SHARED project notes (newest first), optionally filtered by scope.",
     schema: {
       limit: z.number().int().positive().max(200).optional().describe("Max results (default 30)."),
       scope: z.string().optional().describe("Restrict to this scope."),

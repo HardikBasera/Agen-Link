@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { agenLinkRequest } from "./agenLinkClient.js";
 import { memoryTools } from "./memory.js";
+import { addUserMemory } from "./userMemory.js";
 /**
  * The MCP tools exposed to Claude. Each forwards a command to the live Unity Editor over the TCP bridge.
  * These deliberately cover only what the filesystem CANNOT give Claude — live editor state — since Claude
@@ -506,3 +507,6 @@ export const tools = [
 ];
 // Shared project-memory tools (filesystem-backed; bridge-independent). Both CLIs get them.
 tools.push(...memoryTools);
+// The user's personal memory (kept by the Editor, private to this Windows account): its two tools, and its hooks
+// into the tools above. Adds nothing when the user switched the memory off.
+addUserMemory(tools);

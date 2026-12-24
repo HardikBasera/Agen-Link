@@ -17,17 +17,43 @@ test.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
 const repo = path.join(__dirname, '..', '..');
 const mcp = (t) => `mcp__${SERVER}__${t}`;
 const ask = (tool, input, extra) => decide(tool, input, { mode: 'ask', cwd, allowed: new Set(), ...extra });
-const src = fs.readFileSync(path.join(repo, 'mcp-server', 'src', 'tools.ts'), 'utf8');
+// The tools are declared in several files (tools.ts, memory.ts, userMemory.ts), so every source file is scanned.
+const srcDir = path.join(repo, 'mcp-server', 'src');
+const src = fs.readdirSync(srcDir).filter((f) => f.endsWith('.ts')).map((f) => fs.readFileSync(path.join(srcDir, f), 'utf8')).join('\n');
 const ALL = [...new Set([...src.matchAll(/name: "(agen_\w+)"/g)].map((m) => m[1]))];
 const MUST_ASK = ['agen_delete_gameobjects', 'agen_manage_scene', 'agen_manage_asset', 'agen_execute_menu_item', 'agen_execute_code', 'agen_apply_fixes'];
 
 test('every bridge tool is deliberately allowed or asked about, and has its own wording', () => {
-  assert.ok(ALL.length >= 34);
+  assert.ok(ALL.length >= 39, `only ${ALL.length} tools were found in mcp-server/src`);
   for (const t of ALL) {
     assert.equal(ask(mcp(t), {}).allow, !MUST_ASK.includes(t), t);
     assert.doesNotMatch(labels.describe(mcp(t), {}).text(1, true), /agen_/, t);
   }
-  for (const t of GOES_AHEAD) if (!t.startsWith('agen_memory_')) assert.ok(ALL.includes(t), `${t} no longer exists`);
+  for (const t of GOES_AHEAD) assert.ok(ALL.includes(t), `${t} no longer exists`);
+});
+
+test('the personal memory tools go ahead without a card and say what they do', () => {
+  for (const t of ['agen_recall', 'agen_remember']) {
+    assert.ok(ALL.includes(t), `${t} is not declared in mcp-server/src`);
+    assert.ok(GOES_AHEAD.has(t), `${t} would show an approval card on every call`);
+    for (const mode of ['ask', 'auto']) {
+      const d = ask(mcp(t), { query: 'jump feels floaty', title: 'Use the new Input System' }, { mode });
+      assert.deepEqual([d.allow, d.title, d.detail], [true, '', ''], `${t} in ${mode} mode`);
+    }
+    assert.equal(ask(`mcp__other__${t}`, {}).allow, false, `a look-alike ${t} from another server still asks`);
+  }
+  const recall = labels.describe(mcp('agen_recall'), { query: 'jump feels floaty' });
+  assert.deepEqual([recall.text(1, false), recall.text(1, true), recall.text(3, true)], ['Checking your memory', 'Checked your memory', 'Checked your memory']);
+  const remember = labels.describe(mcp('agen_remember'), { action: 'save', title: 'Use the new Input System' });
+  assert.deepEqual([remember.text(1, false), remember.text(1, true), remember.text(2, true)], ['Saving to your memory', 'Saved to your memory', 'Saved to your memory']);
+  assert.notEqual(recall.key, remember.key, 'looking and saving are two different steps in the chat');
+});
+
+test('project notes keep their own wording beside the personal memory', () => {
+  for (const t of ['agen_memory_search', 'agen_memory_list', 'agen_memory_append']) {
+    assert.equal(labels.describe(mcp(t), {}).text(1, true), 'Checked project notes', t);
+    assert.notEqual(labels.describe(mcp(t), {}).key, labels.describe(mcp('agen_recall'), {}).key, t);
+  }
 });
 
 test('the MCP server name matches the one Unity registers', () => {

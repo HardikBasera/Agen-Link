@@ -9,6 +9,16 @@ export interface AgenLinkResponse {
   error?: string;
 }
 
+/** The Editor answered, and its answer was a refusal. Every other failure means that no answer came at all. */
+export class BridgeRefusal extends Error {}
+
+export interface RequestOptions {
+  /** Extra top-level fields of the request line, beside id, command, params and project (the memory's token). */
+  top?: Record<string, unknown>;
+  /** How long a refused connection is retried (default 10 s). Short for a request that only rides on another tool. */
+  connectBudgetMs?: number;
+}
+
 const CONNECT_BUDGET_MS = 10000;
 const CONNECT_BACKOFFS_MS = [250, 500, 1000, 2000];
 
@@ -78,10 +88,11 @@ export function agenLinkRequest(
   command: string,
   params: Record<string, unknown> = {},
   timeoutMs = 15000,
+  options: RequestOptions = {},
 ): Promise<unknown> {
   const id = randomUUID();
 
-  return connectWithRetry(port).then(
+  return connectWithRetry(port, options.connectBudgetMs).then(
     (socket) =>
       new Promise<unknown>((resolve, reject) => {
         let buffer = "";
@@ -122,7 +133,7 @@ export function agenLinkRequest(
             return;
           }
           if (resp.ok) finish(() => resolve(resp.data));
-          else finish(() => reject(new Error(resp.error ?? "Agen-Link returned an error")));
+          else finish(() => reject(new BridgeRefusal(resp.error ?? "Agen-Link returned an error")));
         });
 
         socket.on("error", (err: Error) => {
@@ -149,7 +160,7 @@ export function agenLinkRequest(
         });
 
         // The project folder lets the Editor refuse a request meant for another open Unity project.
-        socket.write(JSON.stringify({ id, command, params, project: projectRoot() }) + "\n");
+        socket.write(JSON.stringify({ id, command, params, project: projectRoot(), ...options.top }) + "\n");
       }),
   );
 }

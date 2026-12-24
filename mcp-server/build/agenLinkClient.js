@@ -1,6 +1,9 @@
 import net from "node:net";
 import { randomUUID } from "node:crypto";
 import { projectRoot } from "./memory.js";
+/** The Editor answered, and its answer was a refusal. Every other failure means that no answer came at all. */
+export class BridgeRefusal extends Error {
+}
 const CONNECT_BUDGET_MS = 10000;
 const CONNECT_BACKOFFS_MS = [250, 500, 1000, 2000];
 /**
@@ -55,9 +58,9 @@ function connectWithRetry(port, budgetMs = CONNECT_BUDGET_MS) {
  * call is the most resilient approach — there is no stale connection to recover. The response timer starts
  * only AFTER a connection is established, so a slow reconnect does not eat into the command's own timeout.
  */
-export function agenLinkRequest(port, command, params = {}, timeoutMs = 15000) {
+export function agenLinkRequest(port, command, params = {}, timeoutMs = 15000, options = {}) {
     const id = randomUUID();
-    return connectWithRetry(port).then((socket) => new Promise((resolve, reject) => {
+    return connectWithRetry(port, options.connectBudgetMs).then((socket) => new Promise((resolve, reject) => {
         let buffer = "";
         let settled = false;
         const finish = (fn) => {
@@ -92,7 +95,7 @@ export function agenLinkRequest(port, command, params = {}, timeoutMs = 15000) {
             if (resp.ok)
                 finish(() => resolve(resp.data));
             else
-                finish(() => reject(new Error(resp.error ?? "Agen-Link returned an error")));
+                finish(() => reject(new BridgeRefusal(resp.error ?? "Agen-Link returned an error")));
         });
         socket.on("error", (err) => {
             finish(() => reject(new Error(`Lost the Agen-Link connection on 127.0.0.1:${port} (${err.message}). ` +
@@ -104,6 +107,6 @@ export function agenLinkRequest(port, command, params = {}, timeoutMs = 15000) {
                 "call the tool again — do not switch to another approach.")));
         });
         // The project folder lets the Editor refuse a request meant for another open Unity project.
-        socket.write(JSON.stringify({ id, command, params, project: projectRoot() }) + "\n");
+        socket.write(JSON.stringify({ id, command, params, project: projectRoot(), ...options.top }) + "\n");
     }));
 }

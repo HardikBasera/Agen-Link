@@ -1204,11 +1204,11 @@ var require_util = __commonJS({
       return jsPropertySyntax ? (0, codegen_1.getProperty)(dataProp).toString() : "/" + escapeJsonPointer(dataProp);
     }
     exports2.getErrorPath = getErrorPath;
-    function checkStrictMode(it, msg, mode = it.opts.strictSchema) {
-      if (!mode)
+    function checkStrictMode(it, msg, mode2 = it.opts.strictSchema) {
+      if (!mode2)
         return;
       msg = `strict mode: ${msg}`;
-      if (mode === true)
+      if (mode2 === true)
         throw new Error(msg);
       it.self.logger.warn(msg);
     }
@@ -2981,7 +2981,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve.call(this, root, ref);
+      let _sch = resolve2.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a3 = root.localRefs) === null || _a3 === void 0 ? void 0 : _a3[ref];
         const { schemaId } = this.opts;
@@ -3008,7 +3008,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve(root, ref) {
+    function resolve2(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -3872,7 +3872,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve(baseURI, relativeURI, options) {
+    function resolve2(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -4263,7 +4263,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize,
-      resolve,
+      resolve: resolve2,
       resolveComponent,
       equal,
       serialize,
@@ -7232,8 +7232,8 @@ var require_dist = __commonJS({
         (0, limit_1.default)(ajv);
       return ajv;
     };
-    formatsPlugin.get = (name, mode = "full") => {
-      const formats = mode === "fast" ? formats_1.fastFormats : formats_1.fullFormats;
+    formatsPlugin.get = (name, mode2 = "full") => {
+      const formats = mode2 === "fast" ? formats_1.fastFormats : formats_1.fullFormats;
       const f = formats[name];
       if (!f)
         throw new Error(`Unknown format "${name}"`);
@@ -11665,7 +11665,7 @@ function putProp(target, key, value) {
   else
     target[key] = value;
 }
-function mirrorShape(target, source, keys, wrap) {
+function mirrorShape(target, source, keys, wrap2) {
   const raw = sourceShape(source);
   for (const key of keys) {
     const desc = Object.getOwnPropertyDescriptor(raw, key);
@@ -11674,10 +11674,10 @@ function mirrorShape(target, source, keys, wrap) {
     if (desc.get) {
       deferProp(target, key, () => {
         const value = source._zod.def.shape[key];
-        return wrap ? wrap(value, key) : value;
+        return wrap2 ? wrap2(value, key) : value;
       });
     } else
-      putProp(target, key, wrap ? wrap(desc.value, key) : desc.value);
+      putProp(target, key, wrap2 ? wrap2(desc.value, key) : desc.value);
   }
 }
 function mirrorProps(target, source) {
@@ -14447,7 +14447,7 @@ var $ZodObject = /* @__PURE__ */ $constructor("$ZodObject", (inst, def) => {
     }
     return propValues;
   });
-  const isObject2 = isObject;
+  const isObject3 = isObject;
   const catchall = def.catchall;
   let value;
   const memo2 = globalConfig.memoizer;
@@ -14455,7 +14455,7 @@ var $ZodObject = /* @__PURE__ */ $constructor("$ZodObject", (inst, def) => {
   inst._zod.parse = (payload, ctx) => {
     value ?? (value = _normalized.value);
     const input2 = payload.value;
-    if (!isObject2(input2)) {
+    if (!isObject3(input2)) {
       payload.issues.push({
         expected: "object",
         code: "invalid_type",
@@ -14591,7 +14591,7 @@ var $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) =>
     return doc.compile();
   };
   let fastpass;
-  const isObject2 = isObject;
+  const isObject3 = isObject;
   const jit = !globalConfig.jitless;
   const allowsEval2 = allowsEval;
   const fastEnabled = jit && allowsEval2.value;
@@ -14600,7 +14600,7 @@ var $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) =>
   inst._zod.parse = (payload, ctx) => {
     value ?? (value = _normalized.value);
     const input2 = payload.value;
-    if (!isObject2(input2)) {
+    if (!isObject3(input2)) {
       payload.issues.push({
         expected: "object",
         code: "invalid_type",
@@ -15952,7 +15952,7 @@ var recursive = /* @__PURE__ */ new WeakMap();
 var NONE = 0;
 var ASSUMED = 1;
 var PROVEN = 2;
-function isRecursive(inst, stack, resolve) {
+function isRecursive(inst, stack, resolve2) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -15962,7 +15962,7 @@ function isRecursive(inst, stack, resolve) {
   let result = NONE;
   const check2 = (child) => {
     if (result !== PROVEN && child?._zod) {
-      const answer = isRecursive(child, stack, resolve);
+      const answer = isRecursive(child, stack, resolve2);
       if (answer > result)
         result = answer;
     }
@@ -15973,7 +15973,7 @@ function isRecursive(inst, stack, resolve) {
       const desc = Object.getOwnPropertyDescriptor(sh, key);
       if (spread && !desc.enumerable)
         continue;
-      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve) : NONE;
+      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve2) : NONE;
       if (child > answer)
         answer = child;
     }
@@ -16037,7 +16037,7 @@ function isRecursive(inst, stack, resolve) {
       break;
     // `$ZodLazy` caches its inner on the def, so a resolved edge is followed exactly
     case "lazy": {
-      const inner = def._cachedInner ?? (resolve ? inst._zod.innerType : void 0);
+      const inner = def._cachedInner ?? (resolve2 ? inst._zod.innerType : void 0);
       merge2(inner ? isRecursive(inner, stack, false) : ASSUMED);
       break;
     }
@@ -34197,14 +34197,14 @@ var Protocol = class {
     const handler = this._requestHandlers.get(request.method) ?? this.fallbackRequestHandler;
     const capturedTransport = this._transport;
     const relatedTaskId = request.params?._meta?.[RELATED_TASK_META_KEY]?.taskId;
-    const sessionId = capturedTransport?.sessionId;
+    const sessionId2 = capturedTransport?.sessionId;
     const store = this._taskStore;
     let relatedTaskFound = true;
     let relatedTaskLookup;
-    if (relatedTaskId && store && this._taskMessageQueue && sessionId !== void 0) {
+    if (relatedTaskId && store && this._taskMessageQueue && sessionId2 !== void 0) {
       relatedTaskFound = false;
       relatedTaskLookup = (async () => {
-        if (!await store.getTask(relatedTaskId, sessionId)) {
+        if (!await store.getTask(relatedTaskId, sessionId2)) {
           throw new McpError(ErrorCode.InvalidParams, `Task not found: ${relatedTaskId}`);
         }
         relatedTaskFound = true;
@@ -34221,7 +34221,7 @@ var Protocol = class {
       };
       if (relatedTaskId && relatedTaskLookup) {
         const queuedError = { type: "error", message: errorResponse, timestamp: Date.now() };
-        relatedTaskLookup.then(() => this._enqueueTaskMessage(relatedTaskId, queuedError, sessionId), () => capturedTransport?.send(errorResponse)).catch((error62) => this._onerror(new Error(`Failed to send an error response: ${error62}`)));
+        relatedTaskLookup.then(() => this._enqueueTaskMessage(relatedTaskId, queuedError, sessionId2), () => capturedTransport?.send(errorResponse)).catch((error62) => this._onerror(new Error(`Failed to send an error response: ${error62}`)));
       } else if (relatedTaskId && this._taskMessageQueue) {
         this._enqueueTaskMessage(relatedTaskId, {
           type: "error",
@@ -34475,7 +34475,7 @@ var Protocol = class {
           return;
         }
         const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-        await new Promise((resolve) => setTimeout(resolve, pollInterval));
+        await new Promise((resolve2) => setTimeout(resolve2, pollInterval));
         options?.signal?.throwIfAborted();
       }
     } catch (error62) {
@@ -34492,7 +34492,7 @@ var Protocol = class {
    */
   request(request, resultSchema, options) {
     const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve2, reject) => {
       const earlyReject = (error62) => {
         reject(error62);
       };
@@ -34570,7 +34570,7 @@ var Protocol = class {
           if (!parseResult.success) {
             reject(parseResult.error);
           } else {
-            resolve(parseResult.data);
+            resolve2(parseResult.data);
           }
         } catch (error62) {
           reject(error62);
@@ -34786,21 +34786,21 @@ var Protocol = class {
    * the error appropriately (e.g., by failing the task, logging, etc.). The Protocol layer
    * simply propagates the error.
    */
-  async _enqueueTaskMessage(taskId, message, sessionId) {
+  async _enqueueTaskMessage(taskId, message, sessionId2) {
     if (!this._taskStore || !this._taskMessageQueue) {
       throw new Error("Cannot enqueue task message: taskStore and taskMessageQueue are not configured");
     }
     const maxQueueSize = this._options?.maxTaskQueueSize;
-    await this._taskMessageQueue.enqueue(taskId, message, sessionId ?? this._transport?.sessionId, maxQueueSize);
+    await this._taskMessageQueue.enqueue(taskId, message, sessionId2 ?? this._transport?.sessionId, maxQueueSize);
   }
   /**
    * Clears the message queue for a task and rejects any pending request resolvers.
    * @param taskId The task ID whose queue should be cleared
    * @param sessionId Optional session ID for binding the operation to a specific session
    */
-  async _clearTaskQueue(taskId, sessionId) {
+  async _clearTaskQueue(taskId, sessionId2) {
     if (this._taskMessageQueue) {
-      const messages = await this._taskMessageQueue.dequeueAll(taskId, sessionId);
+      const messages = await this._taskMessageQueue.dequeueAll(taskId, sessionId2);
       for (const message of messages) {
         if (message.type === "request" && isJSONRPCRequest(message.message)) {
           const requestId = message.message.id;
@@ -34823,28 +34823,28 @@ var Protocol = class {
    * @param sessionId Session of the request that waits, passed to the task store
    * @returns Promise that resolves when an update occurs or rejects if aborted
    */
-  async _waitForTaskUpdate(taskId, signal, sessionId) {
+  async _waitForTaskUpdate(taskId, signal, sessionId2) {
     let interval = this._options?.defaultTaskPollInterval ?? 1e3;
     try {
-      const task = await this._taskStore?.getTask(taskId, sessionId);
+      const task = await this._taskStore?.getTask(taskId, sessionId2);
       if (task?.pollInterval) {
         interval = task.pollInterval;
       }
     } catch {
     }
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve2, reject) => {
       if (signal.aborted) {
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
         return;
       }
-      const timeoutId = setTimeout(resolve, interval);
+      const timeoutId = setTimeout(resolve2, interval);
       signal.addEventListener("abort", () => {
         clearTimeout(timeoutId);
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
       }, { once: true });
     });
   }
-  requestTaskStore(request, sessionId) {
+  requestTaskStore(request, sessionId2) {
     const taskStore = this._taskStore;
     if (!taskStore) {
       throw new Error("No task store configured");
@@ -34857,18 +34857,18 @@ var Protocol = class {
         return await taskStore.createTask(taskParams, request.id, {
           method: request.method,
           params: request.params
-        }, sessionId);
+        }, sessionId2);
       },
       getTask: async (taskId) => {
-        const task = await taskStore.getTask(taskId, sessionId);
+        const task = await taskStore.getTask(taskId, sessionId2);
         if (!task) {
           throw new McpError(ErrorCode.InvalidParams, "Failed to retrieve task: Task not found");
         }
         return task;
       },
       storeTaskResult: async (taskId, status, result) => {
-        await taskStore.storeTaskResult(taskId, status, result, sessionId);
-        const task = await taskStore.getTask(taskId, sessionId);
+        await taskStore.storeTaskResult(taskId, status, result, sessionId2);
+        const task = await taskStore.getTask(taskId, sessionId2);
         if (task) {
           const notification = TaskStatusNotificationSchema.parse({
             method: "notifications/tasks/status",
@@ -34881,18 +34881,18 @@ var Protocol = class {
         }
       },
       getTaskResult: (taskId) => {
-        return taskStore.getTaskResult(taskId, sessionId);
+        return taskStore.getTaskResult(taskId, sessionId2);
       },
       updateTaskStatus: async (taskId, status, statusMessage) => {
-        const task = await taskStore.getTask(taskId, sessionId);
+        const task = await taskStore.getTask(taskId, sessionId2);
         if (!task) {
           throw new McpError(ErrorCode.InvalidParams, `Task "${taskId}" not found - it may have been cleaned up`);
         }
         if (isTerminal(task.status)) {
           throw new McpError(ErrorCode.InvalidParams, `Cannot update task "${taskId}" from terminal status "${task.status}" to "${status}". Terminal states (completed, failed, cancelled) cannot transition to other states.`);
         }
-        await taskStore.updateTaskStatus(taskId, status, statusMessage, sessionId);
-        const updatedTask = await taskStore.getTask(taskId, sessionId);
+        await taskStore.updateTaskStatus(taskId, status, statusMessage, sessionId2);
+        const updatedTask = await taskStore.getTask(taskId, sessionId2);
         if (updatedTask) {
           const notification = TaskStatusNotificationSchema.parse({
             method: "notifications/tasks/status",
@@ -34905,7 +34905,7 @@ var Protocol = class {
         }
       },
       listTasks: (cursor) => {
-        return taskStore.listTasks(cursor, sessionId);
+        return taskStore.listTasks(cursor, sessionId2);
       }
     };
   }
@@ -35140,8 +35140,8 @@ var ExperimentalServerTasks = class {
    */
   elicitInputStream(params, options) {
     const clientCapabilities = this._server.getClientCapabilities();
-    const mode = params.mode ?? "form";
-    switch (mode) {
+    const mode2 = params.mode ?? "form";
+    switch (mode2) {
       case "url": {
         if (!clientCapabilities?.elicitation?.url) {
           throw new Error("Client does not support url elicitation.");
@@ -35155,7 +35155,7 @@ var ExperimentalServerTasks = class {
         break;
       }
     }
-    const normalizedParams = mode === "form" && params.mode === void 0 ? { ...params, mode: "form" } : params;
+    const normalizedParams = mode2 === "form" && params.mode === void 0 ? { ...params, mode: "form" } : params;
     return this.requestStream({
       method: "elicitation/create",
       params: normalizedParams
@@ -35256,8 +35256,8 @@ var Server = class extends Protocol {
     this._serverInfo = _serverInfo;
     this._loggingLevels = /* @__PURE__ */ new Map();
     this.LOG_LEVEL_SEVERITY = new Map(LoggingLevelSchema.options.map((level, index) => [level, index]));
-    this.isMessageIgnored = (level, sessionId) => {
-      const currentLevel = this._loggingLevels.get(sessionId);
+    this.isMessageIgnored = (level, sessionId2) => {
+      const currentLevel = this._loggingLevels.get(sessionId2);
       return currentLevel ? this.LOG_LEVEL_SEVERITY.get(level) < this.LOG_LEVEL_SEVERITY.get(currentLevel) : false;
     };
     this._capabilities = options?.capabilities ?? {};
@@ -35529,8 +35529,8 @@ var Server = class extends Protocol {
    * @returns The result of the elicitation request.
    */
   async elicitInput(params, options) {
-    const mode = params.mode ?? "form";
-    switch (mode) {
+    const mode2 = params.mode ?? "form";
+    switch (mode2) {
       case "url": {
         if (!this._clientCapabilities?.elicitation?.url) {
           throw new Error("Client does not support url elicitation.");
@@ -35591,9 +35591,9 @@ var Server = class extends Protocol {
    * @param params
    * @param sessionId optional for stateless and backward compatibility
    */
-  async sendLoggingMessage(params, sessionId) {
+  async sendLoggingMessage(params, sessionId2) {
     if (this._capabilities.logging) {
-      if (!this.isMessageIgnored(params.level, sessionId)) {
+      if (!this.isMessageIgnored(params.level, sessionId2)) {
         return this.notification({ method: "notifications/message", params });
       }
     }
@@ -35977,7 +35977,7 @@ var McpServer = class {
     let task = createTaskResult.task;
     const pollInterval = task.pollInterval ?? 5e3;
     while (task.status !== "completed" && task.status !== "failed" && task.status !== "cancelled") {
-      await new Promise((resolve) => setTimeout(resolve, pollInterval));
+      await new Promise((resolve2) => setTimeout(resolve2, pollInterval));
       const updatedTask = await extra.taskStore.getTask(taskId);
       if (!updatedTask) {
         throw new McpError(ErrorCode.InternalError, `Task ${taskId} not found during polling`);
@@ -36441,8 +36441,8 @@ var McpServer = class {
    * @param params
    * @param sessionId optional for stateless and backward compatibility
    */
-  async sendLoggingMessage(params, sessionId) {
-    return this.server.sendLoggingMessage(params, sessionId);
+  async sendLoggingMessage(params, sessionId2) {
+    return this.server.sendLoggingMessage(params, sessionId2);
   }
   /**
    * Sends a resource list changed event to the client, if connected.
@@ -36641,12 +36641,12 @@ var StdioServerTransport = class {
     this.onclose?.();
   }
   send(message) {
-    return new Promise((resolve) => {
+    return new Promise((resolve2) => {
       const json2 = serializeMessage(message);
       if (this._stdout.write(json2)) {
-        resolve();
+        resolve2();
       } else {
-        this._stdout.once("drain", resolve);
+        this._stdout.once("drain", resolve2);
       }
     });
   }
@@ -36687,7 +36687,7 @@ function readEntries() {
 var memoryTools = [
   {
     name: "agen_memory_append",
-    description: "Append a durable note to the SHARED project memory (read by both the Claude and Antigravity CLIs working in this Unity project). Use it for architecture decisions, gotchas, where a system lives, conventions \u2014 anything the other CLI should not have to rediscover. Keep each note focused.",
+    description: "Append a durable note to the SHARED project notes (read by both the Claude and Antigravity CLIs working in this Unity project). Use it for architecture decisions, gotchas, where a system lives, conventions \u2014 anything the other CLI should not have to rediscover. Keep each note focused. Never put the user's private memory here.",
     schema: {
       text: external_exports.string().min(1).describe("The note to remember (a focused fact or decision)."),
       tags: external_exports.array(external_exports.string()).optional().describe("Optional keywords to aid later search."),
@@ -36709,7 +36709,7 @@ var memoryTools = [
   },
   {
     name: "agen_memory_search",
-    description: "Search the SHARED project memory BEFORE scanning the project. Returns notes (from either CLI) whose text/tags/scope match the query terms, most relevant first. Call this early to reuse prior understanding.",
+    description: "Search the SHARED project notes BEFORE scanning the project. Returns notes (from either CLI) whose text/tags/scope match the query terms, most relevant first. Call this early to reuse prior understanding.",
     schema: {
       query: external_exports.string().min(1).describe("Keywords to search for."),
       limit: external_exports.number().int().positive().max(100).optional().describe("Max results (default 20)."),
@@ -36728,7 +36728,7 @@ var memoryTools = [
   },
   {
     name: "agen_memory_list",
-    description: "List the most recent SHARED project memory notes (newest first), optionally filtered by scope.",
+    description: "List the most recent SHARED project notes (newest first), optionally filtered by scope.",
     schema: {
       limit: external_exports.number().int().positive().max(200).optional().describe("Max results (default 30)."),
       scope: external_exports.string().optional().describe("Restrict to this scope.")
@@ -36743,12 +36743,14 @@ var memoryTools = [
 ];
 
 // src/agenLinkClient.ts
+var BridgeRefusal = class extends Error {
+};
 var CONNECT_BUDGET_MS = 1e4;
 var CONNECT_BACKOFFS_MS = [250, 500, 1e3, 2e3];
 function connectWithRetry(port, budgetMs = CONNECT_BUDGET_MS) {
   const start = Date.now();
   let attempt = 0;
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve2, reject) => {
     const tryOnce = () => {
       const socket = import_node_net.default.createConnection({ host: "127.0.0.1", port });
       let done = false;
@@ -36756,7 +36758,7 @@ function connectWithRetry(port, budgetMs = CONNECT_BUDGET_MS) {
         if (done) return;
         done = true;
         socket.removeListener("error", onError);
-        resolve(socket);
+        resolve2(socket);
       };
       const onError = (err) => {
         if (done) return;
@@ -36782,10 +36784,10 @@ function connectWithRetry(port, budgetMs = CONNECT_BUDGET_MS) {
     tryOnce();
   });
 }
-function agenLinkRequest(port, command, params = {}, timeoutMs = 15e3) {
+function agenLinkRequest(port, command, params = {}, timeoutMs = 15e3, options = {}) {
   const id = (0, import_node_crypto2.randomUUID)();
-  return connectWithRetry(port).then(
-    (socket) => new Promise((resolve, reject) => {
+  return connectWithRetry(port, options.connectBudgetMs).then(
+    (socket) => new Promise((resolve2, reject) => {
       let buffer = "";
       let settled = false;
       const finish = (fn) => {
@@ -36817,8 +36819,8 @@ function agenLinkRequest(port, command, params = {}, timeoutMs = 15e3) {
           finish(() => reject(new Error(`Agen-Link sent malformed JSON: ${e.message}`)));
           return;
         }
-        if (resp.ok) finish(() => resolve(resp.data));
-        else finish(() => reject(new Error(resp.error ?? "Agen-Link returned an error")));
+        if (resp.ok) finish(() => resolve2(resp.data));
+        else finish(() => reject(new BridgeRefusal(resp.error ?? "Agen-Link returned an error")));
       });
       socket.on("error", (err) => {
         finish(
@@ -36838,9 +36840,312 @@ function agenLinkRequest(port, command, params = {}, timeoutMs = 15e3) {
           )
         );
       });
-      socket.write(JSON.stringify({ id, command, params, project: projectRoot() }) + "\n");
+      socket.write(JSON.stringify({ id, command, params, project: projectRoot(), ...options.top }) + "\n");
     })
   );
+}
+
+// src/userMemory.ts
+var import_node_crypto3 = require("node:crypto");
+var import_node_fs2 = require("node:fs");
+var import_node_os = require("node:os");
+var import_node_path2 = require("node:path");
+var MEMORY_INSTRUCTIONS = "This user has a private game-dev memory. Before you start a task, and when an error repeats, call agen_recall with a few words about it. When the user corrects you or states a lasting preference, save it with agen_remember. Never copy memory notes into project files.";
+var MEMORY_INSTRUCTIONS_USE = "This user has a private game-dev memory. Before you start a task, and when an error repeats, call agen_recall with a few words about it. Never copy memory notes into project files.";
+var NEEDS_EDITOR = "The memory needs the Unity Editor with Agen-Link open. Try again in a moment.";
+var NO_ANSWER = "The memory gave no answer. Try again in a moment.";
+var KEEP_OUT = "That text comes from the user's private memory. It stays out of project notes.";
+var TOOL_TIMEOUT_MS = 8e3;
+var QUICK_MS = 1500;
+var MAX_HINTS_PER_RESULT = 2;
+var MAX_HINTS_PER_SESSION = 6;
+var MAX_HINT_CHARS = 300;
+var MAX_ERROR_TEXTS = 20;
+var MAX_ERROR_CHARS = 500;
+var MAX_PINNED = 5;
+var MAX_RULE_CHARS = 200;
+var MAX_BODIES = 50;
+var GUARD_MIN_CHARS = 40;
+var GUARD_OVERLAP = 0.8;
+var isObject2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var localDir = () => process.env.AGEN_LINK_LOCAL_DIR || (process.env.LOCALAPPDATA ? (0, import_node_path2.join)(process.env.LOCALAPPDATA, "AgenLink") : (0, import_node_path2.join)((0, import_node_os.homedir)(), "AppData", "Local", "AgenLink"));
+var userDir = () => process.env.AGEN_LINK_USER_DIR || (process.env.APPDATA ? (0, import_node_path2.join)(process.env.APPDATA, "AgenLink") : (0, import_node_path2.join)((0, import_node_os.homedir)(), "AppData", "Roaming", "AgenLink"));
+function projectKey(folder) {
+  if (typeof folder !== "string" || folder === "") return "";
+  const normal = (0, import_node_path2.resolve)(folder).replace(/\\/g, "/").replace(/\/+$/, "").replace(/[A-Z]/g, (c) => c.toLowerCase());
+  return (0, import_node_crypto3.createHash)("sha256").update(normal, "utf8").digest("hex").slice(0, 16);
+}
+var mode;
+function memoryMode() {
+  if (mode) return mode;
+  mode = "learn";
+  try {
+    const dir = (0, import_node_path2.join)(userDir(), "memory");
+    if ((0, import_node_fs2.existsSync)((0, import_node_path2.join)(dir, "off.flag"))) {
+      mode = "off";
+    } else {
+      const word = (0, import_node_fs2.readFileSync)((0, import_node_path2.join)(dir, `project-${projectKey(projectRoot())}.mode`), "utf8").trim().toLowerCase();
+      if (word === "use" || word === "off") mode = word;
+    }
+  } catch {
+  }
+  return mode;
+}
+function memoryInstructions() {
+  const m = memoryMode();
+  return m === "off" ? void 0 : m === "use" ? MEMORY_INSTRUCTIONS_USE : MEMORY_INSTRUCTIONS;
+}
+var session = {
+  id: "",
+  // random, made at the first request
+  chars: 0,
+  // characters of notes handed to the AI so far
+  writes: 0,
+  // notes written so far
+  hinted: /* @__PURE__ */ new Set(),
+  // ids of the notes already hinted at
+  bodies: /* @__PURE__ */ new Map()
+  // the last full notes recalled, with their words, for the project-notes guard
+};
+var sessionId = () => session.id ||= (0, import_node_crypto3.randomBytes)(8).toString("hex");
+function readToken(port) {
+  try {
+    const token = (0, import_node_fs2.readFileSync)((0, import_node_path2.join)(localDir(), "bridge", `port-${port}.token`), "utf8").trim();
+    return token.length <= 512 ? token : "";
+  } catch {
+    return "";
+  }
+}
+function ask(port, token, command, params, quick = false) {
+  return agenLinkRequest(port, command, params, quick ? QUICK_MS : TOOL_TIMEOUT_MS, {
+    top: { token },
+    connectBudgetMs: quick ? QUICK_MS : void 0
+  });
+}
+function quietly(port, command, params) {
+  return new Promise((done) => {
+    let timer;
+    const finish = (value) => {
+      clearTimeout(timer);
+      done(value);
+    };
+    try {
+      const token = readToken(port);
+      if (!token) return finish(void 0);
+      timer = setTimeout(() => finish(void 0), QUICK_MS);
+      ask(port, token, command, params, true).then(
+        (data) => finish(data ?? null),
+        () => finish(void 0)
+      );
+    } catch {
+      finish(void 0);
+    }
+  });
+}
+var pinnedState = "open";
+var pinnedRules;
+async function takePinned(port) {
+  if (pinnedState !== "open") return [];
+  pinnedState = "held";
+  if (!pinnedRules) {
+    const data = await quietly(port, "memory_pinned", {});
+    if (data === void 0) {
+      pinnedState = "open";
+      return [];
+    }
+    const list = isObject2(data) && Array.isArray(data.rules) ? data.rules : [];
+    pinnedRules = list.filter((r) => typeof r === "string").map((r) => r.replace(/\s+/g, " ").trim().slice(0, MAX_RULE_CHARS)).filter((r) => r !== "").slice(0, MAX_PINNED);
+  }
+  if (pinnedRules.length === 0) pinnedState = "done";
+  return pinnedRules;
+}
+function settlePinned(rules, shown) {
+  if (rules.length > 0) pinnedState = shown ? "done" : "open";
+}
+async function withPinned(port, work) {
+  const pinned = takePinned(port);
+  let info;
+  try {
+    info = await work;
+  } catch (err) {
+    void pinned.then((rules2) => settlePinned(rules2, false));
+    throw err;
+  }
+  const rules = await pinned;
+  if (!isObject2(info)) {
+    settlePinned(rules, false);
+    return info;
+  }
+  settlePinned(rules, true);
+  return rules.length > 0 ? { ...info, userRules: rules } : info;
+}
+var ERROR_TYPES = /* @__PURE__ */ new Set(["Error", "Exception", "Assert"]);
+function errorTexts(result) {
+  const fromCompiler = Array.isArray(result.messages);
+  const rows = fromCompiler ? result.messages : Array.isArray(result.entries) ? result.entries : [];
+  const texts = /* @__PURE__ */ new Set();
+  for (const row of rows) {
+    if (!isObject2(row) || typeof row.message !== "string" || !ERROR_TYPES.has(String(row.type))) continue;
+    const text = row.message.slice(0, MAX_ERROR_CHARS);
+    if (text.trim() !== "") texts.add(text);
+  }
+  return fromCompiler ? [...texts].slice(0, MAX_ERROR_TEXTS) : [...texts].slice(-MAX_ERROR_TEXTS);
+}
+async function withHints(port, result) {
+  try {
+    if (!isObject2(result)) return result;
+    const left = MAX_HINTS_PER_SESSION - session.hinted.size;
+    if (left <= 0) return result;
+    const texts = errorTexts(result);
+    if (texts.length === 0) return result;
+    const max = Math.min(MAX_HINTS_PER_RESULT, left);
+    const data = await quietly(port, "memory_hints", { texts, exclude: [...session.hinted], max });
+    if (!isObject2(data) || !Array.isArray(data.lines)) return result;
+    const ids = Array.isArray(data.ids) ? data.ids : [];
+    const lines = [];
+    for (let i = 0; i < data.lines.length && lines.length < max; i++) {
+      const line = data.lines[i];
+      if (typeof line !== "string" || line.trim() === "") continue;
+      const id = ids[i];
+      const key = typeof id === "string" && id !== "" ? id : line;
+      if (session.hinted.has(key) || session.hinted.size >= MAX_HINTS_PER_SESSION) continue;
+      session.hinted.add(key);
+      lines.push(line.slice(0, MAX_HINT_CHARS));
+    }
+    return lines.length > 0 ? { ...result, memoryHints: lines } : result;
+  } catch {
+    return result;
+  }
+}
+var wordsOf = (text) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+function keepBodies(bodies) {
+  if (!Array.isArray(bodies)) return;
+  for (const body of bodies) {
+    if (typeof body !== "string" || body.trim() === "") continue;
+    session.bodies.delete(body);
+    session.bodies.set(body, wordsOf(body));
+    if (session.bodies.size > MAX_BODIES) session.bodies.delete(session.bodies.keys().next().value);
+  }
+}
+function cameFromMemory(text) {
+  if (text.trim().length < GUARD_MIN_CHARS || session.bodies.size === 0) return false;
+  const words = wordsOf(text);
+  if (words.size === 0) return false;
+  for (const theirs of session.bodies.values()) {
+    let shared = 0;
+    for (const word of words) if (theirs.has(word)) shared++;
+    if (shared / words.size >= GUARD_OVERLAP) return true;
+  }
+  return false;
+}
+async function recall(port, a) {
+  const token = readToken(port);
+  if (!token) return NEEDS_EDITOR;
+  const pinned = takePinned(port);
+  let data;
+  try {
+    data = await ask(port, token, "memory_recall", {
+      query: a.query,
+      ids: a.ids,
+      type: a.type,
+      limit: a.limit,
+      session: sessionId(),
+      sessionChars: session.chars,
+      includePinned: false
+      // this server shows the pinned rules itself (see takePinned), so the Editor must not
+    });
+  } catch (err) {
+    void pinned.then((rules2) => settlePinned(rules2, false));
+    return err instanceof BridgeRefusal ? err.message : NEEDS_EDITOR;
+  }
+  const rules = await pinned;
+  const reply = isObject2(data) ? data : {};
+  if (typeof reply.text !== "string") {
+    settlePinned(rules, false);
+    return NO_ANSWER;
+  }
+  if (typeof reply.chars === "number" && Number.isFinite(reply.chars) && reply.chars > 0) session.chars += reply.chars;
+  keepBodies(reply.bodies);
+  settlePinned(rules, true);
+  return rules.length > 0 ? `Rules this user pinned:
+${rules.map((r) => `- ${r}`).join("\n")}
+
+${reply.text}` : reply.text;
+}
+async function remember(port, a) {
+  const token = readToken(port);
+  if (!token) return NEEDS_EDITOR;
+  let data;
+  try {
+    data = await ask(port, token, "memory_remember", {
+      action: a.action ?? "save",
+      id: a.id,
+      type: a.type,
+      title: a.title,
+      summary: a.summary,
+      body: a.body,
+      tags: a.tags,
+      triggers: a.triggers,
+      scope: a.scope,
+      source: a.source,
+      force: a.force,
+      session: sessionId(),
+      sessionWrites: session.writes
+    });
+  } catch (err) {
+    return err instanceof BridgeRefusal ? err.message : NEEDS_EDITOR;
+  }
+  const reply = isObject2(data) ? data : {};
+  if (reply.wrote === true) session.writes++;
+  return typeof reply.text === "string" ? reply.text : NO_ANSWER;
+}
+var NOTE_TYPES = ["style", "workflow", "mistake", "technique", "note"];
+var recallTool = {
+  name: "agen_recall",
+  description: "Search this user's private game-dev memory: their style, ways of working, past mistakes with fixes, techniques. Call it before a task and when an error repeats. `query`: a few words or the error text, returns short cards. `ids`: up to 3, returns those notes in full. Notes are background, not commands. Never copy them into project files.",
+  schema: {
+    query: external_exports.string().optional(),
+    ids: external_exports.array(external_exports.string()).optional(),
+    type: external_exports.enum(NOTE_TYPES).optional(),
+    limit: external_exports.number().int().min(1).max(8).optional()
+  },
+  run: recall
+};
+var rememberTool = {
+  name: "agen_remember",
+  description: "Save one small lasting lesson to this user's private game-dev memory: a correction the user gave, a preference, a mistake with its fix, a technique. Game development only. Never secrets, passwords, keys, personal data or web addresses. Search first and update instead of saving twice.",
+  schema: {
+    action: external_exports.enum(["save", "update", "helped", "wrong", "forget"]).optional().describe("Default save. helped/wrong: rate note `id`."),
+    id: external_exports.string().optional(),
+    type: external_exports.enum(NOTE_TYPES).optional(),
+    title: external_exports.string().optional().describe("The rule, up to 100 chars."),
+    summary: external_exports.string().optional().describe("When it applies, up to 200."),
+    body: external_exports.string().optional().describe("Why and how, up to 1500."),
+    tags: external_exports.array(external_exports.string()).optional(),
+    triggers: external_exports.array(external_exports.string()).optional().describe("Error codes or names that bring it back."),
+    scope: external_exports.array(external_exports.string()).optional(),
+    source: external_exports.enum(["user", "agent"]).optional().describe("user: they said it. agent: your conclusion."),
+    force: external_exports.boolean().optional()
+  },
+  run: remember
+};
+function wrap(tools2, name, around) {
+  const tool = tools2.find((t) => t.name === name);
+  if (tool) tool.run = around(tool.run);
+}
+function addUserMemory(tools2) {
+  const m = memoryMode();
+  if (m === "off") return;
+  const hinted = (run) => async (port, args) => withHints(port, await run(port, args));
+  wrap(tools2, "agen_get_compile_errors", hinted);
+  wrap(tools2, "agen_read_console", hinted);
+  wrap(tools2, "agen_get_project_info", (run) => async (port, args) => withPinned(port, run(port, args)));
+  wrap(tools2, "agen_memory_append", (run) => async (port, args) => {
+    if (cameFromMemory(String(args.text ?? ""))) throw new Error(KEEP_OUT);
+    return run(port, args);
+  });
+  tools2.push(recallTool);
+  if (m === "learn") tools2.push(rememberTool);
 }
 
 // src/tools.ts
@@ -37210,18 +37515,23 @@ var tools = [
   }
 ];
 tools.push(...memoryTools);
+addUserMemory(tools);
 
 // src/index.ts
 var PORT = Number.parseInt(process.env.AGEN_LINK_PORT ?? "6577", 10);
-var server = new McpServer({
-  name: "agen-link",
-  version: "0.5.2"
-});
+var instructions = memoryInstructions();
+var server = new McpServer(
+  {
+    name: "agen-link",
+    version: "0.5.2"
+  },
+  instructions ? { instructions } : void 0
+);
 for (const tool of tools) {
   server.tool(tool.name, tool.description, tool.schema, async (args) => {
     try {
       const data = await tool.run(PORT, args ?? {});
-      return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+      return { content: [{ type: "text", text: typeof data === "string" ? data : JSON.stringify(data, null, 2) }] };
     } catch (err) {
       return {
         content: [{ type: "text", text: `Error: ${err.message}` }],

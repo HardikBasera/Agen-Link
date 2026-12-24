@@ -2,16 +2,20 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { tools } from "./tools.js";
+import { memoryInstructions } from "./userMemory.js";
 const PORT = Number.parseInt(process.env.AGEN_LINK_PORT ?? "6577", 10);
+// While the user's personal memory is on, one sentence tells the AI that it exists. Off: nothing is sent.
+const instructions = memoryInstructions();
 const server = new McpServer({
     name: "agen-link",
     version: "0.5.2",
-});
+}, instructions ? { instructions } : undefined);
 for (const tool of tools) {
     server.tool(tool.name, tool.description, tool.schema, async (args) => {
         try {
             const data = await tool.run(PORT, args ?? {});
-            return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+            // A tool that answers in plain text (the personal memory) is passed on as it is, not as a quoted JSON string.
+            return { content: [{ type: "text", text: typeof data === "string" ? data : JSON.stringify(data, null, 2) }] };
         }
         catch (err) {
             return {

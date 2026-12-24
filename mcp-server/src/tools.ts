@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { agenLinkRequest } from "./agenLinkClient.js";
 import { memoryTools } from "./memory.js";
+import { addUserMemory } from "./userMemory.js";
 
 export interface ToolDef {
   name: string;
@@ -562,3 +563,7 @@ export const tools: ToolDef[] = [
 
 // Shared project-memory tools (filesystem-backed; bridge-independent). Both CLIs get them.
 tools.push(...memoryTools);
+
+// The user's personal memory (kept by the Editor, private to this Windows account): its two tools, and its hooks
+// into the tools above. Adds nothing when the user switched the memory off.
+addUserMemory(tools);

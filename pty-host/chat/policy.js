@@ -14,6 +14,8 @@ const GOES_AHEAD = new Set([
   'agen_graph_systems', 'agen_graph_name_systems', 'agen_audit_scene', 'agen_audit_assets', 'agen_perf_start',
   'agen_perf_status', 'agen_perf_report', 'agen_find_gameobjects', 'agen_get_gameobject', 'agen_capture_screenshot',
   'agen_memory_list', 'agen_memory_search', 'agen_memory_append',
+  // the user's own private memory: the Editor checks every note before it keeps one, and the user can remove any
+  'agen_recall', 'agen_remember',
   // scene edits that Unity can undo, and running the game
   'agen_create_gameobject', 'agen_modify_gameobject', 'agen_manage_component', 'agen_set_component_properties',
   'agen_set_selection', 'agen_playmode', 'agen_run_tests', 'agen_refresh_assets',

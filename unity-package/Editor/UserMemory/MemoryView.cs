@@ -697,6 +697,7 @@ namespace AgenLink.UserMemory
             if (_editing != null || !MemoryListModel.ReadDraft(_ports.Draft(), out note, out edit)) return;
             StartEdit(note);
             FillForm(edit);
+            _fTitle.Blur();   // a new form selects its title: the next key of someone who was typing below would replace it
             Say(MemoryTexts.DraftBack, false);
         }
 

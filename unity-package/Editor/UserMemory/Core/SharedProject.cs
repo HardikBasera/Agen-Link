@@ -11,78 +11,179 @@ namespace AgenLink.UserMemory
         public bool IsGitRepo;
         /// <summary>The repository names another place it is sent to, so other people may see the project's files.</summary>
         public bool HasRemote;
-        /// <summary>The folder that holds .git. Empty when there is none.</summary>
+        /// <summary>The folder that holds .git. Empty when there is none, or when the search could not be finished.</summary>
         public string GitFolder = "";
+    }
+
+    /// <summary>The few file calls of the check, in one place. A test puts its own in to see every path that is touched.</summary>
+    internal class GitFiles
+    {
+        public static readonly GitFiles Real = new GitFiles();
+
+        public virtual bool FolderExists(string path) { return Directory.Exists(path); }
+        public virtual bool FileExists(string path) { return File.Exists(path); }
+        public virtual bool HasEntries(string folder) { return Directory.GetFileSystemEntries(folder).Length > 0; }
+
+        /// <summary>Opens a file for reading without locking other programs out.</summary>
+        public virtual Stream OpenRead(string path)
+        {
+            return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        }
     }
 
     /// <summary>
     /// Tells whether a project lives in a git repository that has a remote. It only reads files: git is never run.
-    /// It never throws. When a .git is there but its settings cannot be read, the answer is the careful one: shared.
+    /// It never throws. Whenever the answer cannot be worked out, it is the careful one: a repository, and shared.
+    /// It never follows a path to another computer: opening a file there would hand the user's network login to
+    /// whoever wrote that path into a downloaded project.
     /// </summary>
     internal static class SharedProject
     {
-        /// <summary>How many folders above the project are searched.</summary>
-        public const int MaxParents = 6;
+        /// <summary>
+        /// The folder and at most this many folders above it are searched. An ordinary Windows path cannot be this
+        /// deep, so the search reaches the top of the drive. If it ever stops earlier, the answer is the careful one.
+        /// </summary>
+        public const int MaxParents = 128;
         /// <summary>No more than this much of a git config file is read.</summary>
         public const int MaxConfigBytes = 256 * 1024;
 
         public static SharedInfo Detect(string projectFolder)
         {
+            return Detect(projectFolder, GitFiles.Real);
+        }
+
+        internal static SharedInfo Detect(string projectFolder, GitFiles files)
+        {
             var info = new SharedInfo();
+            if (projectFolder == null || projectFolder.Trim().Length == 0) return info;
+            string folder;
             try
             {
-                if (projectFolder == null || projectFolder.Trim().Length == 0) return info;
-                string folder = Path.GetFullPath(projectFolder);
-                for (int level = 0; level <= MaxParents && folder != null; level++)
+                folder = Path.GetFullPath(projectFolder);
+            }
+            catch (PathTooLongException)
+            {
+                return Careful(info);   // a real folder may be there
+            }
+            catch (Exception)
+            {
+                return info;   // not a path at all: there is no project folder to speak of
+            }
+
+            try
+            {
+                for (int level = 0; folder != null; level++)
                 {
+                    if (level > MaxParents) return Careful(info);   // stopped before the top: not known
+
                     // Without this a slash at the end would make "the parent" the same folder again.
                     string root = Path.GetPathRoot(folder) ?? "";
                     if (folder.Length > root.Length) folder = folder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
                     string dotGit = Path.Combine(folder, ".git");
-                    bool isFolder = Directory.Exists(dotGit);
-                    if (isFolder || File.Exists(dotGit))
+                    bool isFolder = files.FolderExists(dotGit);
+                    if (isFolder || files.FileExists(dotGit))
                     {
-                        info.IsGitRepo = true;
+                        Careful(info);   // the careful answer, until the config says otherwise
                         info.GitFolder = folder;
-                        info.HasRemote = true;   // the careful answer, until the config says otherwise
-                        string config = isFolder ? Path.Combine(dotGit, "config") : ConfigBehindFile(dotGit, folder);
-                        info.HasRemote = config == null || ConfigHasRemote(config);
+                        string config = isFolder ? Path.Combine(dotGit, "config") : ConfigBehindFile(dotGit, folder, files);
+                        info.HasRemote = config == null || ConfigHasRemote(config, files);
                         return info;
                     }
-                    folder = Path.GetDirectoryName(folder);
+
+                    if (folder.Length <= root.Length) break;   // the top of the drive or of the share
+                    string parent = Path.GetDirectoryName(folder);
+                    if (parent != null && parent.Length >= folder.Length) return Careful(info);
+                    folder = parent;
                 }
             }
             catch (Exception)
             {
-                // A path that cannot be used, or a folder that may not be read. If a .git was found, HasRemote is still true.
+                // The search could not be finished, so nothing is known. If a .git was found, its folder stays.
+                Careful(info);
             }
+            return info;
+        }
+
+        private static SharedInfo Careful(SharedInfo info)
+        {
+            info.IsGitRepo = true;
+            info.HasRemote = true;
             return info;
         }
 
         /// <summary>
         /// A .git that is a file ("gitdir: path", as worktrees and submodules have it) points to the real git folder.
-        /// If that folder has a "commondir" file, the config is in the folder it names. Null when it cannot be worked out.
+        /// If that folder has a "commondir" file, the config is in the folder it names. Null when it cannot be worked
+        /// out, and also when a path leads to another computer: that one is refused before any file call on it.
         /// </summary>
-        private static string ConfigBehindFile(string dotGitFile, string folder)
+        private static string ConfigBehindFile(string dotGitFile, string folder, GitFiles files)
         {
             const string key = "gitdir:";
             bool cut;
-            string text = ReadText(dotGitFile, 4096, out cut);
+            string text = ReadText(dotGitFile, 4096, out cut, files);
             if (text == null) return null;
             string line = FirstLine(text);
             if (!line.StartsWith(key, StringComparison.OrdinalIgnoreCase)) return null;
-            string gitDir = line.Substring(key.Length).Trim();
-            if (gitDir.Length == 0) return null;
-            gitDir = Path.GetFullPath(Path.Combine(folder, gitDir));   // a full path stays as it is, a relative one counts from the folder
+            string gitDir = Follow(folder, line.Substring(key.Length).Trim(), folder);
+            if (gitDir == null) return null;
 
             string commonFile = Path.Combine(gitDir, "commondir");
-            if (!File.Exists(commonFile)) return Path.Combine(gitDir, "config");
-            string common = ReadText(commonFile, 4096, out cut);
+            if (!files.FileExists(commonFile)) return Path.Combine(gitDir, "config");
+            string common = ReadText(commonFile, 4096, out cut, files);
             if (common == null) return null;
-            common = FirstLine(common);
-            if (common.Length == 0) return null;
-            return Path.Combine(Path.GetFullPath(Path.Combine(gitDir, common)), "config");
+            string commonDir = Follow(gitDir, FirstLine(common), folder);
+            return commonDir == null ? null : Path.Combine(commonDir, "config");
+        }
+
+        /// <summary>
+        /// The full path a .git file or a commondir file names: a full path stays as it is, a relative one counts from
+        /// "from". Null when it names nothing, or a place on another computer. The text is checked as it was written
+        /// and again as a full path, each time before anything is done with it.
+        /// </summary>
+        private static string Follow(string from, string written, string home)
+        {
+            if (written.Length == 0 || IsElsewhere(written, home)) return null;
+            string full = Path.GetFullPath(Path.Combine(from, written));
+            return IsElsewhere(full, home) ? null : full;
+        }
+
+        /// <summary>
+        /// True for a path that starts with two slashes of either kind: a network share, or a device form such as
+        /// "\\?\" and "\\.\" (and "\??\", which Windows reads the same way). Only the share that the project itself
+        /// lives on is not "elsewhere".
+        /// </summary>
+        internal static bool IsElsewhere(string path, string home)
+        {
+            if (path == null || path.Length < 2 || !IsSlash(path[0])) return false;
+            if (path.Length >= 4 && path[1] == '?' && path[2] == '?' && IsSlash(path[3])) return true;
+            if (!IsSlash(path[1])) return false;   // one slash: a path on a drive of this computer
+            string share = ShareOf(path);
+            return share == null || !string.Equals(share, ShareOf(home), StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>"\\server\share" of a plain network path, with '\' between the parts. Null for anything else, device forms included.</summary>
+        private static string ShareOf(string path)
+        {
+            if (path == null || path.Length < 5 || !IsSlash(path[0]) || !IsSlash(path[1]) || IsSlash(path[2])) return null;
+            int serverEnd = NextSlash(path, 2);
+            if (serverEnd < 0) return null;
+            int shareEnd = NextSlash(path, serverEnd + 1);
+            if (shareEnd < 0) shareEnd = path.Length;
+            string server = path.Substring(2, serverEnd - 2);
+            string share = path.Substring(serverEnd + 1, shareEnd - serverEnd - 1);
+            if (share.Length == 0 || server == "?" || server == ".") return null;
+            return "\\\\" + server + "\\" + share;
+        }
+
+        private static bool IsSlash(char c)
+        {
+            return c == '\\' || c == '/';
+        }
+
+        private static int NextSlash(string path, int from)
+        {
+            return from >= path.Length ? -1 : path.IndexOfAny(new[] { '\\', '/' }, from);
         }
 
         /// <summary>
@@ -91,13 +192,13 @@ namespace AgenLink.UserMemory
         /// settings pulled in from another file, a branch that names an address in place of a remote, and remote
         /// files written the old way beside the config.
         /// </summary>
-        private static bool ConfigHasRemote(string configPath)
+        private static bool ConfigHasRemote(string configPath, GitFiles files)
         {
             bool cut;
-            string text = ReadText(configPath, MaxConfigBytes, out cut);
+            string text = ReadText(configPath, MaxConfigBytes, out cut, files);
             if (text == null) return true;
             string section = "";
-            foreach (string raw in text.Split(new[] { '\n' }))
+            foreach (string raw in text.Split(new[] { '\n', '\r' }))
             {
                 string line = raw.Trim();
                 if (line.Length == 0 || line[0] == '#' || line[0] == ';') continue;
@@ -112,7 +213,7 @@ namespace AgenLink.UserMemory
                 }
                 if (NamesAnotherPlace(section, line)) return true;
             }
-            return cut || HasOldStyleRemote(configPath);
+            return cut || HasOldStyleRemote(configPath, files);
         }
 
         /// <summary>The name of a section line such as [branch "main"], in lower case: "branch".</summary>
@@ -150,7 +251,7 @@ namespace AgenLink.UserMemory
         }
 
         /// <summary>Old versions of git wrote each remote as a file in "remotes" or "branches" beside the config. Git still reads them.</summary>
-        private static bool HasOldStyleRemote(string configPath)
+        private static bool HasOldStyleRemote(string configPath, GitFiles files)
         {
             try
             {
@@ -159,7 +260,7 @@ namespace AgenLink.UserMemory
                 foreach (string name in new[] { "remotes", "branches" })
                 {
                     string folder = Path.Combine(gitFolder, name);
-                    if (Directory.Exists(folder) && Directory.GetFileSystemEntries(folder).Length > 0) return true;
+                    if (files.FolderExists(folder) && files.HasEntries(folder)) return true;
                 }
                 return false;
             }
@@ -169,16 +270,22 @@ namespace AgenLink.UserMemory
             }
         }
 
-        /// <summary>A line such as [remote "origin"], in any case and with any spacing. The old form [remote.origin] counts too.</summary>
+        /// <summary>
+        /// A line such as [remote "origin"], in any case and with any spacing. The old form [remote.origin] counts
+        /// too, and so does [svn-remote "svn"]: commits are sent to that server as well.
+        /// </summary>
         private static bool IsRemoteSection(string line)
         {
-            const string word = "remote";
             string s = line.Trim();
             if (s.Length == 0 || s[0] != '[') return false;
             s = s.Substring(1).TrimStart();
-            if (s.Length <= word.Length || !s.StartsWith(word, StringComparison.OrdinalIgnoreCase)) return false;
-            char next = s[word.Length];
-            return next == '"' || next == '.' || char.IsWhiteSpace(next);
+            foreach (string word in new[] { "remote", "svn-remote" })
+            {
+                if (s.Length <= word.Length || !s.StartsWith(word, StringComparison.OrdinalIgnoreCase)) continue;
+                char next = s[word.Length];
+                if (next == '"' || next == '.' || char.IsWhiteSpace(next)) return true;
+            }
+            return false;
         }
 
         private static string FirstLine(string text)
@@ -187,13 +294,13 @@ namespace AgenLink.UserMemory
             return (end < 0 ? text : text.Substring(0, end)).Trim();
         }
 
-        /// <summary>Reads up to maxBytes of a file as text, without locking other programs out. Null when it cannot be read.</summary>
-        private static string ReadText(string path, int maxBytes, out bool cut)
+        /// <summary>Reads up to maxBytes of a file as text. Null when it cannot be read.</summary>
+        private static string ReadText(string path, int maxBytes, out bool cut, GitFiles files)
         {
             cut = false;
             try
             {
-                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (Stream stream = files.OpenRead(path))
                 {
                     cut = stream.Length > maxBytes;
                     var buffer = new byte[(int)Math.Min(maxBytes, stream.Length)];

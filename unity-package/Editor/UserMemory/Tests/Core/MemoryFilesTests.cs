@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -17,6 +18,9 @@ using NUnit.Framework;
 public class MemoryFilesTests
 {
     private const string BusyMessage = "The memory is busy. Another Agen-Link window is saving. Try again in a moment.";
+
+    /// <summary>Windows' own number for "already exists", as an exception carries it.</summary>
+    private const int AlreadyExists = unchecked((int)0x800700B7);
 
     private string _dir;
     private Action<int> _realSleep;
@@ -34,6 +38,7 @@ public class MemoryFilesTests
     public void RemoveFolder()
     {
         MemoryFiles.Sleep = _realSleep;
+        MemoryFiles.MoveFileExMissing = false;
         if (_dir == null) return;
         for (int attempt = 0; Directory.Exists(_dir); attempt++)
         {
@@ -375,12 +380,220 @@ public class MemoryFilesTests
     }
 
     [Test]
+    public void WriteAtomic_GetsThroughWhileTwoReadersKeepReading_WithTheRealWaiting()
+    {
+        // The test above takes the waiting out and lets the readers stand back. This one leaves everything as it is
+        // in use: the writer really waits, and two readers read again a millisecond after each read without ever
+        // being told that somebody wants to write.
+        const int versions = 60;
+        string path = In("index.alm");
+        MemoryFiles.WriteAtomic(path, Version(0));
+
+        int stop = 0, reads = 0, written = 0;
+        var problems = new List<string>();
+        ThreadStart read = () =>
+        {
+            int newest = 0;
+            while (Volatile.Read(ref stop) == 0)
+            {
+                try
+                {
+                    byte[] bytes = MemoryFiles.ReadShared(path);
+                    Interlocked.Increment(ref reads);
+                    string wrong = WhatIsWrong(bytes, versions, ref newest);
+                    if (wrong != null) lock (problems) problems.Add(wrong);
+                }
+                catch (Exception e)
+                {
+                    lock (problems) problems.Add("a read failed with " + e.GetType().Name);
+                }
+
+                // About a millisecond, measured here: Thread.Sleep(1) takes up to sixteen on some systems, and then
+                // the writer would be done before the readers have read much.
+                var pause = System.Diagnostics.Stopwatch.StartNew();
+                while (pause.ElapsedTicks < System.Diagnostics.Stopwatch.Frequency / 1000) Thread.Yield();
+            }
+        };
+        var readers = new[] { new Thread(read), new Thread(read) };
+        foreach (Thread reader in readers) reader.Start();
+        try
+        {
+            for (int version = 1; version <= versions; version++)
+            {
+                MemoryFiles.WriteAtomic(path, Version(version));   // gives up with an IOException after nine tries
+                written++;
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref stop, 1);
+            foreach (Thread reader in readers) reader.Join();
+        }
+
+        Assert.AreEqual(versions, written, "every write got through");
+        Assert.AreEqual(0, problems.Count, string.Join("; ", problems.Take(5).ToArray()));
+        Assert.Greater(reads, versions / 2, "the readers were reading all the while");
+        CollectionAssert.AreEqual(Version(versions), MemoryFiles.ReadShared(path), "the last version is in place");
+        Assert.AreEqual(0, Temps().Length, "no temp file is left");
+    }
+
+    [Test]
+    public void WriteAtomic_WaitsWhileSomebodyHasTheNewTempFileOpen()
+    {
+        // A virus scanner opens a file that has just been written. While it reads, Windows will not rename the file.
+        string path = In("index.alm");
+        MemoryFiles.WriteAtomic(path, Bytes("old"));
+
+        // The temp file's name is not known beforehand. So the target is held first: at the first wait the finished
+        // temp file is there to be opened, and from then on only the temp file is in use.
+        var onTarget = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        FileStream onTemp = null;
+        List<int> waits;
+        try
+        {
+            waits = CountWaits(number =>
+            {
+                if (number == 1)
+                {
+                    onTemp = new FileStream(Temps().Single(), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    onTarget.Dispose();
+                }
+                if (number == 3) onTemp.Dispose();
+            });
+            MemoryFiles.WriteAtomic(path, Bytes("new"));
+        }
+        finally
+        {
+            onTarget.Dispose();
+            if (onTemp != null) onTemp.Dispose();
+        }
+
+        AssertGrowingWaits(waits, 3);
+        Assert.AreEqual("new", Text(File.ReadAllBytes(path)));
+        Assert.AreEqual(0, Temps().Length);
+    }
+
+    [Test]
+    public void WriteAtomic_WhenAFileStandsWhereTheFolderShouldBe_SaysSo()
+    {
+        File.WriteAllBytes(In("notes"), Bytes("a file, not a folder"));
+        List<int> waits = CountWaits();
+
+        foreach (string path in new[] { In("notes", "k7m2q9x4bt.alm"), In("notes", "deeper", "k7m2q9x4bt.alm") })
+        {
+            IOException error = Assert.Throws<IOException>(() => MemoryFiles.WriteAtomic(path, Bytes("new")));
+            AssertNamesOnlyTheFile(error.Message, "k7m2q9x4bt.alm");
+            StringAssert.Contains("in the way of its folder", error.Message);
+            Assert.AreNotEqual(AlreadyExists, error.HResult, "this must not read like 'the file is already there'");
+
+            error = Assert.Throws<IOException>(() => MemoryFiles.WriteNew(path, Bytes("new")));
+            StringAssert.Contains("in the way of its folder", error.Message);
+            Assert.AreNotEqual(AlreadyExists, error.HResult);
+        }
+
+        Assert.AreEqual(0, waits.Count, "waiting does not turn a file into a folder");
+        Assert.AreEqual("a file, not a folder", Text(File.ReadAllBytes(In("notes"))));
+        CollectionAssert.AreEqual(new[] { In("notes") }, Directory.GetFileSystemEntries(_dir), "nothing else was made");
+    }
+
+    [Test]
     public void WriteAtomic_RefusesMissingArguments()
     {
         Assert.Throws<ArgumentNullException>(() => MemoryFiles.WriteAtomic(In("a.alm"), null));
         Assert.Throws<ArgumentException>(() => MemoryFiles.WriteAtomic(null, new byte[1]));
         Assert.Throws<ArgumentException>(() => MemoryFiles.WriteAtomic("", new byte[1]));
         Assert.AreEqual(0, Directory.GetFiles(_dir).Length);
+    }
+
+    // ---- full paths only ---------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Other ways to write a folder that is there, none of them a full path: Windows completes each one from the
+    /// current folder or the current drive. Only spellings that lead to this very folder from where the tests run
+    /// are given back, so that a function which wrongly accepts one still writes nowhere but into the test's folder.
+    /// </summary>
+    internal static List<string> SpellingsThatAreNotFullPaths(string folder)
+    {
+        string here = Directory.GetCurrentDirectory();
+        string root = Path.GetPathRoot(folder);        // "C:\"
+        string rest = folder.Substring(root.Length);   // "Users\...\agenlink-memory-..."
+        var candidates = new List<string> { root.Substring(0, 2) + rest, "\\" + rest, "/" + rest.Replace('\\', '/') };
+        if (string.Equals(Path.GetPathRoot(here), root, StringComparison.OrdinalIgnoreCase))
+        {
+            int depth = here.Substring(root.Length).Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries).Length;
+            string up = string.Join("\\", Enumerable.Repeat("..", depth).ToArray());
+            candidates.Add(depth == 0 ? rest : up + "\\" + rest);
+        }
+
+        var spellings = new List<string>();
+        foreach (string candidate in candidates)
+        {
+            string full;
+            try { full = Path.GetFullPath(candidate); }
+            catch (Exception) { continue; }
+            if (string.Equals(full.TrimEnd('\\'), folder.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) spellings.Add(candidate);
+        }
+        return spellings;
+    }
+
+    private void AssertNeedsAFullPath(TestDelegate change, string spelling)
+    {
+        ArgumentException error = Assert.Throws<ArgumentException>(change, "not a full path: " + spelling);
+        StringAssert.Contains("full path", error.Message);
+        StringAssert.DoesNotContain(Path.GetFileName(_dir), error.Message, "the message does not repeat the path");
+    }
+
+    [Test]
+    public void ChangingAFile_NeedsAFullPath_SoThatNothingLandsInTheCurrentFolder()
+    {
+        // Inside Unity the current folder is the project: the one place where nothing of the memory may be written.
+        // A path that Windows would complete from the current folder or drive is refused before anything is touched.
+        List<string> spellings = SpellingsThatAreNotFullPaths(_dir);
+        if (spellings.Count == 0) Assert.Ignore("From the current folder there is no relative way to write the test's folder.");
+        string oldTemp = Make("old.alm.1.00000000.tmp", true);
+        string real = Make("real.alm", false);
+        List<int> waits = CountWaits();
+
+        foreach (string folder in spellings)
+        {
+            AssertNeedsAFullPath(() => MemoryFiles.WriteAtomic(folder + "\\written.alm", Bytes("x")), folder);
+            AssertNeedsAFullPath(() => MemoryFiles.WriteNew(folder + "\\new.alm", Bytes("x")), folder);
+            AssertNeedsAFullPath(() => { using (MemoryFiles.Lock(folder + "\\store.lock", 0)) { } }, folder);
+            AssertNeedsAFullPath(() => MemoryFiles.MoveAside(folder + "\\real.alm", In("aside")), folder);
+            AssertNeedsAFullPath(() => MemoryFiles.MoveAside(real, folder + "\\aside"), folder);
+            Assert.AreEqual(0, MemoryFiles.DeleteStaleTemps(folder, TimeSpan.FromMinutes(10)), "cleaning up leaves such a folder alone: " + folder);
+        }
+
+        CollectionAssert.AreEquivalent(new[] { oldTemp, real }, Directory.GetFileSystemEntries(_dir), "nothing was made, moved or deleted");
+        Assert.AreEqual(0, waits.Count);
+        Assert.AreEqual(1, MemoryFiles.DeleteStaleTemps(_dir, TimeSpan.FromMinutes(10)), "under its full path the same folder is cleaned");
+    }
+
+    [Test]
+    public void ChangingAFile_RefusesAPathThatNamesNoFile_OrAStreamInsideAnotherFile()
+    {
+        string real = Make("real.alm", false);
+        List<int> waits = CountWaits();
+
+        // A path that ends in a slash names a folder. Making the folders on the way to it would leave one behind.
+        string noFile = In("store.lock") + "\\";
+        Assert.Throws<ArgumentException>(() => { using (MemoryFiles.Lock(noFile, 0)) { } });
+        Assert.Throws<ArgumentException>(() => MemoryFiles.WriteAtomic(noFile, Bytes("x")));
+        Assert.Throws<ArgumentException>(() => MemoryFiles.WriteNew(noFile, Bytes("x")));
+        Assert.Throws<ArgumentException>(() => MemoryFiles.MoveAside(noFile, In("aside")));
+
+        // After a colon comes the name of a second stream inside a file: content that no folder listing shows.
+        foreach (string stream in new[] { In("notes") + ":hidden.alm", In("notes:hidden", "k7m2q9x4bt.alm") })
+        {
+            Assert.Throws<ArgumentException>(() => { using (MemoryFiles.Lock(stream, 0)) { } }, stream.Substring(_dir.Length));
+            Assert.Throws<ArgumentException>(() => MemoryFiles.WriteAtomic(stream, Bytes("x")), stream.Substring(_dir.Length));
+            Assert.Throws<ArgumentException>(() => MemoryFiles.WriteNew(stream, Bytes("x")), stream.Substring(_dir.Length));
+            Assert.Throws<ArgumentException>(() => MemoryFiles.MoveAside(stream, In("aside")), stream.Substring(_dir.Length));
+        }
+        Assert.Throws<ArgumentException>(() => MemoryFiles.MoveAside(real, In("aside") + ":hidden"));
+
+        CollectionAssert.AreEqual(new[] { real }, Directory.GetFileSystemEntries(_dir), "nothing was made, not even a folder");
+        Assert.AreEqual(0, waits.Count);
     }
 
     // ---- WriteNew ----------------------------------------------------------------------------------------------
@@ -395,8 +608,26 @@ public class MemoryFilesTests
 
         IOException error = Assert.Throws<IOException>(() => MemoryFiles.WriteNew(path, Bytes("second")));
         AssertNamesOnlyTheFile(error.Message, "keyring.alk");
+        StringAssert.Contains("already there", error.Message);
+        Assert.AreEqual(AlreadyExists, error.HResult, "a caller can tell 'already there' from every other failure by this number");
         Assert.AreEqual("first", Text(File.ReadAllBytes(path)), "the file that was there is unchanged");
         CollectionAssert.AreEqual(new[] { path }, Directory.GetFiles(In("store")), "no temp file is left");
+    }
+
+    [Test]
+    public void WriteNew_OntoAFolder_IsNotCalledAlreadyThere()
+    {
+        // "Already there" tells the caller to load the file instead. A folder of that name cannot be loaded.
+        string path = In("keyring.alk");
+        Directory.CreateDirectory(path);
+
+        IOException error = Assert.Throws<IOException>(() => MemoryFiles.WriteNew(path, Bytes("mine")));
+
+        AssertNamesOnlyTheFile(error.Message, "keyring.alk");
+        StringAssert.Contains("folder with that name", error.Message);
+        Assert.AreNotEqual(AlreadyExists, error.HResult);
+        Assert.AreEqual(0, Directory.GetFileSystemEntries(path).Length, "nothing was put into the folder");
+        Assert.AreEqual(0, Temps().Length);
     }
 
     [Test]
@@ -426,7 +657,7 @@ public class MemoryFilesTests
                         }
                         catch (Exception e)
                         {
-                            lock (refused) refused.Add(e.GetType().Name);
+                            lock (refused) refused.Add(e.GetType().Name + (e.HResult == AlreadyExists ? ", already there" : ", something else"));
                         }
                     }));
                 }
@@ -437,7 +668,8 @@ public class MemoryFilesTests
 
             Assert.AreEqual(1, made.Count, "exactly one writer made the file");
             Assert.AreEqual(writers - 1, refused.Count);
-            Assert.IsTrue(refused.All(name => name == "IOException"), string.Join(", ", refused.ToArray()));
+            Assert.IsTrue(refused.All(what => what == "IOException, already there"),
+                "whether a writer found the file at its first look or only when it put its own in place: " + string.Join("; ", refused.ToArray()));
             CollectionAssert.AreEqual(Version(made[0] + 1), File.ReadAllBytes(path), "and the file is that writer's, whole");
             CollectionAssert.AreEqual(new[] { path }, Directory.GetFiles(In("round" + round)), "no temp file is left");
         }
@@ -576,6 +808,109 @@ public class MemoryFilesTests
         byte[] bytes;
         Assert.IsTrue(MemoryFiles.TryReadShared(path, out bytes));
         Assert.AreEqual("back again", Text(bytes));
+    }
+
+    [Test]
+    public void OpenForRead_KeepsNobodyFromReadingWritingMovingOrDeletingTheFile()
+    {
+        // Readers take no lock. So the way a reader has a file open decides what everybody else can still do with it.
+        string path = In("note.alm");
+        File.WriteAllBytes(path, Bytes("content"));
+        List<int> waits = CountWaits();
+
+        using (FileStream reader = MemoryFiles.OpenForRead(path))
+        {
+            Assert.AreEqual("content", Text(MemoryFiles.ReadShared(path)), "a second reader gets in");
+
+            using (var writer = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+                writer.WriteByte((byte)'C');
+            Assert.AreEqual("Content", Text(MemoryFiles.ReadShared(path)), "and so does a writer");
+
+            string moved = MemoryFiles.MoveAside(path, In("trash"));
+            Assert.AreEqual(In("trash", "note.alm"), moved, "the file can be set aside while it is being read");
+            Assert.DoesNotThrow(() => File.Delete(moved), "and deleted");
+
+            Assert.AreEqual((byte)'C', reader.ReadByte(), "all the while the reader goes on with what it opened");
+        }
+
+        Assert.AreEqual(0, waits.Count, "nobody had to wait for the reader");
+        Assert.IsFalse(File.Exists(In("trash", "note.alm")));
+    }
+
+    [Test]
+    public void WriteAtomic_WithoutWindowsOwnCall_UsesWhatDotNetOffers()
+    {
+        // On a system without MoveFileExW the file is put in place with .NET's own calls. Readers may then find the
+        // file missing for a moment, which is why they look twice. The writer itself must work as before.
+        string path = In("notes", "index.alm");
+        MemoryFiles.MoveFileExMissing = true;
+        try
+        {
+            MemoryFiles.WriteAtomic(path, Bytes("first"));
+            Assert.AreEqual("first", Text(File.ReadAllBytes(path)), "a new file");
+            MemoryFiles.WriteAtomic(path, Bytes("second, and longer"));
+            MemoryFiles.WriteAtomic(path, Bytes("third"));
+            Assert.AreEqual("third", Text(MemoryFiles.ReadShared(path)), "a file that was there is replaced");
+
+            var blocker = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            try
+            {
+                List<int> waits = CountWaits(number => { if (number == 2) blocker.Dispose(); });
+                MemoryFiles.WriteAtomic(path, Bytes("fourth"));
+                AssertGrowingWaits(waits, 2);
+
+                waits = CountWaits();
+                using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    IOException inUse = Assert.Throws<IOException>(() => MemoryFiles.WriteAtomic(path, Bytes("fifth")));
+                    StringAssert.Contains("Another program is using the file", inUse.Message);
+                }
+                AssertGrowingWaits(waits, 8);
+
+                File.SetAttributes(path, FileAttributes.ReadOnly);
+                waits = CountWaits();
+                IOException readOnly = Assert.Throws<IOException>(() => MemoryFiles.WriteAtomic(path, Bytes("sixth")));
+                StringAssert.Contains("read-only", readOnly.Message);
+                Assert.AreEqual(0, waits.Count);
+            }
+            finally
+            {
+                blocker.Dispose();
+                File.SetAttributes(path, FileAttributes.Normal);   // or the folder cannot be removed
+            }
+
+            Assert.AreEqual("fourth", Text(File.ReadAllBytes(path)), "what could not be replaced is unchanged");
+            CollectionAssert.AreEqual(new[] { path }, Directory.GetFiles(In("notes")), "no temp file is left");
+        }
+        finally
+        {
+            MemoryFiles.MoveFileExMissing = false;
+        }
+    }
+
+    [TestCase("C:\\Users\\name\\AppData\\Roaming\\AgenLink\\memory\\keyring.alk", true)]
+    [TestCase("c:/memory/keyring.alk", true)]
+    [TestCase("Z:\\", true)]
+    [TestCase("\\\\server\\share\\memory\\keyring.alk", true)]
+    [TestCase("//server/share/memory", true)]
+    [TestCase("\\\\?\\C:\\memory\\keyring.alk", true)]
+    [TestCase("keyring.alk", false)]
+    [TestCase("memory\\keyring.alk", false)]
+    [TestCase(".\\keyring.alk", false)]
+    [TestCase("..\\memory\\keyring.alk", false)]
+    [TestCase("C:keyring.alk", false)]
+    [TestCase("C:memory\\keyring.alk", false)]
+    [TestCase("C:", false)]
+    [TestCase("\\memory\\keyring.alk", false)]
+    [TestCase("/memory/keyring.alk", false)]
+    [TestCase("1:\\memory", false)]
+    [TestCase(" C:\\memory", false)]
+    [TestCase("\\\\", false)]
+    [TestCase("", false)]
+    [TestCase(null, false)]
+    public void IsFullPath_IsTrueOnlyForAPathThatDoesNotDependOnTheCurrentFolderOrDrive(string path, bool expected)
+    {
+        Assert.AreEqual(expected, MemoryFiles.IsFullPath(path));
     }
 
     [Test]
@@ -750,6 +1085,13 @@ public class MemoryFilesTests
         Assert.AreEqual(100, BitConverter.ToInt32(MemoryFiles.ReadShared(counter), 0), "no addition was lost");
     }
 
+    // The two tests below are the only ones that start another program: Windows' own command shell (cmd.exe from the
+    // system folder), with no window, for a moment. One lets it try to read the lock file ("type"), the other lets it
+    // wait ("pause"). Nothing else can show what a second process sees. No script file is written, nothing is
+    // downloaded, and no other program is started. They are marked "StartsAProcess" so that a run can leave them
+    // out. Add no more tests of this kind: a virus scanner may take a hidden command shell for something else.
+    private const string StartsAProcess = "StartsAProcess";
+
     private static System.Diagnostics.Process StartCommandShell(string command)
     {
         return System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
@@ -778,6 +1120,7 @@ public class MemoryFilesTests
     }
 
     [Test]
+    [Category(StartsAProcess)]
     public void Lock_KeepsASecondProcessOut()
     {
         string lockPath = In("store.lock");
@@ -789,6 +1132,7 @@ public class MemoryFilesTests
     }
 
     [Test]
+    [Category(StartsAProcess)]
     public void Lock_IsNotKeptByAProgramThatWasStartedWhileItWasHeld()
     {
         // Agen-Link starts helper programs. If one of them took a copy of the lock along, the memory would stay
@@ -892,7 +1236,7 @@ public class MemoryFilesTests
         File.WriteAllBytes(source, Bytes("content"));
         List<int> waits = CountWaits();
 
-        using (new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        using (MemoryFiles.OpenForRead(source))   // exactly as ReadShared has it open while it reads
         {
             string moved = MemoryFiles.MoveAside(source, In("trash"));
             Assert.AreEqual(In("trash", "k7m2q9x4bt.alm"), moved);
@@ -1010,6 +1354,44 @@ public class MemoryFilesTests
         Assert.IsFalse(File.Exists(free));
     }
 
+    [Test]
+    public void DeleteStaleTemps_OlderThanNothing_RemovesEveryTemp_AlsoOneWrittenThisVeryMoment()
+    {
+        // "Older than nothing" is what a writer asks for when it knows that every other writer is dead. The system
+        // clock moves in steps, so a temp file written just now carries the very time the question is asked at,
+        // and "older" in the strict sense would keep it.
+        string note = Make("k7m2q9x4bt.alm", false);
+        int kept = 0;
+        for (int i = 0; i < 200; i++)
+        {
+            File.WriteAllBytes(In("index.alm.1." + i.ToString("x8") + ".tmp"), Bytes("x"));
+            if (MemoryFiles.DeleteStaleTemps(_dir, TimeSpan.Zero) != 1) kept++;
+        }
+        Assert.AreEqual(0, kept, "temp files that were written a moment before and were kept all the same");
+        Assert.AreEqual(0, Temps().Length);
+
+        // The same for several at once, and for one that was written before the clock was set back.
+        for (int i = 0; i < 40; i++) File.WriteAllBytes(In("index.alm.1." + i.ToString("x8") + ".tmp"), Bytes("x"));
+        File.SetLastWriteTimeUtc(Make("usage.alm.1.ffffffff.tmp", false), DateTime.UtcNow.AddHours(3));
+        Assert.AreEqual(41, MemoryFiles.DeleteStaleTemps(_dir, TimeSpan.Zero));
+        Assert.AreEqual(0, Temps().Length);
+        Assert.IsTrue(File.Exists(note), "only temp files are deleted");
+
+        // A time span below nothing asks for the same.
+        Make("index.alm.1.00000000.tmp", false);
+        Assert.AreEqual(1, MemoryFiles.DeleteStaleTemps(_dir, TimeSpan.FromSeconds(-5)));
+
+        // Any real age still keeps a temp file that may belong to a write that is going on right now.
+        string fresh = Make("index.alm.2.00000000.tmp", false);
+        Assert.AreEqual(0, MemoryFiles.DeleteStaleTemps(_dir, TimeSpan.FromSeconds(30)));
+        Assert.IsTrue(File.Exists(fresh));
+
+        // And "older than nothing" does not take a temp file out of the hands of a writer that still has it open.
+        using (new FileStream(fresh, FileMode.Open, FileAccess.Read, FileShare.Read))
+            Assert.AreEqual(0, MemoryFiles.DeleteStaleTemps(_dir, TimeSpan.Zero), "a temp file that is in use is left for the next time");
+        Assert.IsTrue(File.Exists(fresh));
+    }
+
     // ---- IsInside ----------------------------------------------------------------------------------------------
 
     [TestCase("proj", "proj", true, "the folder itself")]
@@ -1112,6 +1494,84 @@ public class MemoryFilesTests
         Assert.IsTrue(MemoryFiles.IsInside(proj + ":second", proj), "a second stream of the folder itself");
         Assert.IsFalse(MemoryFiles.IsInside(_dir + "\\proj2" + listing + "\\Assets", proj));
         Assert.IsFalse(MemoryFiles.IsInside(_dir + "\\pro:j\\Assets", proj), "the name ends at the colon");
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "GetShortPathNameW", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern int GetShortPathName(string longPath, StringBuilder shortPath, int bufferLength);
+
+    /// <summary>
+    /// The path written with the short names that Windows keeps beside long ones ("PROGRA~1" for "Program Files").
+    /// Null when the last name has no short form, as on a drive where short names are switched off.
+    /// </summary>
+    private static string ShortForm(string path)
+    {
+        var buffer = new StringBuilder(1024);
+        int length = GetShortPathName(path, buffer, buffer.Capacity);
+        if (length <= 0 || length >= buffer.Capacity) return null;
+        string shortPath = buffer.ToString();
+        return string.Equals(Path.GetFileName(shortPath), Path.GetFileName(path), StringComparison.OrdinalIgnoreCase) ? null : shortPath;
+    }
+
+    [Test]
+    public void IsInside_KnowsTheShortNamesWindowsKeepsBesideLongOnes()
+    {
+        // Windows opens a folder with a long name under a second, short name too, and hands out some folders in
+        // that form by itself (the temp folder of an account with a long name). Both spellings are the same folder.
+        string proj = In("a project with a long name");
+        string neighbour = In("a project with a long name 2");
+        Directory.CreateDirectory(Path.Combine(proj, "Assets"));
+        Directory.CreateDirectory(neighbour);
+        string shortProj = ShortForm(proj), shortNeighbour = ShortForm(neighbour);
+        if (shortProj == null || shortNeighbour == null) Assert.Ignore("This drive keeps no short names.");
+        Assert.IsTrue(Directory.Exists(shortProj + "\\Assets"), "Windows opens the folder under its short name");
+        Assert.AreNotEqual(Path.GetFileName(shortProj).ToUpperInvariant(), Path.GetFileName(shortNeighbour).ToUpperInvariant());
+
+        Assert.IsTrue(MemoryFiles.IsInside(shortProj + "\\Assets", proj), "a path written with short names");
+        Assert.IsTrue(MemoryFiles.IsInside(proj + "\\Assets", shortProj), "a folder written with short names");
+        Assert.IsTrue(MemoryFiles.IsInside(shortProj, proj), "the folder itself");
+        Assert.IsTrue(MemoryFiles.IsInside(proj, shortProj));
+        Assert.IsTrue(MemoryFiles.IsInside(shortProj.ToLowerInvariant().Replace('\\', '/') + "/assets/", proj), "in lower case, with the other slashes");
+        Assert.IsTrue(MemoryFiles.IsInside(shortProj + "\\Assets\\not-there-yet\\k7m2q9x4bt.alm", proj), "a file that is not there yet, in a folder that is not there yet");
+        Assert.IsTrue(MemoryFiles.IsInside(shortProj + "\\not-there-yet", shortProj + "\\"), "both written short");
+        Assert.IsTrue(MemoryFiles.IsInside(shortProj + ". \\Assets", proj), "a short name with a dot and a space behind it");
+        Assert.IsTrue(MemoryFiles.IsInside("\\\\?\\" + shortProj + "\\Assets", proj), "the long form of a path, with short names in it");
+
+        Assert.IsFalse(MemoryFiles.IsInside(shortNeighbour, proj), "the neighbour's short name is another folder");
+        Assert.IsFalse(MemoryFiles.IsInside(shortNeighbour + "\\Assets", proj));
+        Assert.IsFalse(MemoryFiles.IsInside(neighbour, shortProj));
+        Assert.IsFalse(MemoryFiles.IsInside(shortProj, proj + "\\Assets"), "a folder is still not inside its own child");
+        Assert.IsFalse(MemoryFiles.IsInside(Path.GetDirectoryName(shortProj), proj), "and the folder above is not inside it");
+    }
+
+    [Test]
+    public void IsInside_WithATildeInAnOrdinaryName_ComparesAsBefore()
+    {
+        // Short names hold a "~". So do some ordinary names, and so may the names of folders that are not there.
+        Directory.CreateDirectory(In("backup~1", "Assets"));
+        Assert.IsTrue(MemoryFiles.IsInside(In("backup~1", "Assets"), In("backup~1")));
+        Assert.IsTrue(MemoryFiles.IsInside(In("BACKUP~1", "assets", "a.cs"), In("backup~1")));
+        Assert.IsFalse(MemoryFiles.IsInside(In("backup~1", "Assets"), In("backup~2")));
+        Assert.IsFalse(MemoryFiles.IsInside(In("backup~1"), In("backup~1", "Assets")));
+
+        Assert.IsTrue(MemoryFiles.IsInside(In("gone~1", "x~1", "a.cs"), In("gone~1")), "nothing is there to ask about, so the text counts");
+        Assert.IsFalse(MemoryFiles.IsInside(In("gone~1", "x"), In("gone~2")));
+        Assert.IsFalse(MemoryFiles.IsInside(In("gone~10"), In("gone~1")));
+        Assert.IsFalse(MemoryFiles.IsInside("Q:\\gone~1\\x", "R:\\gone~1"), "the same name on another drive, there or not");
+        Assert.IsTrue(MemoryFiles.IsInside("~", "."), "a name that is only the sign");
+        Assert.DoesNotThrow(() => MemoryFiles.IsInside(_dir + "\\" + new string('~', 300) + "\\x", _dir + "\\~"), "a name too long to be asked about");
+        Assert.IsTrue(MemoryFiles.IsInside(_dir + "\\" + new string('~', 300) + "\\x", _dir));
+    }
+
+    [Test]
+    public void IsInside_AsksNoServerAboutANetworkFolder()
+    {
+        // Looking up short names means asking the disk. For a network name that would mean waiting for a server
+        // that may not be there, so network folders are compared as they are written.
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.IsTrue(MemoryFiles.IsInside("\\\\agenlink-no-such-server\\share\\proj~1\\Assets", "\\\\agenlink-no-such-server\\share\\proj~1"));
+        Assert.IsFalse(MemoryFiles.IsInside("\\\\agenlink-no-such-server\\share\\proj~1\\Assets", "\\\\agenlink-no-such-server\\share\\proj~2"));
+        Assert.IsTrue(MemoryFiles.IsInside("\\\\?\\UNC\\agenlink-no-such-server\\share\\proj~1\\Assets", "\\\\agenlink-no-such-server\\share\\proj~1"));
+        Assert.Less(watch.ElapsedMilliseconds, 1000, "nothing was looked up");
     }
 
     [Test]

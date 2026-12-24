@@ -1122,6 +1122,171 @@ public class MemoryStoreSafetyTests
         Assert.AreEqual(0, again.Quarantined + again.Missing + again.Repaired, "a second check finds nothing more");
     }
 
+    // ---- deleting for good --------------------------------------------------------------------------------------------
+
+    private const string ThirdId = "bcdefghjkm";
+
+    /// <summary>A note that was changed <paramref name="edits"/> times, so that it has as many earlier versions.</summary>
+    private static Note WithHistory(MemoryStore store, string title, int edits = 1)
+    {
+        Note note = store.Save(NewNote(title), "tester");
+        for (int i = 0; i < edits; i++)
+        {
+            note.Title = title + ", edit " + (i + 1);
+            note = store.Save(note, "tester");
+        }
+        return note;
+    }
+
+    /// <summary>Every file in history/ whose name starts with the note's id: its earlier versions and anything left beside them.</summary>
+    private string[] HistoryFiles(string id)
+    {
+        string folder = _bed.PathOf("history");
+        if (!Directory.Exists(folder)) return new string[0];
+        return Directory.GetFiles(folder).Select(Path.GetFileName).Where(n => n.StartsWith(id + ".", StringComparison.OrdinalIgnoreCase)).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+    }
+
+    /// <summary>Opens a file the way a program does that does not let anybody delete it meanwhile.</summary>
+    private static FileStream Hold(string path)
+    {
+        return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+    }
+
+    [Test]
+    public void DeleteForever_AnEarlierVersionThatCannotBeDeleted_FailsAndTheNoteStaysInTheTrash()
+    {
+        MemoryStore store = _bed.Open();
+        Note note = WithHistory(store, "Has to go completely", 2);
+        Assert.IsTrue(store.Delete(note.Id, "tester"));
+        string trash = _bed.PathOf("trash", note.Id + ".alm");
+        string held = _bed.PathOf("history", note.Id + ".1.alm");
+
+        using (Hold(held))
+        {
+            var failure = Assert.Throws<IOException>(() => store.DeleteForever(note.Id), "an earlier version that is left behind is a failure, and it is said");
+            StringAssert.Contains("in use", failure.Message);
+            StringAssert.DoesNotContain("agenlink-memory-", failure.Message, "no folder in a message");
+            StringAssert.DoesNotContain(note.Id, failure.Message);
+            Assert.IsTrue(File.Exists(trash), "the note stays in the trash, where deleting it can be asked for again");
+            Assert.IsTrue(File.Exists(held));
+            Assert.AreEqual(note.Id, store.Trash().Single().Id, "and the user still sees it there");
+            Assert.IsFalse(File.Exists(_bed.PathOf("pending")), "nothing is half-done that a repair would have to mend");
+        }
+
+        Assert.IsTrue(store.DeleteForever(note.Id), "once the other program let go, asking again removes everything");
+        Assert.IsFalse(File.Exists(trash));
+        Assert.AreEqual(0, HistoryFiles(note.Id).Length, "no earlier version of a note that was deleted for good is left");
+        Assert.AreEqual(0, store.Trash().Count);
+        Assert.IsFalse(store.DeleteForever(note.Id), "it is not there a second time");
+        Assert.AreEqual(1, store.Save(NewNote("The memory still works"), "tester").Rev);
+    }
+
+    [Test]
+    public void DeleteForever_ATrashFileThatCannotBeDeleted_FailsAndCanBeRepeated()
+    {
+        MemoryStore store = _bed.Open();
+        Note note = WithHistory(store, "Has to go completely");
+        Assert.IsTrue(store.Delete(note.Id, "tester"));
+        string trash = _bed.PathOf("trash", note.Id + ".alm");
+
+        using (Hold(trash))
+        {
+            Assert.Throws<IOException>(() => store.DeleteForever(note.Id));
+            Assert.IsTrue(File.Exists(trash));
+            Assert.AreEqual(0, HistoryFiles(note.Id).Length, "the earlier versions go first");
+        }
+        Assert.IsTrue(store.DeleteForever(note.Id));
+        Assert.IsFalse(File.Exists(trash));
+    }
+
+    [Test]
+    public void DeleteForever_RemovesEveryFileOfTheNoteInHistory_AndNoOtherNotes()
+    {
+        MemoryStore store = _bed.Open();
+        Note other = WithHistory(store, "Stays");
+        Note note = WithHistory(store, "Has to go completely", 2);
+        Assert.IsTrue(store.Delete(note.Id, "tester"));
+
+        // What a writer that died, or a copy made by hand, can leave beside the earlier versions.
+        string history = _bed.PathOf("history");
+        File.Copy(Path.Combine(history, note.Id + ".1.alm"), Path.Combine(history, note.Id + ".1 - Copy.alm"));
+        File.Copy(Path.Combine(history, note.Id + ".1.alm"), Path.Combine(history, note.Id + ".01.alm"));
+        File.Copy(Path.Combine(history, note.Id + ".2.alm"), Path.Combine(history, note.Id + ".2.alm.4242.0a1b2c3d.tmp"));
+        Assert.AreEqual(5, HistoryFiles(note.Id).Length);
+
+        Assert.IsTrue(store.DeleteForever(note.Id));
+        Assert.AreEqual(0, HistoryFiles(note.Id).Length, "not one copy of an earlier version is left");
+        CollectionAssert.AreEqual(new[] { other.Id + ".1.alm" }, Directory.GetFiles(history).Select(Path.GetFileName).ToArray(), "another note's versions are not touched");
+        Assert.AreEqual("Stays", store.ReadHistory(other.Id, 1).Title);
+    }
+
+    [Test]
+    public void PurgeTrash_AnEarlierVersionThatCannotBeDeleted_KeepsThatNoteForTheNextPurge()
+    {
+        MemoryStore store = _bed.Open();
+        Note stuck = WithHistory(store, "Stuck", 2);
+        Note free = WithHistory(store, "Free", 2);
+        store.Delete(stuck.Id, "tester");
+        store.Delete(free.Id, "tester");
+        _bed.Now = _bed.Now.AddDays(31);
+        string stuckTrash = _bed.PathOf("trash", stuck.Id + ".alm");
+
+        using (Hold(_bed.PathOf("history", stuck.Id + ".2.alm")))
+        {
+            Assert.AreEqual(1, store.PurgeTrash(), "only a note that is gone completely counts as purged");
+            Assert.IsTrue(File.Exists(stuckTrash), "a note of which an earlier version is left stays in the trash");
+            Assert.IsFalse(File.Exists(_bed.PathOf("trash", free.Id + ".alm")));
+            Assert.AreEqual(0, HistoryFiles(free.Id).Length);
+
+            store.CheckAll();   // the full check purges too; one file in use does not make it fail
+            Assert.IsTrue(File.Exists(stuckTrash));
+            Assert.AreEqual(stuck.Id, store.Trash().Single().Id);
+        }
+
+        Assert.AreEqual(1, store.PurgeTrash(), "the next purge finishes it");
+        Assert.IsFalse(File.Exists(stuckTrash));
+        Assert.AreEqual(0, Directory.GetFiles(_bed.PathOf("history")).Length);
+        Assert.AreEqual(0, store.PurgeTrash());
+    }
+
+    [Test]
+    public void CheckAll_RemovesEarlierVersionsOfNotesThatAreGone_AndKeepsAllOthers()
+    {
+        MemoryStore store = _bed.Open();
+        Note live = WithHistory(store, "Live");
+        Note trashed = WithHistory(store, "In the trash", 2);
+        Note damaged = WithHistory(store, "Damaged");
+        Note renamed = WithHistory(store, "Renamed");
+        Note vanished = WithHistory(store, "Vanished", 2);
+        store.Delete(trashed.Id, "tester");
+        MemoryStoreTests.Bed.FlipOneByte(_bed.NoteFile(damaged.Id));
+        File.Move(_bed.NoteFile(renamed.Id), _bed.NoteFile(ThirdId));
+        File.Delete(_bed.NoteFile(vanished.Id));
+        // What deleting a note for good left behind when it removed the trash file first and then failed.
+        string leftover = _bed.PathOf("history", OtherId + ".4.alm");
+        File.Copy(_bed.PathOf("history", live.Id + ".1.alm"), leftover);
+
+        CheckReport report;
+        using (Hold(leftover))
+        {
+            report = store.CheckAll();
+            Assert.IsTrue(File.Exists(leftover), "a leftover that is in use waits for the next check, and the check does not fail for it");
+        }
+        Assert.AreEqual(1, report.Notes);
+        Assert.AreEqual(2, report.Quarantined, "the damaged file and the renamed one");
+        Assert.AreEqual(0, HistoryFiles(vanished.Id).Length, "a note that is nowhere any more keeps no earlier versions");
+
+        store.CheckAll();
+        Assert.IsFalse(File.Exists(leftover), "the next check removes it");
+        Assert.AreEqual(1, HistoryFiles(live.Id).Length, "a note that is there keeps its earlier versions");
+        Assert.AreEqual(2, HistoryFiles(trashed.Id).Length, "a note in the trash can come back, with its earlier versions");
+        Assert.AreEqual(1, HistoryFiles(damaged.Id).Length, "a note that was set aside keeps them for whoever looks into it");
+        Assert.AreEqual(1, HistoryFiles(renamed.Id).Length, "also when it was set aside under another note's name");
+        Assert.AreEqual("Live", store.ReadHistory(live.Id, 1).Title);
+        Assert.IsTrue(store.RestoreFromTrash(trashed.Id, "tester"));
+        Assert.AreEqual(2, store.History(trashed.Id).Count);
+    }
+
     // ---- what messages may say ----------------------------------------------------------------------------------------
 
     [Test]

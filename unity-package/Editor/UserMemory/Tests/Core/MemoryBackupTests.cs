@@ -30,6 +30,7 @@ public class MemoryBackupTests
     private DateTime _now;
     private Func<DateTime> _clock;
     private Func<string> _user, _machine, _home;
+    private Func<string[]> _reset;
     private readonly List<MemoryStore> _stores = new List<MemoryStore>();
 
     [SetUp]
@@ -41,6 +42,9 @@ public class MemoryBackupTests
         MemoryBackup.IterationsForTests = 1000;
         _clock = MemoryBackup.Clock;
         MemoryBackup.Clock = () => _now;
+        // The tests work in the temp folder, which a real backup refuses. Here Windows "resets" two folders of the test.
+        _reset = MemoryBackup.ResetFolders;
+        MemoryBackup.ResetFolders = () => new[] { At("Profile", "AppData"), At("Profile", "Temp") };
         _user = SecretScrubber.UserName; _machine = SecretScrubber.MachineName; _home = SecretScrubber.HomePath;
         SecretScrubber.UserName = () => "devuser";
         SecretScrubber.MachineName = () => "BUILDBOX7";
@@ -52,6 +56,7 @@ public class MemoryBackupTests
     {
         MemoryBackup.IterationsForTests = 0;
         MemoryBackup.Clock = _clock;
+        MemoryBackup.ResetFolders = _reset;
         SecretScrubber.UserName = _user; SecretScrubber.MachineName = _machine; SecretScrubber.HomePath = _home;
         foreach (MemoryStore store in _stores)
         {
@@ -654,10 +659,15 @@ public class MemoryBackupTests
         note = Keep(first, note);
         Assert.AreEqual(3, note.Rev);
 
-        AssertReport(MemoryBackup.Restore(second, BackupOf(first, "three.backup"), Passphrase), 0, 1, 0, 0);
+        RestoreReport report = MemoryBackup.Restore(second, BackupOf(first, "three.backup"), Passphrase);
+        AssertReport(report, 0, 1, 0, 0);
         Note now = second.Read(note.Id);
         Assert.AreEqual("Version three, changed on the old PC", now.Title, "The version that was changed last wins.");
-        Assert.AreEqual(first.Read(note.Id).ToJson(), now.ToJson(), "It arrives exactly as the backup holds it.");
+        // The second memory holds notes of its own by now and the backup is another memory's: the new text waits for approval.
+        Assert.AreEqual(1, report.Unconfirmed);
+        Assert.AreEqual(NoteStatus.Candidate, now.Status, "Text from another memory is not trusted before the user has seen it.");
+        Assert.AreEqual(NoteSource.Import, now.Source);
+        Assert.AreEqual(3, now.Rev);
         Assert.AreEqual(Day1.AddHours(3), now.Updated);
 
         List<string> earlier = second.History(note.Id).Select(h => second.ReadHistory(note.Id, h.Rev).Title).ToList();
@@ -813,11 +823,11 @@ public class MemoryBackupTests
     [Test]
     public void Restore_NoteOfANewerAgenLinkIsImportedAsItIs()
     {
-        // A newer version may allow what this one does not: the note is taken whole and not rewritten.
-        JObject o = MemoryJson.ParseObject(Fixed(IdK, NoteTypes.Plain, new string('n', NoteRules.MaxTitle + 20)).ToJson());
+        // A note of a newer version that passes every check of this one is taken whole and not rewritten.
+        JObject o = MemoryJson.ParseObject(Checked(Fixed(IdK, NoteTypes.Plain, "A note with a field of tomorrow")).ToJson());
         o["schema"] = Note.CurrentSchema + 1;
+        o["scrub"] = SecretScrubber.Version + 3;
         o["mood"] = "calm";
-        o["tags"] = new JArray("Not A Tag Of Today");
         string json = o.ToString(Formatting.None);
         MemoryStore second = Open("second", 2);
 
@@ -1263,7 +1273,8 @@ public class MemoryBackupTests
         o["schema"] = Note.CurrentSchema + 1;
         o["type"] = "..\\..\\recipe: new";
         MemoryStore store = Open("library");
-        AssertReport(MemoryBackup.Restore(store, CraftNotes("newer-note.backup", o.ToString(Formatting.None)), Passphrase), 1, 0, 0, 0);
+        // Straight into the store: a restore refuses a note whose type this version does not know.
+        store.Import(Note.FromJson(o.ToString(Formatting.None)), "tester");
         string folder = At("out", "readable");
 
         Assert.AreEqual(1, MemoryBackup.ExportReadable(store, folder, null).Written);

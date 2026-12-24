@@ -34,7 +34,11 @@ namespace AgenLink.UserMemory
     ///
     /// Every failure is an IOException (FileNotFoundException for a missing file) whose message names the file and
     /// never its folder: the folder holds the user's name, and messages travel into logs and to the AI.
-    /// Pure .NET plus one call into Windows: no Unity API, safe on any thread.
+    ///
+    /// Whatever makes, replaces, locks, moves or deletes a file wants a full path ("C:\..." or "\\server\share\...")
+    /// and throws ArgumentException for any other: a relative path would be completed from the current folder, and
+    /// inside Unity that is the project, where nothing of the memory may ever be written. Reading takes any path.
+    /// Pure .NET plus two calls into Windows: no Unity API, safe on any thread.
     /// </summary>
     internal static class MemoryFiles
     {
@@ -67,10 +71,27 @@ namespace AgenLink.UserMemory
         private const int ERROR_LOCK_VIOLATION = 33;
         private const int ERROR_FILE_EXISTS = 80;
         private const int ERROR_ALREADY_EXISTS = 183;
+        private const int ERROR_DIRECTORY = 267;
         private const int UnknownError = -1;
 
+        /// <summary>
+        /// The HResult of the IOException for "the file is already there" (see <see cref="AlreadyThere"/>), and of no
+        /// other failure of <see cref="WriteNew"/> or of the key file's Create. It is Windows' own number for
+        /// "already exists". A caller that gets it loads the file that is there.
+        /// </summary>
+        internal const int AlreadyThereHResult = unchecked((int)0x80070000) | ERROR_ALREADY_EXISTS;
+
+        /// <summary>The longest path Windows answers questions about without special marks.</summary>
+        private const int MaxPathToAsk = 260;
+
         private static int _processId;
-        private static volatile bool _moveFileExMissing;
+
+        /// <summary>
+        /// True once Windows' own call for replacing a file turned out to be missing: from then on .NET's calls are
+        /// used. Internal so that a test can take that road on a system where the call is there.
+        /// </summary>
+        internal static volatile bool MoveFileExMissing;
+        private static volatile bool _longNamesMissing;
 
         private static bool OnWindows { get { return Environment.OSVersion.Platform == PlatformID.Win32NT; } }
 
@@ -98,11 +119,11 @@ namespace AgenLink.UserMemory
 
         private static void Write(string path, byte[] bytes, bool replace)
         {
-            string full = FullPath(path, nameof(path));
+            string full = FileToChange(path, nameof(path));
             if (bytes == null) throw new ArgumentNullException(nameof(bytes));
             string name = Path.GetFileName(full);
             string folder = Path.GetDirectoryName(full);
-            if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(folder)) throw new ArgumentException("The path must name a file in a folder.", nameof(path));
+            if (string.IsNullOrEmpty(folder)) throw new ArgumentException("The path must name a file in a folder.", nameof(path));
             if (Directory.Exists(full)) throw new IOException("Could not save " + name + ". A folder with that name is in the way.");
             if (!replace && File.Exists(full)) throw AlreadyThere(name);
 
@@ -113,6 +134,17 @@ namespace AgenLink.UserMemory
                 try
                 {
                     Directory.CreateDirectory(folder);
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                {
+                    // Windows calls a file that stands where a folder should be "already exists" as well.
+                    int error = ErrorOf(e);
+                    if (IsTaken(error)) throw new IOException("Could not save " + name + ". A file is in the way of its folder.", HResultOf(ERROR_DIRECTORY));
+                    throw CouldNotSave(name, error, e.HResult);
+                }
+
+                try
+                {
                     string tempPath = Path.Combine(folder, name + "." + ProcessId.ToString(CultureInfo.InvariantCulture) + "." + Hex(MemoryCrypto.RandomBytes(4)) + ".tmp");
                     using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
                     {
@@ -123,7 +155,7 @@ namespace AgenLink.UserMemory
                 }
                 catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
                 {
-                    throw new IOException("Could not save " + name + Code(ErrorOf(e)) + ".", e.HResult);
+                    throw CouldNotSave(name, ErrorOf(e), e.HResult);
                 }
 
                 PutInPlace(temp, full, name, replace);
@@ -136,6 +168,15 @@ namespace AgenLink.UserMemory
             }
         }
 
+        /// <summary>
+        /// A failure to save that is not "the file is already there". Only <see cref="AlreadyThere"/> may carry
+        /// <see cref="AlreadyThereHResult"/>, whatever number the system gave for something else.
+        /// </summary>
+        private static IOException CouldNotSave(string name, int error, int hresult)
+        {
+            return new IOException("Could not save " + name + Code(error) + ".", hresult == AlreadyThereHResult ? HResultOf(UnknownError) : hresult);
+        }
+
         private static void PutInPlace(string temp, string target, string name, bool replace)
         {
             for (int attempt = 0; ; attempt++)
@@ -143,7 +184,7 @@ namespace AgenLink.UserMemory
                 int error = replace ? MoveOver(temp, target) : MoveNew(temp, target);
                 if (error == 0) return;
                 if (!replace && IsTaken(error)) throw AlreadyThere(name);
-                if (!IsBusy(error)) throw new IOException("Could not save " + name + Code(error) + ".", HResultOf(error));
+                if (!IsBusy(error)) throw CouldNotSave(name, error, HResultOf(error));
                 // Windows gives the same answer for a file that is marked read-only. Waiting does not change that.
                 if (error == ERROR_ACCESS_DENIED && IsReadOnly(target)) throw new IOException("Could not save " + name + ". The file is read-only.", HResultOf(error));
                 if (attempt >= MoveRetries) throw new IOException("Could not save " + name + InUse, HResultOf(error));
@@ -163,15 +204,20 @@ namespace AgenLink.UserMemory
             }
         }
 
-        private static IOException AlreadyThere(string name)
+        /// <summary>
+        /// What <see cref="WriteNew"/> and the key file's Create throw when the file is already there: always this
+        /// sentence and always <see cref="AlreadyThereHResult"/>, whether the file was found at the first look or
+        /// turned up while the new one was being written.
+        /// </summary>
+        internal static IOException AlreadyThere(string name)
         {
-            return new IOException("The file " + name + " is already there. It was left unchanged.", HResultOf(ERROR_ALREADY_EXISTS));
+            return new IOException("The file " + name + " is already there. It was left unchanged.", AlreadyThereHResult);
         }
 
         /// <summary>Renames a file over another one. Gives 0, or the number of the error.</summary>
         private static int MoveOver(string from, string to)
         {
-            if (OnWindows && !_moveFileExMissing)
+            if (OnWindows && !MoveFileExMissing)
             {
                 try
                 {
@@ -181,7 +227,7 @@ namespace AgenLink.UserMemory
                 }
                 catch (Exception e) when (e is DllNotFoundException || e is EntryPointNotFoundException)
                 {
-                    _moveFileExMissing = true;   // not the Windows we know: use what .NET offers
+                    MoveFileExMissing = true;   // not the Windows we know: use what .NET offers
                 }
             }
 
@@ -269,9 +315,18 @@ namespace AgenLink.UserMemory
             }
         }
 
+        /// <summary>
+        /// Opens a file the way every reader of the memory does: so that nobody else is kept from reading it, writing
+        /// it, moving it or deleting it meanwhile. Internal so that a test can hold a file exactly as a reader does.
+        /// </summary>
+        internal static FileStream OpenForRead(string path)
+        {
+            return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        }
+
         private static byte[] ReadOnce(string full)
         {
-            using (var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (FileStream stream = OpenForRead(full))
             {
                 long length = stream.Length;
                 if (length > int.MaxValue) throw new IOException("The file is too large.");
@@ -304,7 +359,7 @@ namespace AgenLink.UserMemory
         /// </summary>
         public static IDisposable Lock(string lockPath, int timeoutMs = 3000)
         {
-            string full = FullPath(lockPath, nameof(lockPath));
+            string full = FileToChange(lockPath, nameof(lockPath));
             var watch = System.Diagnostics.Stopwatch.StartNew();
             long waited = 0;
             bool folderMade = false;
@@ -361,8 +416,8 @@ namespace AgenLink.UserMemory
         /// </summary>
         public static string MoveAside(string path, string folder)
         {
-            string full = FullPath(path, nameof(path));
-            string into = FullPath(folder, nameof(folder));
+            string full = FileToChange(path, nameof(path));
+            string into = PathToChange(folder, nameof(folder));
             string name = Path.GetFileName(full);
             if (!File.Exists(full)) return null;
 
@@ -396,23 +451,31 @@ namespace AgenLink.UserMemory
         /// <summary>
         /// Deletes the temp files ("*.tmp") in this folder, not in the folders inside it, that were last written
         /// longer ago than <paramref name="olderThan"/>: what a writer left behind when it died. A young temp file
-        /// may belong to a write that is going on right now and is kept. Gives the number deleted. Never throws; a
-        /// temp file that cannot be deleted now is left for the next time.
+        /// may belong to a write that is going on right now and is kept. A time span of nothing, or less, means
+        /// every temp file whatever its time: for a writer that knows that no other writer is alive. Gives the
+        /// number deleted. Never throws; a temp file that cannot be deleted now, such as one that a writer still has
+        /// open, is left for the next time. A folder that is not given as a full path (see <see cref="IsFullPath"/>)
+        /// is left alone: it would be looked for in the current folder.
         /// </summary>
         public static int DeleteStaleTemps(string folder, TimeSpan olderThan)
         {
             int deleted = 0;
             try
             {
-                if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder)) return 0;
-                DateTime limit = DateTime.UtcNow - olderThan;
+                if (!IsFullPath(folder) || !Directory.Exists(folder)) return 0;
+                // For "older than nothing" no time is looked at. The system clock moves in steps, so a file written
+                // a moment ago carries the very time of "now" and would never count as older, and neither would a
+                // file from before the clock was set back.
+                bool all = olderThan <= TimeSpan.Zero;
+                DateTime limit = all ? DateTime.MaxValue : DateTime.UtcNow - olderThan;
                 foreach (string file in Directory.GetFiles(folder, "*.tmp"))
                 {
                     try
                     {
                         // Some systems also match longer endings such as ".tmpx" for a three-letter pattern.
                         if (!file.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) continue;
-                        if (!File.Exists(file) || File.GetLastWriteTimeUtc(file) >= limit) continue;
+                        if (!File.Exists(file)) continue;
+                        if (!all && File.GetLastWriteTimeUtc(file) >= limit) continue;
                         File.Delete(file);
                         deleted++;
                     }
@@ -437,8 +500,11 @@ namespace AgenLink.UserMemory
         /// ("C:\proj.\a" is inside "C:\proj"), and so are a stream name after a colon and a "\\?\" in front of the path.
         /// Never throws: input that is no path at all is inside nothing.
         ///
-        /// It looks at the text only. Links, short 8.3 names and a network name for a folder on this PC are not
-        /// followed, so "not inside" is no proof when somebody is trying to get around the question.
+        /// The short second names that Windows keeps for long ones ("PROGRA~1") are turned into the long ones first,
+        /// for as much of a path as is there on a drive of this PC. Apart from that it looks at the text only: links
+        /// between folders (junctions), drive letters made with "subst" or mapped to a network folder, a network name
+        /// for a folder on this PC, short names on a network folder and short names without a "~" (set by hand) are
+        /// not followed. So "not inside" is no proof when somebody is trying to get around the question.
         /// </summary>
         public static bool IsInside(string path, string folder)
         {
@@ -488,7 +554,53 @@ namespace AgenLink.UserMemory
                 string shorter = name.TrimEnd('.', ' ');
                 resolved.Append(shorter.Length > 0 ? shorter : name);
             }
-            return resolved.ToString().TrimEnd(separator);
+            return WithLongNames(resolved.ToString().TrimEnd(separator));
+        }
+
+        /// <summary>
+        /// Windows keeps a second, short name for a file or folder with a long one ("PROGRA~1" for "Program Files")
+        /// and opens it under either. Here the short names in a full path are replaced by the long ones, as far as
+        /// the path is there to be asked about: what is not there yet has no short name and stays as it is written.
+        /// The disk is asked only when a name holds a "~", as every short name that Windows makes up does, and only
+        /// for a path on a drive letter: a network server may not answer for a long time. No answer keeps the text.
+        /// </summary>
+        private static string WithLongNames(string full)
+        {
+            const int drive = 2;   // "C:"
+            if (_longNamesMissing || full.Length <= drive || full[1] != ':' || full.Length >= MaxPathToAsk) return full;
+            try
+            {
+                char separator = Path.DirectorySeparatorChar;
+                string head = full, tail = "";
+                while (head.Length > drive && head.IndexOf('~', drive) >= 0)
+                {
+                    string known = LongNamesOf(head);
+                    if (known != null) return known.TrimEnd(separator) + tail;
+                    int cut = head.LastIndexOf(separator);
+                    if (cut < drive) break;
+                    tail = head.Substring(cut) + tail;
+                    head = head.Substring(0, cut);
+                }
+            }
+            catch (Exception e) when (e is DllNotFoundException || e is EntryPointNotFoundException)
+            {
+                _longNamesMissing = true;   // not the Windows we know: the text has to do
+            }
+            return full;
+        }
+
+        /// <summary>The path with long names only. Null when Windows gives no answer: the path is not there or may not be looked at.</summary>
+        private static string LongNamesOf(string path)
+        {
+            var buffer = new StringBuilder(1024);
+            int length = GetLongPathName(path, buffer, buffer.Capacity);
+            if (length >= buffer.Capacity)
+            {
+                // Too small: the answer is the size that is needed. A long name can be far longer than its short one.
+                buffer = new StringBuilder(length + 1);
+                length = GetLongPathName(path, buffer, buffer.Capacity);
+            }
+            return length > 0 && length < buffer.Capacity ? buffer.ToString() : null;
         }
 
         /// <summary>"\\?\C:\x" and "\\.\C:\x" are "C:\x", and "\\?\UNC\server\share" is "\\server\share". Anything else is left alone.</summary>
@@ -509,10 +621,52 @@ namespace AgenLink.UserMemory
 
         // ---- helpers -------------------------------------------------------------------------------------------
 
+        /// <summary>For reading. A relative path counts from the current folder.</summary>
         private static string FullPath(string path, string argument)
         {
             if (string.IsNullOrEmpty(path)) throw new ArgumentException("A path is needed.", argument);
             return Path.GetFullPath(path);
+        }
+
+        /// <summary>
+        /// True for a path that says by itself where it is: "C:\..." or "\\server\share\...". False for anything that
+        /// Windows completes from the current folder or the current drive: "notes\a.alm", "C:a.alm", "\a.alm".
+        /// Inside Unity the current folder is the project, the one place where nothing of the memory may be written.
+        /// </summary>
+        internal static bool IsFullPath(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            if (!OnWindows) return path[0] == Path.DirectorySeparatorChar;
+            if (path.Length >= 3 && path[1] == ':' && IsSeparator(path[2])) return (path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z');
+            return path.Length > 2 && IsSeparator(path[0]) && IsSeparator(path[1]);
+        }
+
+        /// <summary>
+        /// The full path of a file or folder that is about to be made, locked, moved or written into. Stricter than
+        /// for reading: it has to be a full path already (see <see cref="IsFullPath"/>), and behind the drive letter
+        /// no name may hold a colon. A colon there names a second stream inside another file, which no folder
+        /// listing shows.
+        /// </summary>
+        private static string PathToChange(string path, string argument)
+        {
+            if (string.IsNullOrEmpty(path)) throw new ArgumentException("A path is needed.", argument);
+            if (!IsFullPath(path)) throw new ArgumentException("A full path is needed, one that does not depend on the current folder.", argument);
+            string full = Path.GetFullPath(path);
+            if (OnWindows)
+            {
+                bool marked = full.Length >= 6 && IsSeparator(full[0]) && IsSeparator(full[1]) && (full[2] == '?' || full[2] == '.') && IsSeparator(full[3]) && full[5] == ':';   // "\\?\C:\..."
+                int afterDrive = full[1] == ':' ? 2 : marked ? 6 : 0;
+                if (full.IndexOf(':', afterDrive) >= 0) throw new ArgumentException("The path must not hold a colon behind the drive letter.", argument);
+            }
+            return full;
+        }
+
+        /// <summary>Like <see cref="PathToChange"/>, for a path that has to name a file: one that ends in a slash names a folder.</summary>
+        private static string FileToChange(string path, string argument)
+        {
+            string full = PathToChange(path, argument);
+            if (string.IsNullOrEmpty(Path.GetFileName(full))) throw new ArgumentException("The path must name a file.", argument);
+            return full;
         }
 
         private static int ProcessId
@@ -600,5 +754,9 @@ namespace AgenLink.UserMemory
         [DllImport("kernel32.dll", EntryPoint = "MoveFileExW", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool MoveFileEx(string existingFileName, string newFileName, int flags);
+
+        /// <summary>Gives the length of the answer, the size that is needed when the buffer is too small, or 0 when there is no answer.</summary>
+        [DllImport("kernel32.dll", EntryPoint = "GetLongPathNameW", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern int GetLongPathName(string shortPath, StringBuilder longPath, int bufferLength);
     }
 }

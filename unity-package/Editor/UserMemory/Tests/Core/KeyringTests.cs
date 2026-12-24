@@ -355,6 +355,68 @@ public class KeyringTests
     }
 
     [Test]
+    public void Create_SaysTheSame_WhetherTheFileWasThereBeforeOrTurnedUpMeanwhile()
+    {
+        // The caller's answer to both is the same: load the file that is there. So both have to look the same.
+        File.WriteAllText(_path, "there before");
+        IOException before = Assert.Throws<IOException>(() => Keyring.Create(_path, _protector));
+        File.Delete(_path);
+
+        _protector.OnProtect = () => File.WriteAllText(_path, "turned up meanwhile");
+        IOException meanwhile = Assert.Throws<IOException>(() => Keyring.Create(_path, _protector));
+
+        Assert.AreEqual(before.Message, meanwhile.Message, "one sentence for both");
+        Assert.AreEqual("The file keyring.alk is already there. It was left unchanged.", before.Message);
+        Assert.AreEqual(MemoryFiles.AlreadyThereHResult, before.HResult);
+        Assert.AreEqual(MemoryFiles.AlreadyThereHResult, meanwhile.HResult);
+        Assert.AreEqual(unchecked((int)0x800700B7), MemoryFiles.AlreadyThereHResult, "Windows' own number for 'already exists'");
+        Assert.AreEqual("turned up meanwhile", File.ReadAllText(_path));
+    }
+
+    [Test]
+    public void Create_WhenItsFolderCannotBeMade_DoesNotSayThatTheKeyFileIsThere()
+    {
+        // A file stands where the memory's folder should be. Windows calls that "already exists" as well, but there is
+        // no key file to load.
+        File.WriteAllText(Path.Combine(_dir, "memory"), "a file, not a folder");
+        _path = Path.Combine(_dir, "memory", "keyring.alk");
+
+        IOException error = Assert.Throws<IOException>(() => Keyring.Create(_path, _protector));
+
+        Assert.AreNotEqual(MemoryFiles.AlreadyThereHResult, error.HResult);
+        StringAssert.DoesNotContain("already there", error.Message);
+        StringAssert.Contains("keyring.alk", error.Message);
+        StringAssert.DoesNotContain(_dir, error.Message);
+        Assert.IsFalse(error.Message.Contains("\\") || error.Message.Contains("/"), "no path in: " + error.Message);
+        Assert.AreEqual("a file, not a folder", File.ReadAllText(Path.Combine(_dir, "memory")));
+        CollectionAssert.AreEqual(new[] { Path.Combine(_dir, "memory") }, Directory.GetFileSystemEntries(_dir));
+
+        // The same for a folder that has taken the key file's name.
+        _path = Path.Combine(_dir, "keyring.alk");
+        Directory.CreateDirectory(_path);
+        error = Assert.Throws<IOException>(() => Keyring.Create(_path, _protector));
+        Assert.AreNotEqual(MemoryFiles.AlreadyThereHResult, error.HResult);
+        Assert.AreEqual(0, Directory.GetFileSystemEntries(_path).Length);
+    }
+
+    [Test]
+    public void Create_NeedsAFullPath_SoThatNoKeyFileLandsInTheCurrentFolder()
+    {
+        // Inside Unity the current folder is the project. Each spelling here leads into this test's own folder.
+        List<string> spellings = MemoryFilesTests.SpellingsThatAreNotFullPaths(_dir);
+        if (spellings.Count == 0) Assert.Ignore("From the current folder there is no relative way to write the test's folder.");
+
+        foreach (string folder in spellings)
+        {
+            ArgumentException error = Assert.Throws<ArgumentException>(() => Keyring.Create(folder + "\\keyring.alk", _protector), folder);
+            StringAssert.Contains("full path", error.Message);
+        }
+
+        Assert.AreEqual(0, Directory.GetFileSystemEntries(_dir).Length, "nothing was written");
+        Assert.IsNull(_protector.LastKeyCopy, "and no key was made for it");
+    }
+
+    [Test]
     public void Create_FromSeveralThreadsAtOnce_MakesOneKeyFile_AndTheOthersAreToldSo()
     {
         // Two Unity Editors make their first save in the same moment. A second key file over the first would lock
@@ -381,7 +443,7 @@ public class KeyringTests
                         }
                         catch (Exception e)
                         {
-                            lock (refused) refused.Add(e.GetType().Name);
+                            lock (refused) refused.Add(e.GetType().Name + (e.HResult == MemoryFiles.AlreadyThereHResult ? "" : ", but not as 'already there'"));
                         }
                     }));
                 }

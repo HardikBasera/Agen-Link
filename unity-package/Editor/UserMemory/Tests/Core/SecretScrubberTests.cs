@@ -575,6 +575,11 @@ public class SecretScrubberTests
         AssertCut("the admin password is Example2026!", "the admin password is " + P);
         AssertCut("password: /Summer2026!", "password: " + P);
         AssertCut("password: .hunter2", "password: " + P);
+        AssertCut("password: [Tr0ub4dor]", "password: " + P);
+        AssertCut("the wifi password is <Kq9mZp7x>", "the wifi password is " + P);
+        AssertCut("password: {Summer!Rain}", "password: " + P);
+        foreach (string kept in new[] { "password: {0}", "password: ${DB_PASSWORD_2}", "password: <set in CI>", "password: [see the vault]", "password: $(cat pw.txt)" })
+            AssertSame(kept);
         foreach (string kept in new[] { "password: <YOUR_PASSWORD>", "password: ${DB_PASSWORD}", "password: $DB_PASSWORD", "password: %DB_PASSWORD%", "password: {{ vault.db }}",
                                         "password = os.environ[\"DB_PASSWORD\"]", "password = GetSecret(\"db\")", "password: your-password-here", "password: example", "password = config.Password" })
             AssertSame(kept);
@@ -692,6 +697,11 @@ public class SecretScrubberTests
         AssertCut("the PIN for the console is 4821.", "the PIN for the console is " + P + ".");
         AssertCut("pin number: 4821", "pin number: " + P);
         AssertCut("my card pin 4821 is on the note", "my card pin " + P + " is on the note");
+        AssertCut("Passwords:\n- wifi: hunter2\n- admin: Tr0ub4dor&3\nKeep them out of the repo.", "Passwords:\n- wifi: " + P + "\n- admin: " + P + "\nKeep them out of the repo.");
+        AssertCut("**Build passwords:**\nkeystore: swordfish\nalias: Summer2026!", "**Build passwords:**\nkeystore: " + P + "\nalias: " + P);
+        AssertCut("<password>hunter2</password>", "<password>" + P + "</password>");
+        AssertSame("<password>${env.DB_PASSWORD}</password>");
+        AssertSame("Passwords:\n- wifi: unchanged\n- rules: below\nNothing else is written down.");
         AssertSame("keystore password:\nIt is kept in the team vault, ask the owner.");
         AssertSame("Backup codes:\nStore them in the safe, never in the project.");
     }

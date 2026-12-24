@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using AgenLink.UserMemory;
@@ -74,11 +75,68 @@ public class SharedProjectTests
         Assert.AreEqual("", info.GitFolder, "Without a repository there is no git folder.");
     }
 
+    /// <summary>The real disk, but nothing outside one folder is there. So a test never depends on what lies above the temp folder.</summary>
+    private sealed class Fenced : GitFiles
+    {
+        private readonly string _inside;
+        public readonly List<string> Touched = new List<string>();
+        public Fenced(string inside) { _inside = Path.GetFullPath(inside).TrimEnd('\\', '/') + "\\"; }
+        private bool Inside(string path)
+        {
+            Touched.Add(path);
+            return (path.TrimEnd('\\', '/') + "\\").StartsWith(_inside, StringComparison.OrdinalIgnoreCase);
+        }
+        public override bool FolderExists(string path) { return Inside(path) && base.FolderExists(path); }
+        public override bool FileExists(string path) { return Inside(path) && base.FileExists(path); }
+        public override bool HasEntries(string folder) { return Inside(folder) && base.HasEntries(folder); }
+        public override Stream OpenRead(string path)
+        {
+            if (!Inside(path)) throw new FileNotFoundException();
+            return base.OpenRead(path);
+        }
+    }
+
+    /// <summary>A disk that only exists in memory: a path and the text of the file there. No call ever reaches the real disk or a network.</summary>
+    private sealed class Fake : GitFiles
+    {
+        public readonly Dictionary<string, string> FilesByPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        public readonly List<string> Touched = new List<string>();
+        public bool Throws;
+        private string Seen(string path)
+        {
+            Touched.Add(path);
+            if (Throws) throw new IOException("the disk is gone");
+            return path.Replace('/', '\\').TrimEnd('\\');
+        }
+        public override bool FileExists(string path) { return FilesByPath.ContainsKey(Seen(path)); }
+        public override bool FolderExists(string path)
+        {
+            string prefix = Seen(path) + "\\";
+            foreach (string file in FilesByPath.Keys)
+                if (file.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+        public override bool HasEntries(string folder) { return FolderExists(folder); }
+        public override Stream OpenRead(string path)
+        {
+            string text;
+            if (!FilesByPath.TryGetValue(Seen(path), out text)) throw new FileNotFoundException();
+            return new MemoryStream(Encoding.UTF8.GetBytes(text));
+        }
+    }
+
+    private static void AssertCareful(SharedInfo info, string why)
+    {
+        Assert.IsTrue(info.IsGitRepo, why);
+        Assert.IsTrue(info.HasRemote, why);
+    }
+
     [Test]
     public void Detect_NoGitAnywhere()
     {
-        // Seven folders deep, so the search never leaves this test's own folder.
-        AssertNotARepo(SharedProject.Detect(Folder("1", "2", "3", "4", "5", "6", "7")));
+        var files = new Fenced(_root);
+        AssertNotARepo(SharedProject.Detect(Folder("1", "2", "3", "4", "5", "6", "7"), files));
+        Assert.IsTrue(files.Touched.Exists(p => Path.GetFullPath(p).Length < _root.Length), "The search must go on above the project, up to the top of the drive.");
     }
 
     [TestCase(null)]
@@ -87,8 +145,89 @@ public class SharedProjectTests
     [TestCase("D:\\bad|name<>\\project")]
     public void Detect_NothingUsableIsNotARepoAndDoesNotThrow(string folder)
     {
-        AssertNotARepo(SharedProject.Detect(folder));
+        Assert.DoesNotThrow(() => SharedProject.Detect(folder), "Bad input must never throw.");
+        AssertNotARepo(SharedProject.Detect(folder, new Fenced(_root)));
     }
+
+    // ---------------------------------------------------------------- never to another computer
+
+    private const string Share = "\\\\localhost\\agenlink-test";
+    private const string Local = "C:\\work\\Game";
+
+    private static IEnumerable<string> PathsToAnotherComputer()
+    {
+        yield return "\\\\other-pc\\share\\repo.git";
+        yield return "//other-pc/share/repo.git";
+        yield return "\\/other-pc/share/repo.git";
+        yield return "/\\other-pc\\share\\repo.git";
+        yield return "\\\\?\\UNC\\other-pc\\share\\repo.git";
+        yield return "\\\\.\\UNC\\other-pc\\share\\repo.git";
+        yield return "//?/C:/elsewhere/repo.git";
+        yield return "\\\\.\\C:\\elsewhere\\repo.git";
+        yield return "\\??\\UNC\\other-pc\\share\\repo.git";
+        yield return "\\\\\\other-pc\\share\\repo.git";
+        yield return "\\\\other-pc";
+        yield return "\\\\localhost\\another-share\\repo.git";
+    }
+
+    private static bool LeadsAway(string path)
+    {
+        string p = path.Replace('/', '\\');
+        return p.StartsWith("\\\\", StringComparison.Ordinal) || p.Contains("other-pc") || p.Contains("elsewhere") || p.Contains("another-share");
+    }
+
+    [TestCaseSource("PathsToAnotherComputer")]
+    public void Detect_GitFileThatPointsToAnotherComputerIsNotFollowed(string target)
+    {
+        var files = new Fake();
+        files.FilesByPath[Local + "\\.git"] = "gitdir: " + target + "\n";
+        SharedInfo info = SharedProject.Detect(Local, files);
+        AssertCareful(info, "A .git file that points to another computer gives the careful answer.");
+        AssertSameFolder(Local, info.GitFolder);
+        Assert.IsFalse(files.Touched.Exists(LeadsAway), "No file call may be made on a path to another computer.");
+    }
+
+    [TestCaseSource("PathsToAnotherComputer")]
+    public void Detect_CommonDirThatPointsToAnotherComputerIsNotFollowed(string target)
+    {
+        var files = new Fake();
+        files.FilesByPath[Local + "\\.git"] = "gitdir: C:/work/store/wt\n";
+        files.FilesByPath["C:\\work\\store\\wt\\commondir"] = target + "\n";
+        files.FilesByPath["C:\\work\\store\\wt\\config"] = LocalConfig;
+        AssertCareful(SharedProject.Detect(Local, files), "A commondir file that points to another computer gives the careful answer.");
+        Assert.IsFalse(files.Touched.Exists(LeadsAway), "No file call may be made on a path to another computer.");
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void Detect_ProjectOnAShareMayUseItsOwnShare(bool relative)
+    {
+        var files = new Fake();
+        string project = Share + "\\games\\Game";
+        files.FilesByPath[project + "\\.git"] = "gitdir: " + (relative ? "../store/wt" : Share.Replace('\\', '/') + "/games/store/wt") + "\n";
+        files.FilesByPath[Share + "\\games\\store\\wt\\commondir"] = relative ? "..\n" : Share + "\\games\\store\n";
+        files.FilesByPath[Share + "\\games\\store\\config"] = LocalConfig;
+        SharedInfo info = SharedProject.Detect(project, files);
+        Assert.IsTrue(info.IsGitRepo);
+        Assert.IsFalse(info.HasRemote, "A project that lives on a share may be read on that same share.");
+
+        files.FilesByPath[project + "\\.git"] = "gitdir: \\\\localhost\\another-share\\wt\n";
+        AssertCareful(SharedProject.Detect(project, files), "Another share of the same server is still another place.");
+        Assert.IsFalse(files.Touched.Exists(p => p.Contains("another-share")), "No file call may be made on the other share.");
+    }
+
+    [Test]
+    public void IsElsewhere_Table()
+    {
+        Assert.IsFalse(SharedProject.IsElsewhere("C:\\repo\\.git", Local), "A drive path is on this computer.");
+        Assert.IsFalse(SharedProject.IsElsewhere("\\repo\\.git", Local), "One slash is the current drive.");
+        Assert.IsFalse(SharedProject.IsElsewhere("../.git/modules/sub", Local), "A relative path stays where the project is.");
+        Assert.IsTrue(SharedProject.IsElsewhere(Share + "\\x", Local), "A share is another computer for a project on a drive.");
+        Assert.IsFalse(SharedProject.IsElsewhere("//LOCALHOST/AgenLink-Test/x", Share + "\\Game"), "The project's own share, in any spelling.");
+        Assert.IsTrue(SharedProject.IsElsewhere("\\\\?\\UNC\\localhost\\agenlink-test\\x", Share + "\\Game"), "A device form is never followed.");
+    }
+
+    // ---------------------------------------------------------------- the search goes to the top
 
     [Test]
     public void Detect_PlainRepoWithoutRemote()
@@ -152,11 +291,49 @@ public class SharedProjectTests
         AssertSameFolder(repo, info.GitFolder);
     }
 
-    [Test]
-    public void Detect_GitSevenLevelsUpIsNotFound()
+    [TestCase(7)]
+    [TestCase(12)]
+    public void Detect_GitManyLevelsUpIsFound(int levels)
     {
-        Repo("repo", RemoteConfig);
-        AssertNotARepo(SharedProject.Detect(Folder("repo", "1", "2", "3", "4", "5", "6", "7")));
+        string repo = Repo("repo", RemoteConfig);
+        var parts = new List<string> { "repo" };
+        for (int i = 1; i <= levels; i++) parts.Add("f" + i);
+        SharedInfo info = SharedProject.Detect(Folder(parts.ToArray()));
+        Assert.IsTrue(info.IsGitRepo, "The search goes up to the top of the drive, as git itself does.");
+        Assert.IsTrue(info.HasRemote);
+        AssertSameFolder(repo, info.GitFolder);
+    }
+
+    private static string Deep(int levels)
+    {
+        var sb = new StringBuilder("C:");
+        for (int i = 0; i < levels; i++) sb.Append("\\a");
+        return sb.ToString();
+    }
+
+    [Test]
+    public void Detect_ASearchThatStopsBeforeTheTopGivesTheCarefulAnswer()
+    {
+        var files = new Fake();
+        AssertNotARepo(SharedProject.Detect(Deep(SharedProject.MaxParents), files));
+        Assert.AreEqual(2 * (SharedProject.MaxParents + 1), files.Touched.Count, "Every folder up to the top is looked at once.");
+
+        SharedInfo info = SharedProject.Detect(Deep(SharedProject.MaxParents + 5), new Fake());
+        AssertCareful(info, "When the search stops before the top of the drive, nothing is known, so the project counts as shared.");
+        Assert.AreEqual("", info.GitFolder);
+    }
+
+    [Test]
+    public void Detect_AnErrorDuringTheSearchGivesTheCarefulAnswer()
+    {
+        AssertCareful(SharedProject.Detect(Local, new Fake { Throws = true }), "A search that fails must not say that the project is private.");
+    }
+
+    [Test]
+    public void Detect_ConfigWithOldMacLineEndsIsStillRead()
+    {
+        string repo = Repo("game", "[core]\r\tbare = false\r[remote \"origin\"]\r\turl = x\r");
+        Assert.IsTrue(SharedProject.Detect(repo).HasRemote, "A remote section must not hide behind a line end of another kind.");
     }
 
     [Test]
@@ -269,6 +446,7 @@ public class SharedProjectTests
     [TestCase("[remote\"origin\"]")]
     [TestCase("[remote.origin]")]
     [TestCase("[remote \"origin\"] url = x")]
+    [TestCase("[svn-remote \"svn\"]")]
     public void Detect_RemoteSectionInAnySpelling(string line)
     {
         string unix = Repo("unix", "[core]\n\tbare = false\n" + line + "\n\turl = x\n");

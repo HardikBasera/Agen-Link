@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security;
 using System.Text;
 using Newtonsoft.Json;
@@ -16,10 +17,18 @@ namespace AgenLink.UserMemory
         public int Added;
         /// <summary>Notes that were newer in the backup. The version that was here went to the note's history.</summary>
         public int Updated;
-        /// <summary>Notes that are the same or newer here, and notes that are in this PC's trash.</summary>
+        /// <summary>Unchanged: notes that are the same or newer here, and notes that are in this PC's trash.</summary>
         public int Skipped;
-        /// <summary>Entries that were not taken: not a note, against the note rules, or refused by the scrubber.</summary>
+        /// <summary>
+        /// Entries that were not taken: not a note, too large, against the note rules, refused by the scrubber or by the
+        /// safety check, or a note of a newer Agen-Link that would have replaced a note of this version.
+        /// </summary>
         public int Refused;
+        /// <summary>
+        /// Of the added and updated notes, those that came in without the user's approval, because the backup was made by
+        /// another memory and this one already held notes. They wait in the Memory tab until the user approves them.
+        /// </summary>
+        public int Unconfirmed;
     }
 
     /// <summary>What a readable export wrote, and where.</summary>
@@ -52,7 +61,8 @@ namespace AgenLink.UserMemory
     ///   25  .. one sealed record (see <see cref="MemoryCrypto"/>), type Backup, id "backup", revision 1
     /// Key: master = PBKDF2-HMAC-SHA512(passphrase, salt, rounds, 32 bytes), then the two working keys as the store makes
     /// them, with the salt in the place of the store id and key id 0. The record holds the JSON
-    /// {"schema":1,"made":"...","notes":[ each note's own JSON object ]} with every note that is not in the trash.
+    /// {"schema":1,"made":"...","store":"(32 hex digits)","notes":[ each note's own JSON object ]} with every note that
+    /// is not in the trash. "store" is the id of the memory that made the backup.
     /// The 25 bytes in front are not covered by the record's tag, but every one of them decides the key or is checked
     /// by itself, so a change to any byte of the file is noticed.
     ///
@@ -105,6 +115,9 @@ namespace AgenLink.UserMemory
         internal const string InsideAUnityProject = "This place is inside a Unity project. Choose a place outside it, so the notes stay private.";
         internal const string InsideAGitRepository = "This place is inside a git repository. Choose a place outside it, so the notes are never shared by accident.";
         internal const string HoldsOtherFiles = "This folder already holds other files. Choose an empty folder, or the folder of an earlier export.";
+        internal const string InsideAppData = "Choose a folder outside AppData and Temp. Windows removes those when it is reset.";
+        /// <summary>No note in a backup may be larger, whatever fields it holds. A real note is a few thousand bytes.</summary>
+        internal const int MaxNoteBytes = 64 * 1024;
         internal static readonly string DoesNotFit = "This backup does not fit. The memory holds at most " + MemoryStore.MaxNotes.ToString("N0", CultureInfo.InvariantCulture) +
                                                      " notes. Delete some notes first, then restore again.";
 
@@ -112,8 +125,14 @@ namespace AgenLink.UserMemory
         /// <summary>When above 0, backups are made with this many rounds, and files with as few are accepted. Tests only: the real number takes seconds.</summary>
         internal static int IterationsForTests;
         internal static Func<DateTime> Clock = () => DateTime.UtcNow;
+        /// <summary>
+        /// The folders Windows empties when it is reset: AppData (Roaming, Local, LocalLow) and the temp folders. A copy of
+        /// the notes is never written into one of them. Tests name folders of their own here.
+        /// </summary>
+        internal static Func<string[]> ResetFolders = WindowsResetFolders;
 
         private const int ContentSchema = 1;
+        private const string KeyFileName = "keyring.alk";
         private const string RecordId = "backup";
         private const ulong RecordRevision = 1;
         private const uint KeyId = 0;
@@ -136,7 +155,8 @@ namespace AgenLink.UserMemory
 
         /// <summary>
         /// Tells whether a backup file may be written to this path. Bad when the place is inside the open project, inside
-        /// any Unity project or inside a git work tree: a backup there could be committed or shared. Never throws.
+        /// any Unity project or inside a git work tree (a backup there could be committed or shared), and when it is
+        /// inside AppData or a temp folder (Windows removes those when it is reset). Folder links are followed. Never throws.
         /// </summary>
         public static RuleResult CheckDestination(string path, string projectFolder)
         {
@@ -188,14 +208,176 @@ namespace AgenLink.UserMemory
             }
         }
 
-        /// <summary>The rules every copy of the notes must keep: never in the memory's folder, a project or a repository.</summary>
+        /// <summary>
+        /// The rules every copy of the notes must keep: never in the memory's folder, a project, a repository, AppData or
+        /// a temp folder. Every rule is asked twice: for the path as it is written, and for the path the disk really has
+        /// once every folder link on the way is followed. A link is not refused for being one (cloud folders are links):
+        /// it is followed. A folder that exists but cannot be asked where it really is, is not used.
+        /// </summary>
         private static string PlaceProblem(string folder, string projectFolder, string storeFolder)
         {
-            if (HasText(storeFolder) && MemoryFiles.IsInside(folder, storeFolder)) return InsideTheMemory;
-            if (HasText(projectFolder) && MemoryFiles.IsInside(folder, projectFolder)) return InsideThisProject;
-            if (IsInsideUnityProject(folder)) return InsideAUnityProject;
-            if (IsInsideGitWorkTree(folder)) return InsideAGitRepository;
+            string real = null;
+            if (OnWindows)
+            {
+                real = PhysicalPath(folder);
+                if (real == null) return CannotUsePlace;
+            }
+            if (Inside(folder, real, storeFolder)) return InsideTheMemory;
+            if (Inside(folder, real, projectFolder)) return InsideThisProject;
+            if (IsInsideUnityProject(folder) || (real != null && IsInsideUnityProject(real))) return InsideAUnityProject;
+            if (IsInsideGitWorkTree(folder) || (real != null && IsInsideGitWorkTree(real))) return InsideAGitRepository;
+            string[] emptied = null;
+            try
+            {
+                emptied = ResetFolders == null ? null : ResetFolders();
+            }
+            catch (Exception)
+            {
+                return CannotUsePlace;   // the folders Windows empties could not be named, so no place is known to be safe
+            }
+            foreach (string gone in emptied ?? new string[0])
+                if (!IsDriveTop(gone) && Inside(folder, real, gone)) return InsideAppData;
             return null;
+        }
+
+        private static bool OnWindows { get { return Environment.OSVersion.Platform == PlatformID.Win32NT; } }
+
+        /// <summary>
+        /// True when the place is the folder or inside it: by the written paths, or by the paths the disk really has
+        /// (the folder may be named through a link as well as the place).
+        /// </summary>
+        private static bool Inside(string written, string real, string folder)
+        {
+            if (!HasText(folder)) return false;
+            if (MemoryFiles.IsInside(written, folder)) return true;
+            if (real == null) return false;
+            if (MemoryFiles.IsInside(real, folder)) return true;
+            string realFolder;
+            try
+            {
+                string full = FullPath(folder);
+                realFolder = full == null ? null : PhysicalPath(full);
+            }
+            catch (MemoryBackupException)
+            {
+                realFolder = null;
+            }
+            return realFolder != null && (MemoryFiles.IsInside(real, realFolder) || MemoryFiles.IsInside(written, realFolder));
+        }
+
+        /// <summary>A whole drive is never taken for a folder that Windows empties, whatever a setting says.</summary>
+        private static bool IsDriveTop(string folder)
+        {
+            try
+            {
+                string full = HasText(folder) ? Path.GetFullPath(folder) : null;
+                return full == null || string.Equals(full, Path.GetPathRoot(full), StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception)
+            {
+                return true;   // no usable path: nothing can be inside it
+            }
+        }
+
+        /// <summary>
+        /// The path the disk really has for a full path: the deepest folder on it that exists is opened and asked for
+        /// its final path, which follows every link (junction, symbolic link, mapped drive), and the parts that do not
+        /// exist yet are added again. Null when that cannot be told.
+        /// </summary>
+        private static string PhysicalPath(string full)
+        {
+            try
+            {
+                var missing = new List<string>();
+                string existing = full;
+                while (!Directory.Exists(existing))
+                {
+                    string above = Path.GetDirectoryName(existing);
+                    if (string.IsNullOrEmpty(above) || missing.Count > 512) return null;   // not even the drive is there
+                    missing.Add(Path.GetFileName(existing));
+                    existing = above;
+                }
+                string real = FinalPath(existing);
+                if (real == null) return null;
+                for (int i = missing.Count - 1; i >= 0; i--) real = Path.Combine(real, missing[i]);
+                return real;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>Opens a folder without asking for any right to its content and asks Windows where it really is.</summary>
+        private static string FinalPath(string folder)
+        {
+            const uint shareAll = 7, openExisting = 3, mayBeAFolder = 0x02000000;
+            IntPtr handle = CreateFile(folder, 0, shareAll, IntPtr.Zero, openExisting, mayBeAFolder, IntPtr.Zero);
+            if (handle == IntPtr.Zero || handle == new IntPtr(-1)) return null;
+            try
+            {
+                // First with a drive letter; a volume that has none is named by its own id instead.
+                foreach (uint form in new uint[] { 0, 1 })
+                {
+                    var text = new StringBuilder(1024);
+                    uint length = GetFinalPathNameByHandle(handle, text, (uint)text.Capacity, form);
+                    if (length >= text.Capacity)
+                    {
+                        text = new StringBuilder((int)length + 2);
+                        length = GetFinalPathNameByHandle(handle, text, (uint)text.Capacity, form);
+                    }
+                    if (length == 0 || length >= text.Capacity) continue;
+                    string path = text.ToString();
+                    const string longForm = "\\\\?\\", network = "\\\\?\\UNC\\";
+                    if (path.StartsWith(network, StringComparison.OrdinalIgnoreCase)) return "\\\\" + path.Substring(network.Length);
+                    if (path.StartsWith(longForm, StringComparison.Ordinal) && path.Length > 5 && path[5] == ':') return path.Substring(longForm.Length);
+                    return path;
+                }
+                return null;
+            }
+            finally
+            {
+                CloseHandle(handle);
+            }
+        }
+
+        [DllImport("kernel32.dll", EntryPoint = "CreateFileW", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern uint GetFinalPathNameByHandle(IntPtr handle, [Out] StringBuilder path, uint length, uint flags);
+
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        /// <summary>AppData with everything in it, and the temp folders of the user and of Windows. Never throws.</summary>
+        private static string[] WindowsResetFolders()
+        {
+            var folders = new List<string>();
+            try
+            {
+                foreach (Environment.SpecialFolder kind in new[] { Environment.SpecialFolder.ApplicationData, Environment.SpecialFolder.LocalApplicationData })
+                {
+                    string folder = Environment.GetFolderPath(kind);
+                    if (!HasText(folder)) continue;
+                    folders.Add(folder);
+                    // LocalLow has no name of its own here: it lies beside the other two, in the folder AppData.
+                    string above = Path.GetDirectoryName(folder);
+                    if (HasText(above) && string.Equals(Path.GetFileName(above), "AppData", StringComparison.OrdinalIgnoreCase)) folders.Add(above);
+                    else if (HasText(above) && kind == Environment.SpecialFolder.LocalApplicationData) folders.Add(Path.Combine(above, "LocalLow"));
+                }
+                folders.Add(Path.GetTempPath());
+                folders.Add(Environment.GetEnvironmentVariable("TEMP"));
+                folders.Add(Environment.GetEnvironmentVariable("TMP"));
+                string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+                if (HasText(windows)) folders.Add(Path.Combine(windows, "Temp"));
+            }
+            catch (Exception)
+            {
+                // What could be named so far still counts.
+            }
+            return folders.ToArray();
         }
 
         /// <summary>True when the folder or any folder above it holds both Assets and ProjectSettings.</summary>
@@ -257,7 +439,8 @@ namespace AgenLink.UserMemory
             // An empty backup has no use, and written over an older file it would destroy a good one.
             if (notes.Count == 0) throw new MemoryBackupException(NothingToBackUp);
 
-            var content = new JObject { ["schema"] = ContentSchema, ["made"] = Note.Stamp(Clock()), ["notes"] = notes };
+            // "store" names the memory that made the backup. A restore uses it to tell the user's own backup from a file of another memory.
+            var content = new JObject { ["schema"] = ContentSchema, ["made"] = Note.Stamp(Clock()), ["store"] = StoreIdOf(store), ["notes"] = notes };
             byte[] plain = Utf8.GetBytes(content.ToString(Formatting.None));
             byte[] file;
             try
@@ -310,30 +493,38 @@ namespace AgenLink.UserMemory
         /// <summary>
         /// Merges a backup into the memory. Nothing that is here is wiped: a note the memory does not have is added, a
         /// note that is newer in the backup replaces the one here (which goes to the note's history), everything else
-        /// is skipped, and a note in this PC's trash stays deleted. Every note goes through the note rules and the
-        /// scrubber again; a note of a newer Agen-Link is taken as it is. The same file twice changes nothing the
-        /// second time.
+        /// is skipped, and a note in this PC's trash stays deleted. Every note goes through the note rules, the scrubber
+        /// and the safety check again, a note of a newer Agen-Link too (it is taken only when no check would change it).
+        /// When this memory already holds notes and the backup was made by another memory, what is taken comes in as
+        /// unconfirmed. The same file twice changes nothing the second time.
         /// </summary>
         public static RestoreReport Restore(MemoryStore store, string filePath, string passphrase)
         {
             if (store == null) throw new ArgumentNullException(nameof(store));
             RequireWritable(store);
-            JArray entries = ReadBackup(filePath, passphrase);
+            string madeBy;
+            JArray entries = ReadBackup(filePath, passphrase, out madeBy);
 
             var here = new Dictionary<string, Known>(StringComparer.Ordinal);
             var trashed = new HashSet<string>(StringComparer.Ordinal);
+            bool sameMemory = false;
             try
             {
                 if (store.State == StoreState.Ready)
                 {
                     foreach (IndexEntry entry in store.Entries()) here[entry.Id] = new Known { Updated = entry.Updated, Newer = entry.Newer };
                     foreach (TrashItem item in store.Trash()) trashed.Add(item.Id);
+                    sameMemory = madeBy.Length > 0 && madeBy == StoreIdOf(store);
                 }
             }
             catch (Exception e) when (IsStoreTrouble(e))
             {
                 throw new MemoryBackupException(CannotReadMemory);
             }
+            // Whose notes are these? In a memory that holds nothing they are the user's own backup on a new PC, and a
+            // backup of this very memory is the user's too: every note keeps its state. Any other file, one that does not
+            // say where it comes from included, is another memory's: what is taken from it waits for the user's approval.
+            bool trusted = sameMemory || (here.Count == 0 && trashed.Count == 0);
 
             // Every note is checked first, so a backup that cannot fit is refused before anything is written.
             var report = new RestoreReport();
@@ -367,6 +558,14 @@ namespace AgenLink.UserMemory
                     report.Skipped++;
                     continue;
                 }
+                // A note in a newer format is never rewritten. So it cannot take the place of a note this version can
+                // change, and it cannot be marked as unconfirmed: in both cases it stays out.
+                if (note.IsNewer && (known || !trusted))
+                {
+                    report.Refused++;
+                    continue;
+                }
+                if (!trusted) Unconfirm(note);
                 if (!Import(store, note))
                 {
                     report.Refused++;
@@ -375,8 +574,55 @@ namespace AgenLink.UserMemory
                 here[note.Id] = new Known { Updated = note.Updated, Newer = note.IsNewer };
                 if (known) report.Updated++;
                 else report.Added++;
+                if (!trusted) report.Unconfirmed++;
             }
             return report;
+        }
+
+        /// <summary>
+        /// Takes away what only this user's approval can give. A note from another memory starts here as a note that
+        /// waits for approval, whatever its file says: not active, not pinned, never confirmed, and with no count of
+        /// how often it helped. A note that was put away stays put away, and counts as never approved when it comes back.
+        /// </summary>
+        private static void Unconfirm(Note note)
+        {
+            if (note.Status != NoteStatus.Archived) note.Status = NoteStatus.Candidate;
+            note.Source = NoteSource.Import;
+            note.Pinned = false;
+            note.Confirmed = null;
+            note.ConfirmSessions = new List<string>();
+            note.Helped = 0;
+            note.Wrong = 0;
+            note.Recurrences = 0;
+        }
+
+        /// <summary>
+        /// The id of a memory as its key file names it: 32 hex digits, or an empty text when it cannot be read. It is no
+        /// secret. It only tells two memories apart, and a wrong one would not open the notes at all.
+        /// </summary>
+        private static string StoreIdOf(MemoryStore store)
+        {
+            try
+            {
+                byte[] bytes;
+                if (!MemoryFiles.TryReadShared(Path.Combine(store.Folder, KeyFileName), out bytes) || bytes == null) return "";
+                JToken id = MemoryJson.ParseObject(Utf8.GetString(bytes))["storeId"];
+                return id != null && id.Type == JTokenType.String ? StoreId((string)id) : "";
+            }
+            catch (Exception)
+            {
+                return "";
+            }
+        }
+
+        /// <summary>A store id in its one form (32 lower-case hex digits), or an empty text for anything else.</summary>
+        private static string StoreId(string text)
+        {
+            if (text == null || text.Length != 2 * MemoryCrypto.StoreIdLength) return "";
+            string lower = text.ToLowerInvariant();
+            foreach (char c in lower)
+                if ((c < '0' || c > '9') && (c < 'a' || c > 'f')) return "";
+            return lower;
         }
 
         /// <summary>What the memory holds for an id, as far as a restore needs it.</summary>
@@ -394,18 +640,33 @@ namespace AgenLink.UserMemory
             Note note;
             try
             {
-                note = Note.FromJson(o.ToString(Formatting.None));
+                string json = o.ToString(Formatting.None);
+                // The limit for the whole note, so for every field of it, known to this version or not.
+                if (Utf8.GetByteCount(json) > MaxNoteBytes) return null;
+                note = Note.FromJson(json);
+                if (!note.IsNewer) return Passes(note) ? note : null;
+
+                // The format number comes from the file, so it must not switch a single check off. A note of a newer
+                // Agen-Link is never rewritten, so the checks run on a copy: when one of them refuses the copy or would
+                // change it, the note stays out; when all pass, the note is stored exactly as it came.
+                Note copy = note.Clone();
+                copy.Scrub = 0;   // only the number of the scrubber rules may differ
+                string before = copy.ToJson();
+                if (!Passes(copy)) return null;
+                copy.Scrub = 0;
+                return copy.ToJson() == before ? note : null;
             }
             catch (Exception)
             {
                 // Not a note, or a note with a value no note has (a number too large to read, for one).
                 return null;
             }
-            // A newer Agen-Link may allow what this version does not know, so its note is taken whole and not rewritten.
-            if (note.IsNewer) return note;
-            if (!NoteRules.Normalize(note).Ok) return null;
-            if (SecretScrubber.ScrubNote(note).Refuse) return null;
-            return note;
+        }
+
+        /// <summary>The checks of every write, on the note itself: the note rules, the scrubber, then the safety check.</summary>
+        private static bool Passes(Note note)
+        {
+            return NoteRules.Normalize(note).Ok && !SecretScrubber.ScrubNote(note).Refuse && NoteRules.CheckSafe(note).Ok;
         }
 
         /// <summary>False when the store refused this one note. A store that cannot be written at all ends the restore.</summary>
@@ -443,19 +704,27 @@ namespace AgenLink.UserMemory
         }
 
         /// <summary>Reads a backup file and returns its list of notes. Everything that is wrong ends in a plain sentence.</summary>
-        private static JArray ReadBackup(string filePath, string passphrase)
+        private static JArray ReadBackup(string filePath, string passphrase, out string madeBy)
         {
+            madeBy = "";
             string path = FullPath(filePath);
             if (path == null) throw new MemoryBackupException(NoBackupChosen);
-            return OpenBackup(ReadFile(path), passphrase);
+            return OpenBackup(ReadFile(path), passphrase, out madeBy);
+        }
+
+        internal static JArray OpenBackup(byte[] file, string passphrase)
+        {
+            string madeBy;
+            return OpenBackup(file, passphrase, out madeBy);
         }
 
         /// <summary>
         /// The list of notes in the bytes of a backup file. The bytes are checked in the order of their cost: the
         /// mark, the format number, the number of rounds and the shape of the record first, the key work last.
         /// </summary>
-        internal static JArray OpenBackup(byte[] file, string passphrase)
+        internal static JArray OpenBackup(byte[] file, string passphrase, out string madeBy)
         {
+            madeBy = "";
             if (file == null || file.Length < Magic.Length) throw new MemoryBackupException(NotABackup);
             for (int i = 0; i < Magic.Length; i++)
                 if (file[i] != Magic[i]) throw new MemoryBackupException(NotABackup);
@@ -480,7 +749,7 @@ namespace AgenLink.UserMemory
             byte[] plain = Open(passphrase, salt, rounds, record);
             try
             {
-                return ParseContent(plain);
+                return ParseContent(plain, out madeBy);
             }
             finally
             {
@@ -534,8 +803,10 @@ namespace AgenLink.UserMemory
             }
         }
 
-        private static JArray ParseContent(byte[] plain)
+        /// <summary>The list of notes, and the id of the memory that made the backup (empty when the file does not say).</summary>
+        private static JArray ParseContent(byte[] plain, out string madeBy)
         {
+            madeBy = "";
             JObject content;
             try
             {
@@ -557,6 +828,8 @@ namespace AgenLink.UserMemory
             if (schema > ContentSchema) throw new MemoryBackupException(NewerBackup);
             var notes = content["notes"] as JArray;
             if (notes == null) throw new MemoryBackupException(WrongOrDamaged);
+            JToken store = content["store"];
+            if (store != null && store.Type == JTokenType.String) madeBy = StoreId((string)store);
             return notes;
         }
 

@@ -87,13 +87,29 @@ namespace AgenLink
             w.Show();
         }
 
+        /// <summary>
+        /// The Memory tab was put before Settings, so Settings moved one place to the right. A window that was saved
+        /// before that keeps the tab it showed: its number is moved once, and <paramref name="version"/> remembers it.
+        /// </summary>
+        internal static int MigrateTab(int tab, ref int version)
+        {
+            if (version >= 1) return tab;
+            version = 1;
+            return tab >= MemoryTab ? tab + 1 : tab;
+        }
+
+        /// <summary>
+        /// What the GitHub tab says when a step did not go through. A step the user stopped (the commit guard asked and
+        /// the answer was no) is not a failure, so its own sentence is shown without "failed" in front of it.
+        /// </summary>
+        internal static string Failed(string step, GitIntegration.Result r)
+        {
+            return r.cancelled ? r.Message : step + " failed: " + r.Message;
+        }
+
         private void OnEnable()
         {
-            if (_tabsVersion < 1)
-            {
-                if (_tab >= MemoryTab) _tab++;   // Settings moved one place to the right
-                _tabsVersion = 1;
-            }
+            _tab = MigrateTab(_tab, ref _tabsVersion);
             Setup.HelperStore.CheckNodeSoon();   // so starting a session doesn't wait for it
             TryReconnectTerminal();
             SyncChat();
@@ -553,7 +569,7 @@ namespace AgenLink
             _gitBusy = true;
             var r = GitIntegration.InitRepo(BridgeSettings.GitHubBranch);
             _gitBusy = false;
-            _gitStatus = r.ok ? r.Message : "Init failed: " + r.Message;
+            _gitStatus = r.ok ? r.Message : Failed("Init", r);
             RefreshGitStatus();
         }
 
@@ -562,7 +578,7 @@ namespace AgenLink
             _gitBusy = true;
             var r = GitIntegration.AutoCommit("Manual checkpoint (Agen-Link)");
             _gitBusy = false;
-            _gitStatus = r.ok ? r.Message : "Commit failed: " + r.Message;
+            _gitStatus = r.ok ? r.Message : Failed("Commit", r);
             RefreshGitStatus();
         }
 
@@ -624,7 +640,7 @@ namespace AgenLink
             GitIntegration.CreateRepoAsync(owner, repo, _newRepoPrivate, _newRepoDesc, _newRepoPush, r =>
             {
                 _gitBusy = false;
-                _gitStatus = r.ok ? $"Created github.com/{owner}/{repo}." : "Create failed: " + r.Message;
+                _gitStatus = r.ok ? $"Created github.com/{owner}/{repo}." : Failed("Create", r);
                 if (r.ok) { BridgeSettings.GitHubOwner = owner; BridgeSettings.GitHubRepo = repo; }
                 RefreshGitStatus();
             });
@@ -642,7 +658,7 @@ namespace AgenLink
             GitIntegration.PushAsync(owner, repo, branch, r =>
             {
                 _gitBusy = false;
-                _gitStatus = r.ok ? $"Pushed to github.com/{owner}/{repo} ({branch})." : "Push failed: " + r.Message;
+                _gitStatus = r.ok ? $"Pushed to github.com/{owner}/{repo} ({branch})." : Failed("Push", r);
                 RefreshGitStatus();
             });
         }

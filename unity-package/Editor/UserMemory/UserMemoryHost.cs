@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -17,8 +19,11 @@ namespace AgenLink.UserMemory
     /// thread needs is therefore copied into plain fields on the main thread first: the project snapshot and the
     /// token. Nothing here runs on a timer and nothing happens while no request arrives.
     ///
-    /// Statics die at every script reload. The store and the service are built again on first use; the token is
-    /// kept in SessionState so the AI sessions that are already running keep working.
+    /// Statics die at every script reload. The store and the service are built again on first use. The token is
+    /// made anew every time the bridge starts listening and lives only in memory and in its one file; the AI's
+    /// tool server reads that file for every request, so a running AI session goes on working after a reload.
+    /// Two small things are kept in SessionState across reloads: the ids of the notes an AI was given in full
+    /// (ids only; Agen-Link's own Commit button needs them) and whether the trash was emptied in this session.
     /// </summary>
     [InitializeOnLoad]
     internal static class UserMemoryHost
@@ -38,6 +43,12 @@ namespace AgenLink.UserMemory
 
         /// <summary>How long a script reload or a quit waits for running memory requests.</summary>
         internal const int CloseWaitMs = 500;
+
+        /// <summary>The most note ids kept for the commit guard. A session recalls a handful; the newest are kept.</summary>
+        internal const int MostRecalledIds = 200;
+
+        /// <summary>Whether the open project is a shared git project is looked up at most this often.</summary>
+        internal const int SharedRefreshSeconds = 60;
 
         // ---- Seams. Tests replace them and put them back; nothing in a test touches the real folders. ----
 
@@ -72,6 +83,15 @@ namespace AgenLink.UserMemory
 
         internal static Func<string> BuildTargetName = () => EditorUserBuildSettings.activeBuildTarget.ToString();
 
+        /// <summary>The time in UTC, for the store, the service and the once-a-minute rule. Any thread.</summary>
+        internal static Func<DateTime> Clock = () => DateTime.UtcNow;
+
+        /// <summary>Looks at the project's git folder. It reads a few small files and starts no program. Any thread.</summary>
+        internal static Func<string, SharedInfo> DetectShared = SharedProject.Detect;
+
+        /// <summary>Hands work to a background thread. Tests run it at once.</summary>
+        internal static Action<Action> RunInBackground = work => ThreadPool.QueueUserWorkItem(unused => work());
+
         // ---- State. Written under Gate or on the main thread; the volatile ones are read by socket threads. ----
 
         private static readonly object Gate = new object();
@@ -80,17 +100,31 @@ namespace AgenLink.UserMemory
         private static volatile MemoryContext _context;
         private static volatile string _token;
         private static volatile string _problem;
+        /// <summary>The folder the store was opened in. The switch files are read from the same one.</summary>
+        private static volatile string _root;
         private static volatile bool _closing;
+        private static volatile bool _trashEmptied;
         private static string _tokenFile;
         private static bool _loaded;
         private static bool _warnedTokenFile;
         private static int _running;
 
-        /// <summary>The AI named by the request this thread is answering, when the request says so.</summary>
-        [ThreadStatic] private static string _requestAi;
+        /// <summary>Guarded by IdsGate. The recalled ids from before the last script reload, oldest first.</summary>
+        private static readonly List<string> KeptIds = new List<string>();
+        private static readonly object IdsGate = new object();
 
-        private static string TokenKey { get { return MemorySettings.KeyPrefix + "BridgeToken"; } }
+        /// <summary>Guarded by SharedGate. The last answer to "is this project shared?", and when it was found.</summary>
+        private static readonly object SharedGate = new object();
+        private static string _sharedFolder;
+        private static bool _sharedAnswer, _sharedKnown;
+        private static DateTime _sharedAt;
+
+        /// <summary>What the service is told about the request this thread is answering.</summary>
+        [ThreadStatic] private static MemoryContext _requestContext;
+
         private static string LastAiKey { get { return MemorySettings.KeyPrefix + "LastAi"; } }
+        private static string RecalledKey { get { return MemorySettings.KeyPrefix + "RecalledIds"; } }
+        private static string TrashKey { get { return MemorySettings.KeyPrefix + "TrashEmptied"; } }
 
         static UserMemoryHost()
         {
@@ -150,6 +184,13 @@ namespace AgenLink.UserMemory
             }
         }
 
+        /// <summary>
+        /// The ids of the notes an AI was given in full during this Editor session: those from before the last script
+        /// reload and those of the running service, oldest first, at most <see cref="MostRecalledIds"/> (the newest).
+        /// Ids only, never text. Builds nothing and uses no Unity API, so any thread may ask.
+        /// </summary>
+        internal static IReadOnlyCollection<string> RecalledIds { get { return AllRecalled(); } }
+
         // ---- Main thread: loading, the snapshot, the token ----
 
         /// <summary>Take the first snapshot and bring the switch files in line. Runs once per script load. Main thread.</summary>
@@ -157,6 +198,7 @@ namespace AgenLink.UserMemory
         {
             if (_loaded) return;
             _loaded = true;
+            RestoreSession();
             RefreshContext();
             MemorySettings.WriteMirrorFiles();
         }
@@ -167,10 +209,17 @@ namespace AgenLink.UserMemory
         /// </summary>
         internal static void RefreshContext()
         {
+            string mode = MemorySettings.Off;
+            bool modeKnown = false;
             try
             {
+                // The switch first: it must hold even when something further down fails.
+                mode = MemorySettings.EffectiveMode;
+                modeKnown = true;
+
                 string folder = ProjectFolder();
                 var context = new MemoryContext();
+                context.Mode = mode;
                 context.ProjectFolder = folder;
                 context.ProjectKey = ProjectKey.Of(folder);
                 context.ProjectLabel = LabelOf(folder);
@@ -180,14 +229,19 @@ namespace AgenLink.UserMemory
                 context.Platform = PlatformWord(BuildTargetName());
                 string ai = SessionState.GetString(LastAiKey, "");
                 context.Ai = string.IsNullOrEmpty(ai) ? null : ai;
-                context.Mode = MemorySettings.EffectiveMode;
-                SharedInfo shared = SharedProject.Detect(folder);
-                context.Shared = shared != null && shared.IsGitRepo && shared.HasRemote;
+                context.Shared = SharedNow(folder);
                 _context = context;
             }
             catch (Exception)
             {
-                // The last snapshot stays. Without any snapshot the memory answers "busy" until the next try.
+                // What was known about the project stays, but never the old switch: the mode read just now counts,
+                // and when not even that could be read the memory is off. Without any snapshot the memory answers
+                // "busy" until the next try.
+                MemoryContext last = _context;
+                if (last == null) return;
+                MemoryContext copy = Copy(last);
+                copy.Mode = modeKnown ? mode : MemorySettings.Off;
+                _context = copy;
             }
         }
 
@@ -203,32 +257,32 @@ namespace AgenLink.UserMemory
         }
 
         /// <summary>
-        /// Called by the bridge on the main thread each time it starts listening. Writes this session's token where
-        /// the tool server looks for it. The file holds the token and nothing else. Never throws: a memory problem
-        /// must not stop the bridge.
+        /// Called by the bridge on the main thread each time it starts listening. Makes a new token (32 random bytes
+        /// as base64url) and writes it where the tool server looks for it: line 1 the token, line 2 this Editor's
+        /// process id in digits, nothing else. The token is kept nowhere else, so the one of the bind before opens
+        /// nothing from here on. Never throws: a memory problem must not stop the bridge.
         /// </summary>
         internal static void OnBridgeListening(int port)
         {
+            _token = null;
             try
             {
                 Load();
-                string token = EnsureToken();
                 string folder = BridgeFolder();
                 // Never a relative path: that would put the token into the working folder, which is the project.
                 if (string.IsNullOrEmpty(folder) || !Path.IsPathRooted(folder)) throw new InvalidOperationException("no folder");
-                string file = Path.Combine(folder, "port-" + port + ".token");
+                string file = Path.Combine(folder, "port-" + port.ToString(CultureInfo.InvariantCulture) + ".token");
                 string old = _tokenFile;
                 if (old != null && !string.Equals(old, file, StringComparison.OrdinalIgnoreCase)) TryDelete(old);
-                _tokenFile = file;
 
-                // After a script reload the file is already right: leave it alone.
-                byte[] wanted = Encoding.ASCII.GetBytes(token);
-                byte[] found = null;
-                if (File.Exists(file))
-                {
-                    try { found = File.ReadAllBytes(file); } catch (Exception) { found = null; }
-                }
-                if (found == null || !MemoryCrypto.FixedTimeEquals(found, wanted)) MemoryFiles.WriteAtomic(file, wanted);
+                string token = Base64Url(MemoryCrypto.RandomBytes(32));
+                string processId;
+                using (System.Diagnostics.Process me = System.Diagnostics.Process.GetCurrentProcess())
+                    processId = me.Id.ToString(CultureInfo.InvariantCulture);
+
+                _tokenFile = file;   // ours from here on, so it is removed again even when the write stops half way
+                MemoryFiles.WriteAtomic(file, Encoding.ASCII.GetBytes(token + "\n" + processId));
+                _token = token;      // only now: a token nobody can read would only refuse everybody
             }
             catch (Exception)
             {
@@ -240,17 +294,18 @@ namespace AgenLink.UserMemory
             }
         }
 
-        /// <summary>This Editor session's token: 32 random bytes as base64url, made once and kept through script reloads.</summary>
-        private static string EnsureToken()
+        /// <summary>
+        /// Called by the bridge on the main thread whenever it stops listening: before a script reload, when a bind
+        /// fails, on "Restart bridge" and on quit. The token is forgotten and its file removed. Only a file this
+        /// Editor wrote is touched: another Editor's file for a port that we failed to bind stays. (A file left by a
+        /// crashed Editor is the tool server's business: it checks that the process id in it is running.) Never throws.
+        /// </summary>
+        internal static void OnBridgeStopped()
         {
-            string token = SessionState.GetString(TokenKey, "");
-            if (!LooksLikeToken(token))
-            {
-                token = Base64Url(MemoryCrypto.RandomBytes(32));
-                SessionState.SetString(TokenKey, token);
-            }
-            _token = token;
-            return token;
+            _token = null;
+            string file = _tokenFile;
+            _tokenFile = null;
+            if (file != null) TryDelete(file);
         }
 
         internal static bool LooksLikeToken(string token)
@@ -269,7 +324,90 @@ namespace AgenLink.UserMemory
             return Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         }
 
-        // ---- Socket thread: answering a request. No Unity API below this line until Close. ----
+        /// <summary>What SessionState kept through the last script reload: the recalled ids and the trash mark. Main thread.</summary>
+        private static void RestoreSession()
+        {
+            try
+            {
+                _trashEmptied = SessionState.GetBool(TrashKey, false);
+
+                string saved = SessionState.GetString(RecalledKey, "");
+                string[] parts = saved.Length == 0 ? new string[0] : saved.Split('\n');
+                string cleaned;
+                lock (IdsGate)
+                {
+                    KeptIds.Clear();
+                    var seen = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (string id in parts)
+                        if (Note.IsValidId(id) && seen.Add(id)) KeptIds.Add(id);
+                    if (KeptIds.Count > MostRecalledIds) KeptIds.RemoveRange(0, KeptIds.Count - MostRecalledIds);
+                    cleaned = string.Join("\n", KeptIds.ToArray());
+                }
+                if (cleaned != saved) SessionState.SetString(RecalledKey, cleaned);
+            }
+            catch (Exception)
+            {
+                // Then the commit guard knows only the notes recalled from now on.
+            }
+        }
+
+        /// <summary>
+        /// Before the service goes: write down the ids it gave out in full, so they are known right after the reload
+        /// (an AI that read a note usually changes a script next). Ids only, as one string. Main thread.
+        /// </summary>
+        private static void KeepSession()
+        {
+            try
+            {
+                List<string> all = AllRecalled();
+                string joined = string.Join("\n", all.ToArray());
+                bool changed;
+                lock (IdsGate)
+                {
+                    changed = joined != string.Join("\n", KeptIds.ToArray());
+                    KeptIds.Clear();
+                    KeptIds.AddRange(all);
+                }
+                if (changed) SessionState.SetString(RecalledKey, joined);
+                if (_trashEmptied) SessionState.SetBool(TrashKey, true);
+            }
+            catch (Exception)
+            {
+                // A reload must go on. The cost is that notes recalled before it are not compared with a commit.
+            }
+        }
+
+        /// <summary>The ids from before the last reload, then those of the running service; the newest when there are too many. Any thread.</summary>
+        private static List<string> AllRecalled()
+        {
+            IEnumerable<string> live = null;
+            try
+            {
+                MemoryService service = _service;
+                if (service != null) live = service.RecalledIds;
+            }
+            catch (Exception)
+            {
+                live = null;
+            }
+
+            var all = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            lock (IdsGate)
+            {
+                foreach (string id in KeptIds)
+                    if (seen.Add(id)) all.Add(id);
+            }
+            if (live != null)
+            {
+                foreach (string id in live)
+                    if (Note.IsValidId(id) && seen.Add(id)) all.Add(id);
+            }
+            if (all.Count > MostRecalledIds) all.RemoveRange(0, all.Count - MostRecalledIds);
+            return all;
+        }
+
+        // ---- Any thread: answering a request. No Unity API below this line until Close. ----
 
         /// <summary>
         /// Answer one bridge request if it is a memory command. Called on the bridge's socket thread, so it uses no
@@ -300,14 +438,16 @@ namespace AgenLink.UserMemory
                 MemoryContext context = _context;
                 string project = CommandHandlers.ProjectFolder ?? (context == null ? null : context.ProjectFolder);
                 string cli;
-                _requestAi = Json.TryReadStringField(line, "cli", out cli) ? AiName(cli) : null;
+                string ai = Json.TryReadStringField(line, "cli", out cli) ? AiName(cli) : null;
+                // The switches are checked afresh for every request: see ContextNow.
+                _requestContext = ContextNow(ai);
                 try
                 {
                     response = MemoryCommands.Handle(line, service, _token, project);
                 }
                 finally
                 {
-                    _requestAi = null;
+                    _requestContext = null;
                 }
                 return true;
             }
@@ -358,10 +498,42 @@ namespace AgenLink.UserMemory
                     return false;
                 }
 
-                var store = new MemoryStore(root, protector);
+                var store = new MemoryStore(root, protector, Now);
                 _store = store;
-                _service = new MemoryService(store, CurrentContext);
+                _root = root;
+                _service = new MemoryService(store, CurrentContext, Now);
+                EmptyTrashOnce(store);
                 return true;
+            }
+        }
+
+        private static DateTime Now()
+        {
+            return Clock();
+        }
+
+        /// <summary>
+        /// Once per Editor session, when the store first opens: remove what has been in the trash for more than
+        /// <see cref="MemoryStore.TrashDays"/> days. On a background thread, counted like a request so that a script
+        /// reload waits for it. Call with Gate held.
+        /// </summary>
+        private static void EmptyTrashOnce(MemoryStore store)
+        {
+            if (_trashEmptied) return;
+            _trashEmptied = true;
+            Interlocked.Increment(ref _running);
+            try
+            {
+                RunInBackground(() =>
+                {
+                    try { store.PurgeTrash(); }
+                    catch (Exception) { /* the next Editor session tries again */ }
+                    finally { Interlocked.Decrement(ref _running); }
+                });
+            }
+            catch (Exception)
+            {
+                Interlocked.Decrement(ref _running);
             }
         }
 
@@ -399,25 +571,100 @@ namespace AgenLink.UserMemory
             }
         }
 
-        /// <summary>The snapshot the service works with, naming the AI of the request in hand when the request said so.</summary>
+        /// <summary>What the service works with: the context of the request in hand, or the one that counts right now.</summary>
         private static MemoryContext CurrentContext()
         {
-            MemoryContext snapshot = _context;
-            string ai = _requestAi;
-            if (snapshot == null || string.IsNullOrEmpty(ai) || ai == snapshot.Ai) return snapshot;
+            return _requestContext ?? ContextNow(null);
+        }
 
-            var copy = new MemoryContext();
-            copy.ProjectFolder = snapshot.ProjectFolder;
-            copy.ProjectKey = snapshot.ProjectKey;
-            copy.ProjectLabel = snapshot.ProjectLabel;
-            copy.UnityVersion = snapshot.UnityVersion;
-            copy.UnityMajor = snapshot.UnityMajor;
-            copy.Pipeline = snapshot.Pipeline;
-            copy.Platform = snapshot.Platform;
-            copy.Mode = snapshot.Mode;
-            copy.Shared = snapshot.Shared;
+        /// <summary>
+        /// The snapshot as it counts for a request answered right now. Two things are checked afresh every time,
+        /// because the snapshot may be minutes old and another open Editor may have changed them:
+        /// - the switch files in the memory folder. The user may have switched the memory off in another Editor; this
+        ///   one never hears of that, so its own snapshot still says "on". The stricter of the two counts.
+        /// - whether the project is a shared git project, looked up at most once a minute.
+        /// Uses no Unity API. Null before the first snapshot.
+        /// </summary>
+        internal static MemoryContext ContextNow()
+        {
+            return ContextNow(null);
+        }
+
+        /// <param name="ai">The AI the request names, or null for the one most recently started.</param>
+        private static MemoryContext ContextNow(string ai)
+        {
+            MemoryContext snapshot = _context;
+            if (snapshot == null) return null;
+
+            string mode = MemorySettings.Stricter(snapshot.Mode, MemorySettings.ModeFromFiles(RootInUse(), snapshot.ProjectKey));
+            bool shared = SharedNow(snapshot.ProjectFolder);
+            if (string.IsNullOrEmpty(ai)) ai = snapshot.Ai;
+            if (mode == snapshot.Mode && shared == snapshot.Shared && ai == snapshot.Ai) return snapshot;
+
+            MemoryContext copy = Copy(snapshot);
+            copy.Mode = mode;
+            copy.Shared = shared;
             copy.Ai = ai;
             return copy;
+        }
+
+        private static string RootInUse()
+        {
+            try { return _root ?? Root(); }
+            catch (Exception) { return null; }   // no folder to look in counts as "off"
+        }
+
+        private static MemoryContext Copy(MemoryContext from)
+        {
+            var copy = new MemoryContext();
+            copy.ProjectFolder = from.ProjectFolder;
+            copy.ProjectKey = from.ProjectKey;
+            copy.ProjectLabel = from.ProjectLabel;
+            copy.UnityVersion = from.UnityVersion;
+            copy.UnityMajor = from.UnityMajor;
+            copy.Pipeline = from.Pipeline;
+            copy.Platform = from.Platform;
+            copy.Ai = from.Ai;
+            copy.Mode = from.Mode;
+            copy.Shared = from.Shared;
+            return copy;
+        }
+
+        /// <summary>
+        /// Whether the open project is a git repository with a remote: then a new note is saved without the project's
+        /// name. The answer is kept for a minute, so a request never waits for the disk twice in a row, and no git
+        /// program is ever started for it. When it cannot be found out, the careful answer is: shared. Any thread.
+        /// </summary>
+        private static bool SharedNow(string folder)
+        {
+            DateTime now = Clock();
+            lock (SharedGate)
+            {
+                if (_sharedKnown && string.Equals(_sharedFolder, folder, StringComparison.Ordinal))
+                {
+                    double age = (now - _sharedAt).TotalSeconds;
+                    if (age >= 0 && age < SharedRefreshSeconds) return _sharedAnswer;
+                }
+            }
+
+            bool shared;
+            try
+            {
+                SharedInfo info = DetectShared(folder);
+                shared = info == null || (info.IsGitRepo && info.HasRemote);
+            }
+            catch (Exception)
+            {
+                shared = true;
+            }
+            lock (SharedGate)
+            {
+                _sharedFolder = folder;
+                _sharedAnswer = shared;
+                _sharedAt = now;
+                _sharedKnown = true;
+            }
+            return shared;
         }
 
         /// <summary>
@@ -520,14 +767,17 @@ namespace AgenLink.UserMemory
         // ---- Main thread: script reloads, quitting, tests ----
 
         /// <summary>
-        /// Before a script reload and on quit: refuse new requests, give the running ones up to half a second, then
-        /// write the counters and let go of the store, so no thread is cut off while it holds the store's lock.
+        /// Before a script reload and on quit: refuse new requests, give the running ones up to half a second, write
+        /// down which notes were recalled, then write the counters and let go of the store, so no thread is cut off
+        /// while it holds the store's lock.
         /// </summary>
         internal static void Close()
         {
             _closing = true;
             var watch = System.Diagnostics.Stopwatch.StartNew();
             while (Volatile.Read(ref _running) > 0 && watch.ElapsedMilliseconds < CloseWaitMs) Thread.Sleep(5);
+
+            KeepSession();
 
             MemoryStore store;
             lock (Gate)
@@ -545,9 +795,7 @@ namespace AgenLink.UserMemory
         internal static void Quit()
         {
             Close();
-            string file = _tokenFile;
-            _tokenFile = null;
-            if (file != null) TryDelete(file);
+            OnBridgeStopped();
         }
 
         private static void TryDelete(string file)
@@ -562,10 +810,14 @@ namespace AgenLink.UserMemory
             _context = null;
             _token = null;
             _problem = null;
+            _root = null;
             _tokenFile = null;
             _loaded = false;
             _warnedTokenFile = false;
             _closing = false;
+            _trashEmptied = false;
+            lock (IdsGate) KeptIds.Clear();
+            lock (SharedGate) _sharedKnown = false;
         }
 
         /// <summary>The live state of this class, set aside while tests run against temporary folders.</summary>
@@ -574,8 +826,9 @@ namespace AgenLink.UserMemory
             public MemoryStore Store;
             public MemoryService Service;
             public MemoryContext Context;
-            public string Token, Problem, TokenFile;
-            public bool Closing, Loaded;
+            public string Token, Problem, TokenFile, Root;
+            public bool Closing, Loaded, TrashEmptied;
+            public List<string> KeptIds;
         }
 
         /// <summary>Take the live state out without closing it and start empty. A test puts it back with <see cref="Attach"/>.</summary>
@@ -590,16 +843,26 @@ namespace AgenLink.UserMemory
                 state.Token = _token;
                 state.Problem = _problem;
                 state.TokenFile = _tokenFile;
+                state.Root = _root;
                 state.Closing = _closing;
                 state.Loaded = _loaded;
+                state.TrashEmptied = _trashEmptied;
+                lock (IdsGate)
+                {
+                    state.KeptIds = new List<string>(KeptIds);
+                    KeptIds.Clear();
+                }
+                lock (SharedGate) _sharedKnown = false;
                 _store = null;
                 _service = null;
                 _context = null;
                 _token = null;
                 _problem = null;
                 _tokenFile = null;
+                _root = null;
                 _closing = false;
                 _loaded = false;
+                _trashEmptied = false;
                 return state;
             }
         }
@@ -615,8 +878,16 @@ namespace AgenLink.UserMemory
                 _token = state.Token;
                 _problem = state.Problem;
                 _tokenFile = state.TokenFile;
+                _root = state.Root;
                 _closing = state.Closing;
                 _loaded = state.Loaded;
+                _trashEmptied = state.TrashEmptied;
+                lock (IdsGate)
+                {
+                    KeptIds.Clear();
+                    if (state.KeptIds != null) KeptIds.AddRange(state.KeptIds);
+                }
+                lock (SharedGate) _sharedKnown = false;
             }
         }
     }

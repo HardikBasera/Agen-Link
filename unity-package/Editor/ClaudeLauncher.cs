@@ -33,7 +33,11 @@ namespace AgenLink
             return node != null;
         }
 
-        public static string WriteMcpConfigTemp()
+        /// <param name="memoryPrompt">
+        /// True when Claude's start prompt already carries the personal-memory sentence: the tool server is then told
+        /// (<see cref="Cli.CliProvider.MemoryPromptEnv"/>) not to send the sentence a second time.
+        /// </param>
+        public static string WriteMcpConfigTemp(bool memoryPrompt = false)
         {
             if (!FindMcpServer(out string node, out string mcpPath)) throw new Exception(HelperStore.Problem);
 
@@ -45,7 +49,8 @@ namespace AgenLink
             string json = "{\"mcpServers\":{\"agenlink\":{\"command\":" + Json.Str(node) + ",\"args\":[" + Json.Str(jsonPath) +
                           "],\"env\":{\"AGEN_LINK_PORT\":" + Json.Str(port.ToString()) +
                           ",\"AGEN_LINK_PROJECT_ROOT\":" + Json.Str(root) +
-                          ",\"AGEN_LINK_CLI\":" + Json.Str("claude") + "}}}}";
+                          ",\"AGEN_LINK_CLI\":" + Json.Str("claude") +
+                          (memoryPrompt ? "," + Json.Str(Cli.CliProvider.MemoryPromptEnv) + ":" + Json.Str("1") : "") + "}}}}";
 
             // Per-project filename: two Editors open on different projects must not overwrite each
             // other's config between write and claude launch.
@@ -191,7 +196,8 @@ namespace AgenLink
             sb.Append("- Render pipeline: ").Append(rpName).Append("\n\n");
             sb.Append(BuildRulesBlock());
             sb.Append("\n## Memory & optimization\n\n");
-            sb.Append("- BEFORE scanning the project, call `agen_memory_search` to reuse what the other CLIs already learned.\n");
+            sb.Append("- When you need to know where something lives or why this project is built the way it is, call\n");
+            sb.Append("  `agen_memory_search` before re-reading many files.\n");
             sb.Append("- When you learn something durable (an architecture decision, a gotcha, where a system lives),\n");
             sb.Append("  record it with `agen_memory_append` so the other CLIs inherit it.\n");
             sb.Append("- Personal lessons about how this user works (their style, habits and corrections) go to\n");

@@ -71,21 +71,27 @@ namespace AgenLink.Cli
         {
             var config = new JObject
             {
-                ["prompt"] = ChatPromptNow(),
+                ["prompt"] = ChatPromptNow(out bool memory),
                 ["home"] = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgenLink", "antigravity"),
             };
             if (ConfigBuilder.FindMcpServer(out string node, out string server))
+            {
+                var env = new JObject
+                {
+                    ["AGEN_LINK_PORT"] = BridgeSettings.SessionPort.ToString(),
+                    ["AGEN_LINK_PROJECT_ROOT"] = ConfigBuilder.ProjectRoot().Replace("\\", "/"),
+                    ["AGEN_LINK_CLI"] = Id,
+                };
+                // The chat prompt above already carries the personal-memory sentence, so the tool server must not send
+                // it a second time. (In the Terminal Gemini gets no prompt from us, and no mark: see BuildArgs.)
+                if (memory) env[MemoryPromptEnv] = "1";
                 config["mcp"] = new JObject
                 {
                     ["command"] = node,
                     ["args"] = new JArray(server.Replace("\\", "/")),
-                    ["env"] = new JObject
-                    {
-                        ["AGEN_LINK_PORT"] = BridgeSettings.SessionPort.ToString(),
-                        ["AGEN_LINK_PROJECT_ROOT"] = ConfigBuilder.ProjectRoot().Replace("\\", "/"),
-                        ["AGEN_LINK_CLI"] = Id,
-                    },
+                    ["env"] = env,
                 };
+            }
             return config;
         }
 

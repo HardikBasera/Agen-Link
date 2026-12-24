@@ -128,7 +128,7 @@ namespace AgenLink.UserMemory
         private readonly ScrollView _list, _detail;
         private readonly TextField _search;
         private readonly Label _searchHint, _status;
-        private readonly Button _newButton;
+        private readonly Button _newButton, _review;
         private readonly Dictionary<string, Button> _rowButtons = new Dictionary<string, Button>();
 
         private MemorySnapshot _snapshot;
@@ -165,6 +165,11 @@ namespace AgenLink.UserMemory
             _newButton = ActionButton(MemoryActions.New);
             Add(_head = Box("head mem-head", Text(MemoryTexts.TabName, "mem-name"), Box("mem-search", _search, _searchHint), _newButton));
             Add(_chips = Box("mem-chips"));
+            // Notes an AI saved wait for the user. The line says how many, whatever chip is chosen, and leads to them.
+            _review = Button(null, "", "mem-review", () => SetFilter(MemoryFilter.Review), MemoryTexts.ReviewTip);
+            _review.name = "to-review";
+            Show(_review, false);
+            Add(_review);
             _list = new ScrollView { name = "list", focusable = true };
             _list.AddToClassList("mem-list");
             _detail = new ScrollView { name = "detail" };
@@ -182,6 +187,46 @@ namespace AgenLink.UserMemory
             ApplyTheme();
             Say("", false);
             Draw();
+            AsWritten(this);
+        }
+
+        // ---- note text is shown as it was written -------------------------------------------------------------------
+
+        // Not in every Unity version the package supports, so it is looked up by name and set where it exists.
+        private static readonly Action<TextElement, bool> SetParseEscapes = FindParseEscapes();
+
+        private static Action<TextElement, bool> FindParseEscapes()
+        {
+            try
+            {
+                const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+                System.Reflection.PropertyInfo property = typeof(TextElement).GetProperty("parseEscapeSequences", any);
+                System.Reflection.MethodInfo setter = property == null ? null : property.GetSetMethod(true);
+                return setter == null ? null : (Action<TextElement, bool>)Delegate.CreateDelegate(typeof(Action<TextElement, bool>), setter);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Makes every text under <paramref name="root"/> show its characters exactly as they are stored: no rich text
+        /// tags, no escape sequences, and no tooltip that repeats a text that was cut off. A note could otherwise hide
+        /// words from the user who approves it (a colour, a size of zero) or show a link. Every method that draws a
+        /// part of the tab ends with this, so no text of the tab can be left out, whoever adds one later.
+        /// </summary>
+        internal static void AsWritten(VisualElement root)
+        {
+            if (root == null) return;
+            root.Query<TextElement>().ForEach(PlainText);
+        }
+
+        private static void PlainText(TextElement text)
+        {
+            text.enableRichText = false;
+            text.displayTooltipWhenElided = false;
+            if (SetParseEscapes != null) SetParseEscapes(text, false);
         }
 
         // ---- for the window and for tests ---------------------------------------------------------------------------
@@ -383,8 +428,8 @@ namespace AgenLink.UserMemory
                 case MemoryActions.Pin: SetPinned(true); break;
                 case MemoryActions.Unpin: SetPinned(false); break;
                 case MemoryActions.LooksRight: LooksRight(); break;
-                case MemoryActions.Archive: SetStatus(NoteStatus.Archived, MemoryTexts.ArchivedDone); break;
-                case MemoryActions.Restore: SetStatus(NoteStatus.Active, MemoryTexts.RestoredDone); break;
+                case MemoryActions.Archive: Archive(); break;
+                case MemoryActions.Restore: Restore(); break;
                 case MemoryActions.Delete: Delete(_openId); break;
                 case MemoryActions.RestoreFromTrash: RestoreFromTrash(); break;
                 case MemoryActions.DeleteForever: DeleteForever(_openId); break;
@@ -552,6 +597,7 @@ namespace AgenLink.UserMemory
 
             Show(_head, notes);
             Show(_chips, notes);
+            if (!notes) Show(_review, false);
             Show(_body, notes || form);
             Show(_screen, !notes && !form);
             Show(_foot, open);
@@ -598,18 +644,25 @@ namespace AgenLink.UserMemory
             if ((screen == MemoryScreen.Locked || screen == MemoryScreen.Newer) && _snapshot != null && !string.IsNullOrEmpty(_snapshot.Folder))
                 column.Add(Text(MemoryTexts.StoredIn + MemoryListModel.FolderText(_snapshot.Folder, _snapshot.AppData), "hint mem-screen-folder wrap"));
             _screen.Add(column);
+            AsWritten(_screen);
         }
 
         private void DrawChips()
         {
             _chips.Clear();
-            foreach (MemoryChip chip in MemoryListModel.Chips(MemoryListModel.Counts(_snapshot), Limits))
+            MemoryCounts counts = MemoryListModel.Counts(_snapshot);
+            foreach (MemoryChip chip in MemoryListModel.Chips(counts, Limits))
             {
                 MemoryFilter filter = chip.Filter;
                 Button button = Button(null, chip.Label, "mem-chip" + (filter == _filter ? " on" : ""), () => SetFilter(filter), chip.Tooltip);
                 button.name = "chip-" + filter;
                 _chips.Add(button);
             }
+            AsWritten(_chips);
+
+            string waiting = MemoryListModel.ReviewText(counts);
+            _review.Q<Label>().text = waiting;
+            Show(_review, waiting.Length > 0);
         }
 
         /// <summary>Works out the rows off the UI thread (the search runs there too) and draws them when they are still wanted.</summary>
@@ -657,6 +710,12 @@ namespace AgenLink.UserMemory
         }
 
         private void DrawList()
+        {
+            FillList();
+            AsWritten(_list);
+        }
+
+        private void FillList()
         {
             _list.Clear();
             _rowButtons.Clear();
@@ -722,8 +781,14 @@ namespace AgenLink.UserMemory
 
         private void DrawDetail()
         {
-            _detail.Clear();
             if (_editing != null) return;   // the form is drawn once, when editing starts
+            FillDetail();
+            AsWritten(_detail);
+        }
+
+        private void FillDetail()
+        {
+            _detail.Clear();
             if (_openId == null)
             {
                 _detail.Add(Text(MemoryTexts.PickANote, "hint mem-none wrap"));
@@ -782,7 +847,17 @@ namespace AgenLink.UserMemory
             }
 
             VisualElement buttons = Box("buttons");
-            foreach (string action in detail.Actions) buttons.Add(ActionButton(action));
+            foreach (string action in detail.Actions)
+            {
+                Button button = ActionButton(action);
+                string why;
+                if (detail.Disabled.TryGetValue(action, out why))
+                {
+                    button.SetEnabled(false);   // shown, so the user sees it exists, with the reason it cannot be pressed yet
+                    button.tooltip = why;
+                }
+                buttons.Add(button);
+            }
             _detail.Add(buttons);
 
             if (detail.Related.Count > 0)
@@ -845,6 +920,7 @@ namespace AgenLink.UserMemory
             FootLine(footer.ReadOnly, "foot-read-only", "notice mem-warn");
             FootLine(footer.Quarantine, "foot-set-aside", "notice mem-warn");
             FootLine(footer.Reminder, "foot-reminder", "notice mem-warn");
+            AsWritten(_foot);
         }
 
         private void FootLine(string text, string name, string classes)
@@ -910,6 +986,7 @@ namespace AgenLink.UserMemory
             Button save = ActionButton(MemoryActions.Save);
             save.AddToClassList("primary");
             _detail.Add(Box("buttons", save, ActionButton(MemoryActions.Cancel)));
+            AsWritten(_detail);   // the form shows the note's own characters too, so that what is saved is what was seen
             _fTitle.Focus();
         }
 
@@ -953,10 +1030,12 @@ namespace AgenLink.UserMemory
                 Title = _fTitle.value, When = _fWhen.value, Body = _fBody.value, Type = _fType,
                 Tags = _fTags.value, Triggers = _fTriggers.value, AppliesTo = _fApplies.value,
             };
+            DateTime now = _ports.Now();
             Run(store =>
             {
-                // The rules and the search for keys and passwords run here, off the UI thread.
-                MemoryEditResult ready = MemoryListModel.Prepare(original, edit);
+                // The rules and the search for keys and passwords run here, off the UI thread. What the user saves in
+                // the form is the user's own text, so the note counts as approved from this moment.
+                MemoryEditResult ready = MemoryListModel.Prepare(original, edit, now);
                 if (!ready.Ok) return new Outcome { Said = ready.Problem, Bad = true, Then = () => FormProblem(ready.Problem) };
                 try
                 {
@@ -1080,10 +1159,25 @@ namespace AgenLink.UserMemory
             if (_editing == null) DrawDetail();
         }
 
+        /// <summary>
+        /// The note in the memory is no longer the one on screen. Nothing was saved; the tab says so and opens the note
+        /// again, so that the user approves or pins only words they have read.
+        /// </summary>
+        private Outcome Changed(string id)
+        {
+            return new Outcome { Said = MemoryTexts.ChangedWhileReading, Bad = true, Then = () => Open(id) };
+        }
+
+        private Outcome Refused(MemoryEditResult result, string id)
+        {
+            return result.Changed ? Changed(id) : new Outcome { Said = result.Problem, Bad = true };
+        }
+
         private void SetPinned(bool pin)
         {
             string id = _openId;
-            if (id == null || _openInTrash) return;
+            Note shown = _note;   // a pin belongs to the words on screen, like an approval
+            if (id == null || shown == null || _openInTrash || _earlier != null) return;
             if (pin)
             {
                 string problem = MemoryListModel.PinProblem(_snapshot, id);
@@ -1095,10 +1189,17 @@ namespace AgenLink.UserMemory
             }
             Run(store =>
             {
-                Note note = store.Read(id);
-                if (note == null) return Gone();
-                note.Pinned = pin;
-                store.Save(note, Actor, note.Rev, false);   // a pin is not a new wording: no earlier version is made
+                MemoryEditResult ready = MemoryListModel.Pin(shown, store.Read(id), pin);
+                if (!ready.Ok) return Refused(ready, id);
+                try
+                {
+                    // A pin is not a new wording: no earlier version is made. The revision that was read must still be there.
+                    store.Save(ready.Note, Actor, ready.Note.Rev, false);
+                }
+                catch (MemoryConflictException)
+                {
+                    return Changed(id);
+                }
                 return new Outcome { Said = pin ? MemoryTexts.PinnedNote : MemoryTexts.UnpinnedDone, Then = () => Open(id) };
             });
         }
@@ -1106,24 +1207,45 @@ namespace AgenLink.UserMemory
         private void LooksRight()
         {
             string id = _openId;
-            if (id == null || _openInTrash) return;
+            Note shown = _note;   // the approval belongs to the words on screen, not to whatever the memory holds by now
+            if (id == null || shown == null || _openInTrash || _earlier != null) return;
             DateTime now = _ports.Now();
             Run(store =>
             {
-                Note note = store.Read(id);
-                if (note == null) return Gone();
-                note.Status = NoteStatus.Active;
-                note.Confirmed = now;
-                store.Save(note, Actor, note.Rev, false);
+                MemoryEditResult ready = MemoryListModel.Approve(shown, store.Read(id), now);
+                if (!ready.Ok) return Refused(ready, id);
+                try
+                {
+                    store.Save(ready.Note, Actor, shown.Rev, false);
+                }
+                catch (MemoryConflictException)
+                {
+                    return Changed(id);
+                }
                 return new Outcome { Said = MemoryTexts.ConfirmedDone, Then = () => Open(id) };
             });
         }
 
-        private void SetStatus(string status, string said)
+        private void Archive()
         {
             string id = _openId;
             if (id == null || _openInTrash) return;
-            Run(store => store.SetStatus(id, status, Actor) ? new Outcome { Said = said, Then = () => Open(id) } : Gone());
+            Run(store => store.SetStatus(id, NoteStatus.Archived, Actor) ? new Outcome { Said = MemoryTexts.ArchivedDone, Then = () => Open(id) } : Gone());
+        }
+
+        /// <summary>Brings an archived note back in the state it had. Putting a note away and back never approves it.</summary>
+        private void Restore()
+        {
+            string id = _openId;
+            if (id == null || _openInTrash) return;
+            Run(store =>
+            {
+                Note note = store.Read(id);
+                if (note == null) return Gone();
+                if (note.Status != NoteStatus.Archived) return new Outcome { Then = () => Open(id) };   // already back
+                string said = MemoryListModel.RestoredText(note);
+                return store.SetStatus(id, MemoryListModel.RestoredStatus(note), Actor) ? new Outcome { Said = said, Then = () => Open(id) } : Gone();
+            });
         }
 
         private void Delete(string id)
@@ -1268,7 +1390,7 @@ namespace AgenLink.UserMemory
 
         // ---- the keyboard -------------------------------------------------------------------------------------------
 
-        private void OnKey(KeyDownEvent e)
+        internal void OnKey(KeyDownEvent e)
         {
             if (MemoryListModel.ScreenOf(_snapshot) != MemoryScreen.Notes) return;
             if (e.actionKey && e.keyCode == KeyCode.F)
@@ -1323,7 +1445,8 @@ namespace AgenLink.UserMemory
             }
             Highlight();
             if (row == null) return;
-            _list.ScrollTo(row);
+            // Only a list that is in a window can scroll: Unity 6 reads the panel inside ScrollTo and fails without one.
+            if (_list.panel != null) _list.ScrollTo(row);
             if (takeFocus) row.Focus();
         }
 

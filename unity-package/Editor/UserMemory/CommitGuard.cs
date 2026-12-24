@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using UnityEditor;
-using UnityEditor.Compilation;
 
 namespace AgenLink.UserMemory
 {
@@ -18,28 +17,29 @@ namespace AgenLink.UserMemory
     /// - It cannot see a commit or a push the AI makes on its own, in its terminal or through a tool. Only the buttons
     ///   of Agen-Link's GitHub tab come through here. A commit the AI made is checked when Agen-Link pushes it, not before.
     /// - It finds copies, not meaning: a reworded note is not found, nor is text inside a binary file.
-    /// - It knows only the notes recalled in this Unity session, and none after the memory was switched off.
+    /// - It knows only the notes recalled in this Unity session (the newest 200), and none after the memory was
+    ///   switched off.
     /// - What a merge commit changed by hand is not looked at when pushing.
     ///
     /// When no note was recalled, or the memory is off or not ready, nothing happens: no git call and no waiting.
     /// A note's text is never shown and never logged. The question names files only.
+    ///
+    /// An AI that read a note usually changes a script next, and Unity then reloads all scripts. The ids of the
+    /// recalled notes survive that: the host keeps them (ids only) in the Editor session's state, see
+    /// <see cref="UserMemoryHost.RecalledIds"/>.
     /// </summary>
     [InitializeOnLoad]
     internal static class CommitGuard
     {
         internal const string DialogTitle = "Private memory";
 
-        /// <summary>The most note ids kept for one Unity session. A session recalls a handful.</summary>
-        internal const int MostIds = 1000;
-
         // ---- Seams. Tests replace them and put them back. ----
 
-        /// <summary>The ids the running service gave out in full, or null while there is no service. Builds nothing.</summary>
-        internal static Func<IEnumerable<string>> LiveIds = () =>
-        {
-            MemoryService service = UserMemoryHost.ServiceIfStarted;
-            return service == null ? null : service.RecalledIds;
-        };
+        /// <summary>
+        /// The ids of the notes an AI was given in full in this Editor session, also those from before the last script
+        /// reload. Null or empty when there are none. Builds nothing and uses no Unity API.
+        /// </summary>
+        internal static Func<IEnumerable<string>> LiveIds = () => UserMemoryHost.RecalledIds;
 
         /// <summary>
         /// The text of each of these notes (title, summary and body), or null while the memory is off for this project
@@ -69,36 +69,12 @@ namespace AgenLink.UserMemory
 
         internal static Action<string> Log = line => UnityEngine.Debug.LogWarning(line);
 
-        // ---- The ids of this session. A script reload makes a new service that knows none, so they are kept here. ----
-
-        private static readonly object Gate = new object();
-        private static readonly List<string> Kept = new List<string>();
-        private static readonly HashSet<string> KeptSet = new HashSet<string>(StringComparer.Ordinal);
+        /// <summary>Unity's main thread. This class is loaded with the Editor (InitializeOnLoad), which happens there.</summary>
         private static readonly int MainThread;
-
-        private static string Key { get { return MemorySettings.KeyPrefix + "RecalledIds"; } }
 
         static CommitGuard()
         {
             MainThread = Thread.CurrentThread.ManagedThreadId;
-            Restore();
-
-            // The AI usually changes a script after it read a note, and Unity then reloads all scripts. The ids are
-            // written down before that. Two of the three moments come before the host lets go of its service for
-            // certain; the third covers a reload that neither of them announces.
-            CompilationPipeline.compilationStarted += OnCompilationStarted;
-            EditorApplication.playModeStateChanged += OnPlayModeChanged;
-            AssemblyReloadEvents.beforeAssemblyReload += KeepIds;
-        }
-
-        private static void OnCompilationStarted(object context)
-        {
-            KeepIds();
-        }
-
-        private static void OnPlayModeChanged(PlayModeStateChange change)
-        {
-            if (change == PlayModeStateChange.ExitingEditMode) KeepIds();
         }
 
         /// <summary>
@@ -170,78 +146,16 @@ namespace AgenLink.UserMemory
             return EditorUtility.DisplayDialog(DialogTitle, sure, anyway, "Cancel");
         }
 
-        /// <summary>The ids kept from before the last script reload, and those of the running service. Any thread.</summary>
+        /// <summary>The recalled ids, each once and only what looks like a note id. Any thread.</summary>
         private static List<string> IdsToCheck()
         {
             var ids = new List<string>();
+            IEnumerable<string> recalled = LiveIds();
+            if (recalled == null) return ids;
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            lock (Gate)
-            {
-                foreach (string id in Kept)
-                    if (seen.Add(id)) ids.Add(id);
-            }
-            IEnumerable<string> live = LiveIds();
-            if (live != null)
-            {
-                foreach (string id in live)
-                    if (Usable(id) && ids.Count < MostIds && seen.Add(id)) ids.Add(id);
-            }
+            foreach (string id in recalled)
+                if (Note.IsValidId(id) && seen.Add(id)) ids.Add(id);
             return ids;
-        }
-
-        /// <summary>
-        /// Writes the ids the service gave out so far into this Unity session's state. Ids only, never text. Main thread.
-        /// The list only grows: the AI keeps a note it read for as long as its session runs, whatever is committed.
-        /// </summary>
-        internal static void KeepIds()
-        {
-            try
-            {
-                IEnumerable<string> live = LiveIds();
-                if (live == null) return;
-                string joined = null;
-                lock (Gate)
-                {
-                    int before = Kept.Count;
-                    foreach (string id in live) Add(id);
-                    if (Kept.Count > before) joined = string.Join("\n", Kept.ToArray());
-                }
-                if (joined != null) SessionState.SetString(Key, joined);
-            }
-            catch (Exception)
-            {
-                // A reload must go on. The cost is that notes recalled before it are not compared.
-            }
-        }
-
-        /// <summary>Reads the kept ids back after a script reload. Main thread. Also for tests.</summary>
-        internal static void Restore()
-        {
-            try
-            {
-                string saved = SessionState.GetString(Key, "");
-                lock (Gate)
-                {
-                    Kept.Clear();
-                    KeptSet.Clear();
-                    foreach (string id in saved.Split('\n')) Add(id);
-                }
-            }
-            catch (Exception)
-            {
-            }
-        }
-
-        /// <summary>Call with Gate held.</summary>
-        private static void Add(string id)
-        {
-            if (!Usable(id) || Kept.Count >= MostIds) return;
-            if (KeptSet.Add(id)) Kept.Add(id);
-        }
-
-        private static bool Usable(string id)
-        {
-            return !string.IsNullOrEmpty(id) && id.Length <= 64 && id.IndexOf('\n') < 0;
         }
     }
 }

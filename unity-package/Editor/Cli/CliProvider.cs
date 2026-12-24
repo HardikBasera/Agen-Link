@@ -75,20 +75,41 @@ namespace AgenLink.Cli
         /// <see cref="SystemPrompt"/> for a session that starts now: with the memory sentence while the personal memory
         /// is on for this project, without it otherwise. Also tells the memory which AI is starting.
         /// </summary>
-        public string SystemPromptNow() => WithMemory(SystemPrompt);
+        public string SystemPromptNow() => WithMemory(SystemPrompt, out _);
 
-        /// <summary><see cref="ChatPrompt"/> for a session that starts now. See <see cref="SystemPromptNow"/>.</summary>
-        public string ChatPromptNow() => WithMemory(ChatPrompt);
+        /// <summary>
+        /// As above. <paramref name="memory"/> says whether the memory sentence was added: the launcher then sets
+        /// <see cref="MemoryPromptEnv"/> for this AI's tool server, so the sentence reaches the AI once and not twice.
+        /// </summary>
+        public string SystemPromptNow(out bool memory) => WithMemory(SystemPrompt, out memory);
 
-        private string WithMemory(string prompt)
+        /// <summary><see cref="ChatPrompt"/> for a session that starts now. See <see cref="SystemPromptNow()"/>.</summary>
+        public string ChatPromptNow() => WithMemory(ChatPrompt, out _);
+
+        /// <summary><see cref="ChatPrompt"/> for a session that starts now, and whether it carries the memory sentence.</summary>
+        public string ChatPromptNow(out bool memory) => WithMemory(ChatPrompt, out memory);
+
+        /// <summary>
+        /// Set to "1" in the environment of an AI's tool server when that AI's start prompt already carries the memory
+        /// sentence. The server then leaves out its own copy. Never set where the launcher has no way to add to the
+        /// prompt (Gemini in the Terminal): there the server's copy is the only one.
+        /// </summary>
+        public const string MemoryPromptEnv = "AGEN_LINK_MEMORY_PROMPT";
+
+        private string WithMemory(string prompt, out bool memory)
         {
+            memory = false;
             try
             {
                 AgenLink.UserMemory.UserMemoryHost.NoteAiStarting(ChatName);
-                return AgenLink.UserMemory.MemorySettings.AddInstructions(prompt);
+                string sentence = AgenLink.UserMemory.MemorySettings.Instructions;
+                if (string.IsNullOrEmpty(sentence)) return prompt;
+                memory = true;
+                return string.IsNullOrEmpty(prompt) ? sentence : prompt + " " + sentence;
             }
             catch (Exception)
             {
+                memory = false;
                 return prompt;   // the memory must never keep an AI from starting
             }
         }

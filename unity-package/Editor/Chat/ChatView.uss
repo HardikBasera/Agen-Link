@@ -232,6 +232,10 @@ Label { padding: 0; margin: 0; }
 .mem-chip { padding: 2px 9px; border-radius: 11px; border-color: var(--line); margin: 0 6px 5px 0; color: var(--mute); flex-shrink: 0; }
 .mem-chip:hover { background-color: var(--raise); color: var(--text); }
 .mem-chip.on { background-color: var(--chip); border-color: var(--chip); color: var(--chip-text); }
+/* How many notes wait for the user's approval. It shows with every chip, and a click lists them. */
+.mem-review { align-self: flex-start; flex-shrink: 0; margin: 0 12px 6px 16px; padding: 2px 9px; border-radius: 11px; border-width: 1px; border-color: var(--warn); color: var(--warn); }
+.mem-review:hover { background-color: var(--raise); }
+.mem .btn:disabled { opacity: 0.45; }
 .mem-body { flex-grow: 1; flex-shrink: 1; flex-direction: row; overflow: hidden; border-top-width: 1px; border-color: var(--soft); }
 .mem-list-pane { width: 40%; min-width: 220px; max-width: 420px; border-right-width: 1px; border-color: var(--soft); }
 .mem-detail-pane { flex-grow: 1; flex-shrink: 1; flex-basis: 0; }

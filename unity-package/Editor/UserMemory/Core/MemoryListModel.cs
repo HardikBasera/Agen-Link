@@ -137,6 +137,8 @@ namespace AgenLink.UserMemory
         public List<MemoryLink> Related = new List<MemoryLink>();
         /// <summary>Ids from <see cref="MemoryActions"/>, in the order the buttons are shown.</summary>
         public List<string> Actions = new List<string>();
+        /// <summary>Buttons that are shown greyed out, each with the short sentence that says why.</summary>
+        public Dictionary<string, string> Disabled = new Dictionary<string, string>(StringComparer.Ordinal);
     }
 
     /// <summary>The lines under the list. An empty text means: leave the line out.</summary>
@@ -185,6 +187,8 @@ namespace AgenLink.UserMemory
         public string Notice = "";
         /// <summary>The note to hand to the store. Null when refused.</summary>
         public Note Note;
+        /// <summary>Refused because the note in the memory is no longer the one on screen. The tab opens it again.</summary>
+        public bool Changed;
 
         public static MemoryEditResult Bad(string problem)
         {
@@ -264,8 +268,8 @@ namespace AgenLink.UserMemory
                 case StartNew: return "Begin with no notes. The locked notes are kept in a folder of their own.";
                 case OpenSettings: return "Go to the Settings tab.";
                 case Edit: return "Change the words of this note.";
-                case Pin: return "Told to the AI at the start of every session. You can pin at most " + MemoryListModel.Number(limits.MaxPinned) + " notes.";
-                case Unpin: return "Stop telling this to the AI at the start of every session.";
+                case Pin: return MemoryTexts.PinnedMeans + " You can pin at most " + MemoryListModel.Number(limits.MaxPinned) + " notes.";
+                case Unpin: return "Stop telling this to the AI in every session.";
                 case LooksRight: return "Confirm this note. The AI then treats it like a note of your own.";
                 case Archive: return "Put the note away. The AI no longer finds it, and you can bring it back.";
                 case Restore: return "Bring the note back, so the AI finds it again.";
@@ -300,6 +304,7 @@ namespace AgenLink.UserMemory
         internal const string NoMatch = "No note matches these words.";
         internal const string NothingHere = "No notes here yet.";
         internal const string NothingToReview = "Nothing to review. Notes that an AI saves on its own show up here.";
+        internal const string ReviewTip = "Notes an AI saved on its own. Check them, then press Looks right or delete them.";
         internal const string NothingArchived = "No archived notes.";
         internal const string TrashEmpty = "The trash is empty.";
         internal const string PickANote = "Choose a note to read it.";
@@ -324,7 +329,11 @@ namespace AgenLink.UserMemory
         // The note pane.
         internal const string UnconfirmedNote = "Unconfirmed. An AI saved this on its own. Press Looks right if it is correct, or delete it.";
         internal const string ArchivedNote = "Archived. The AI does not find this note. Restore it to use it again.";
-        internal const string PinnedNote = "Pinned. Told to the AI at the start of every session.";
+        internal const string UnconfirmedArchivedNote = "Unconfirmed. An AI saved this on its own and you have not approved it. Restore it first, then press Looks right if it is correct.";
+        /// <summary>What pinning does, in the words that are true: the rules go out once, with the AI's first look, not with every message.</summary>
+        internal const string PinnedMeans = "Told to the AI once per session, the first time it looks at the project or at your memory.";
+        internal const string PinnedNote = "Pinned. " + PinnedMeans;
+        internal const string ApproveFirst = "Approve it first.";
         internal const string NewerNote = "This note was written by a newer Agen-Link. You can read it here, but not change it.";
         internal const string NotUsedYet = "Not used yet.";
         internal const string Everything = "everything";
@@ -352,9 +361,11 @@ namespace AgenLink.UserMemory
         internal const string Saved = "Saved.";
         internal const string Conflict = "This note was changed while you were writing. It was opened again, and your text is still here. Save again to keep it.";
         internal const string NoteGone = "This note is no longer there.";
+        internal const string ChangedWhileReading = "This note changed while you were reading it. Please read it again.";
         internal const string ConfirmedDone = "Marked as right. It now counts like a note of your own.";
         internal const string ArchivedDone = "Archived. The AI no longer finds it.";
         internal const string RestoredDone = "Restored. The AI finds it again.";
+        internal const string RestoredUnconfirmedDone = "Restored. It is still unconfirmed. Press Looks right if it is correct.";
         internal const string DeletedDone = "Moved to the trash.";
         internal const string TrashRestoredDone = "Taken out of the trash.";
         internal const string DeletedForeverDone = "Deleted for good.";
@@ -499,7 +510,7 @@ namespace AgenLink.UserMemory
             switch (filter)
             {
                 case MemoryFilter.All: return "Every note the AI can find.";
-                case MemoryFilter.Review: return "Notes an AI saved on its own. Check them, then press Looks right or delete them.";
+                case MemoryFilter.Review: return MemoryTexts.ReviewTip;
                 case MemoryFilter.Archived: return "Notes that were put away. The AI does not find them.";
                 case MemoryFilter.Trash: return "Deleted notes. They are removed for good after " + Number(limits.TrashDays) + " days.";
                 default: return TypeHint(TypeOf(filter));
@@ -785,6 +796,8 @@ namespace AgenLink.UserMemory
             else
             {
                 if (note.Status == NoteStatus.Candidate) detail.Notices.Add(MemoryTexts.UnconfirmedNote);
+                // Putting a note away must not look like approving it: it comes back as it was (see RestoredStatus).
+                if (archived && !note.Confirmed.HasValue) detail.Notices.Add(MemoryTexts.UnconfirmedArchivedNote);
                 if (archived) detail.Notices.Add(MemoryTexts.ArchivedNote);
                 if (note.Pinned && !archived) detail.Notices.Add(MemoryTexts.PinnedNote);
             }
@@ -806,8 +819,16 @@ namespace AgenLink.UserMemory
                 {
                     detail.Actions.Add(MemoryActions.Edit);
                     if (note.Status == NoteStatus.Candidate) detail.Actions.Add(MemoryActions.LooksRight);
-                    if (note.Pinned) detail.Actions.Add(MemoryActions.Unpin);
-                    else if (note.Status == NoteStatus.Active) detail.Actions.Add(MemoryActions.Pin);
+                    if (note.Pinned)
+                    {
+                        detail.Actions.Add(MemoryActions.Unpin);
+                    }
+                    else
+                    {
+                        // Only a note the user approved may become a standing rule. Until then Pin is shown greyed out.
+                        detail.Actions.Add(MemoryActions.Pin);
+                        if (note.Status != NoteStatus.Active) detail.Disabled[MemoryActions.Pin] = MemoryTexts.ApproveFirst;
+                    }
                     detail.Actions.Add(MemoryActions.Archive);
                 }
                 detail.Actions.Add(MemoryActions.Delete);
@@ -914,11 +935,86 @@ namespace AgenLink.UserMemory
             int pinned = 0;
             foreach (IndexEntry entry in EntriesOf(snapshot))
             {
-                if (entry == null || !entry.Pinned || entry.Status == NoteStatus.Archived) continue;
+                if (entry == null) continue;
+                if (entry.Id == id && entry.Status == NoteStatus.Candidate) return MemoryTexts.ApproveFirst;
+                if (!entry.Pinned || entry.Status == NoteStatus.Archived) continue;
                 if (entry.Id == id) return null;
                 pinned++;
             }
             return pinned >= limits.MaxPinned ? "You can pin at most " + Number(limits.MaxPinned) + " notes. Unpin one first." : null;
+        }
+
+        // ---- approving ----------------------------------------------------------------------------------------------
+
+        /// <summary>
+        /// "Looks right": the note on screen, made the user's own. The approval belongs to the words the user read, so
+        /// it is refused when the note in the memory has another revision by now; the tab then opens the note again.
+        /// What is handed to the store is a copy of the shown note, never the newer one.
+        /// </summary>
+        public static MemoryEditResult Approve(Note shown, Note inStore, DateTime now)
+        {
+            MemoryEditResult refused = StillShown(shown, inStore);
+            if (refused != null) return refused;
+            Note note = shown.Clone();
+            if (note.Status == NoteStatus.Candidate) note.Status = NoteStatus.Active;
+            note.Confirmed = now;
+            return new MemoryEditResult { Ok = true, Note = note };
+        }
+
+        /// <summary>
+        /// Pin or unpin. A pinned note becomes a standing rule for the AI, so pinning needs a note the user approved and
+        /// the very revision that is on screen. Taking a pin away approves nothing: it is done on the newest version.
+        /// </summary>
+        public static MemoryEditResult Pin(Note shown, Note inStore, bool pin)
+        {
+            if (!pin)
+            {
+                if (shown == null) return MemoryEditResult.Bad(null);
+                if (inStore == null) return MemoryEditResult.Bad(MemoryTexts.NoteGone);
+                if (inStore.IsNewer) return MemoryEditResult.Bad(MemoryTexts.NewerNote);
+                Note newest = inStore.Clone();
+                newest.Pinned = false;
+                return new MemoryEditResult { Ok = true, Note = newest };
+            }
+            MemoryEditResult refused = StillShown(shown, inStore);
+            if (refused != null) return refused;
+            if (shown.Status != NoteStatus.Active) return MemoryEditResult.Bad(MemoryTexts.ApproveFirst);
+            Note note = shown.Clone();
+            note.Pinned = true;
+            return new MemoryEditResult { Ok = true, Note = note };
+        }
+
+        /// <summary>Null when the note in the memory is still the one on screen; otherwise the refusal.</summary>
+        private static MemoryEditResult StillShown(Note shown, Note inStore)
+        {
+            if (shown == null) return MemoryEditResult.Bad(null);
+            if (inStore == null) return MemoryEditResult.Bad(MemoryTexts.NoteGone);
+            if (inStore.Rev != shown.Rev) return new MemoryEditResult { Ok = false, Changed = true, Problem = MemoryTexts.ChangedWhileReading };
+            if (shown.IsNewer || inStore.IsNewer) return MemoryEditResult.Bad(MemoryTexts.NewerNote);
+            return null;
+        }
+
+        /// <summary>
+        /// The state an archived note comes back in: the one it had. A note the user never approved is unconfirmed
+        /// again, so putting a note away and bringing it back never approves it.
+        /// </summary>
+        public static string RestoredStatus(Note note)
+        {
+            return note != null && note.Confirmed.HasValue ? NoteStatus.Active : NoteStatus.Candidate;
+        }
+
+        /// <summary>What the tab says after Restore.</summary>
+        public static string RestoredText(Note note)
+        {
+            return RestoredStatus(note) == NoteStatus.Active ? MemoryTexts.RestoredDone : MemoryTexts.RestoredUnconfirmedDone;
+        }
+
+        /// <summary>How many notes wait for the user, as one short line that is shown above the list whatever chip is chosen. Empty when none wait.</summary>
+        public static string ReviewText(MemoryCounts counts)
+        {
+            int waiting = counts == null ? 0 : counts.Review;
+            if (waiting <= 0) return "";
+            return waiting == 1 ? "1 note to review" : Number(waiting) + " notes to review";
         }
 
         private static void AddWords(MemoryDetail detail, Note note)
@@ -976,7 +1072,7 @@ namespace AgenLink.UserMemory
                 pinnedChars += Math.Min(PinnedTitleMax, (entry.Title ?? "").Length) + PinnedLineChars;
             }
             if (pinned > 0)
-                footer.Pinned = Number(pinned) + (pinned == 1 ? " pinned note costs " : " pinned notes cost ") + TokensText(pinnedChars) + " at the start of every session.";
+                footer.Pinned = Number(pinned) + (pinned == 1 ? " pinned note costs " : " pinned notes cost ") + TokensText(pinnedChars) + " once per session.";
 
             bool open = snapshot.State == "Ready" || snapshot.State == "Empty";
             if (open && NeedsBackupReminder(notes, lastBackup, now)) footer.Reminder = MemoryTexts.BackupReminder;
@@ -1203,8 +1299,10 @@ namespace AgenLink.UserMemory
         /// Puts what the form holds into a copy of the note and makes it ready to save: the note rules clean it and
         /// check the limits, then keys and passwords are cut out. The rules that keep an AI from planting instructions
         /// are not applied: this is the user's own notebook. The opened note itself is never changed here.
+        /// With <paramref name="approvedAt"/> (the tab gives the time of the save) the note also counts as approved:
+        /// words the user saved in the form are the user's own, so an unconfirmed note no longer waits for a review.
         /// </summary>
-        public static MemoryEditResult Prepare(Note original, MemoryEdit edit)
+        public static MemoryEditResult Prepare(Note original, MemoryEdit edit, DateTime? approvedAt = null)
         {
             if (original == null || edit == null) return MemoryEditResult.Bad(null);
             try
@@ -1217,6 +1315,11 @@ namespace AgenLink.UserMemory
                 note.Tags = SplitList(edit.Tags, false);
                 note.Triggers = SplitList(edit.Triggers, false);
                 note.Scope = SplitList(edit.AppliesTo, true);
+                if (approvedAt.HasValue)
+                {
+                    if (note.Status == NoteStatus.Candidate) note.Status = NoteStatus.Active;
+                    note.Confirmed = approvedAt;
+                }
                 return Check(note);
             }
             catch (Exception)

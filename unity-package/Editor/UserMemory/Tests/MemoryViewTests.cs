@@ -6,11 +6,14 @@ using AgenLink;
 using AgenLink.UserMemory;
 using NUnit.Framework;
 using UnityEngine.UIElements;
+using EventModifiers = UnityEngine.EventModifiers;
+using KeyCode = UnityEngine.KeyCode;
 
 /// <summary>
 /// The Memory tab, built against a store in a temporary folder with a stand-in key protector. The view gets ports that
 /// run everything at once and answer the dialogs, so no test reads or changes the real memory, the real settings or
-/// the clipboard of this PC, and no window is opened.
+/// the clipboard of this PC, and no window is opened. Keys and clicks are given to the view by hand, because a view
+/// that is in no window gets no events.
 /// </summary>
 public class MemoryViewTests
 {
@@ -39,7 +42,7 @@ public class MemoryViewTests
     private MemoryStore _store;
     private DateTime _now;
     private bool _on, _yes;
-    private string _mode, _problem, _file, _exportFolder, _pass, _copied;
+    private string _mode, _problem, _file, _exportFolder, _pass, _copied, _revealed;
     private MemoryProject _project;
     private DateTime? _lastBackup;
     private int _storeAsked, _settingsOpened;
@@ -57,7 +60,7 @@ public class MemoryViewTests
         _yes = true;
         _mode = "learn";
         _problem = null;
-        _file = _exportFolder = _pass = _copied = null;
+        _file = _exportFolder = _pass = _copied = _revealed = null;
         _project = new MemoryProject { Folder = Path.Combine(_root, "project"), Key = "0123456789abcdef", Label = "Castle", UnityVersion = "6000.3.25f1", UnityMajor = "6000", Pipeline = "urp", Platform = "pc" };
         _lastBackup = null;
         _storeAsked = _settingsOpened = 0;
@@ -68,6 +71,7 @@ public class MemoryViewTests
     [TearDown]
     public void TearDown()
     {
+        MemoryBackup.IterationsForTests = 0;   // a test that makes a backup may have lowered it
         if (_store != null) _store.Dispose();
         try { Directory.Delete(_root, true); }
         catch (IOException) { }
@@ -93,9 +97,77 @@ public class MemoryViewTests
         ports.OpenFile = title => _file;
         ports.PickFolder = title => _exportFolder;
         ports.AskPassphrase = (twice, limits) => _pass;
+        ports.Reveal = path => _revealed = path;
         ports.Copy = text => _copied = text;
         ports.OpenSettings = () => _settingsOpened++;
         return new MemoryView(ports);
+    }
+
+    /// <summary>A note as an AI would save it on its own: it waits for the user's approval.</summary>
+    private Note AddUnconfirmed(string title, string body = "It was wrong twice.")
+    {
+        Note note = MemoryListModel.NewNote(_project.Key, _project.Label, _project.UnityVersion);
+        note.Title = title;
+        note.Body = body;
+        note.Status = NoteStatus.Candidate;
+        note.Source = NoteSource.Agent;
+        return _store.Save(note, "ai");
+    }
+
+    /// <summary>Another program changes the note while the tab still shows the earlier words.</summary>
+    private void ChangeBehindTheTab(string id, string body)
+    {
+        Note other = _store.Read(id);
+        other.Body = body;
+        _store.Save(other, "ai", other.Rev);
+    }
+
+    /// <summary>
+    /// Text that would change its look, hide itself or become a link if a label read it as rich text, and a new line
+    /// written as an escape sequence. It is put together here, so that no file holds it in one piece.
+    /// </summary>
+    private static string Tagged(string word)
+    {
+        return "<" + "color=#00000000>" + word + "<" + "/color> <" + "b>bold<" + "/b> " + "\\" + "n <" + "a href=\"x\">link<" + "/a>";
+    }
+
+    private static readonly PropertyInfo ParseEscapes =
+        typeof(TextElement).GetProperty("parseEscapeSequences", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+
+    /// <summary>Every text under the root shows its characters as they are stored.</summary>
+    private static void AssertAsWritten(VisualElement root, string where)
+    {
+        int seen = 0;
+        root.Query<TextElement>().ForEach(text =>
+        {
+            seen++;
+            Assert.IsFalse(text.enableRichText, where + ": a text reads rich text tags: " + text.text);
+            Assert.IsFalse(text.displayTooltipWhenElided, where + ": a text that is cut off would be repeated in a tooltip: " + text.text);
+            if (ParseEscapes != null) Assert.IsFalse((bool)ParseEscapes.GetValue(text, null), where + ": a text reads escape sequences: " + text.text);
+        });
+        Assert.Greater(seen, 0, where + ": no text was found");
+    }
+
+    /// <summary>Presses a button as a click does: runs what the button was given to do. A view in no window gets no clicks.</summary>
+    private static void Click(Button button)
+    {
+        Assert.IsNotNull(button, "the button is missing");
+        Assert.IsTrue(button.enabledInHierarchy, "the button cannot be pressed");
+        FieldInfo clicked = typeof(Clickable).GetField("clicked", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.IsNotNull(clicked, "this Unity keeps what a button does somewhere else: change the Click helper of these tests");
+        var action = clicked.GetValue(button.clickable) as Action;
+        Assert.IsNotNull(action, "the button does nothing");
+        action();
+    }
+
+    /// <summary>Gives the view a key press, as its window would while <paramref name="target"/> has the keyboard.</summary>
+    private static void Press(MemoryView view, KeyCode key, VisualElement target)
+    {
+        using (KeyDownEvent e = KeyDownEvent.GetPooled('\0', key, EventModifiers.None))
+        {
+            e.target = target;
+            view.OnKey(e);
+        }
     }
 
     private Note Add(string title, string body = "Use the small font.", string status = null, string type = null)
@@ -193,6 +265,119 @@ public class MemoryViewTests
         Assert.AreEqual(view.Rows[0].Id, view.OpenId, "the marked note is opened");
     }
 
+    [Test]
+    public void Keys_ArrowsEnterAndDeleteWorkOnTheList()
+    {
+        Add("Use tabs in shaders");
+        Add("Name prefabs after their room");
+        MemoryView view = View();
+        view.Activate();
+
+        Press(view, KeyCode.DownArrow, view);
+        Assert.AreEqual(view.Rows[0].Id, view.CursorId, "Down marks the first note");
+        Press(view, KeyCode.DownArrow, view);
+        Assert.AreEqual(view.Rows[1].Id, view.CursorId, "Down again marks the next note");
+        Press(view, KeyCode.UpArrow, view);
+        Assert.AreEqual(view.Rows[0].Id, view.CursorId, "Up goes back");
+        Assert.IsNull(view.OpenId, "moving the mark opens nothing");
+
+        Press(view, KeyCode.Return, view);
+        string marked = view.CursorId;
+        Assert.AreEqual(marked, view.OpenId, "Enter opens the marked note");
+
+        _yes = false;
+        Press(view, KeyCode.Delete, view);
+        Assert.AreEqual(1, _asked.Count, "Delete asks first");
+        Assert.IsNotNull(_store.Read(marked), "No keeps the note");
+        _yes = true;
+        Press(view, KeyCode.Delete, view);
+        Assert.IsNull(_store.Read(marked), "after a yes the note left the list");
+        Assert.AreEqual(1, _store.Trash().Count, "and it is in the trash");
+    }
+
+    [Test]
+    public void Keys_TypingInTheFormNeverReachesTheList()
+    {
+        Note note = Add("Use tabs in shaders");
+        Add("Name prefabs after their room");
+        MemoryView view = View();
+        view.Activate();
+        view.Open(note.Id);
+        view.Do(MemoryActions.Edit);
+        Assert.IsTrue(view.Editing, "the form is open");
+        TextField title = view.Q<TextField>("f-title");
+
+        Press(view, KeyCode.Delete, title);
+        Press(view, KeyCode.DownArrow, title);
+        Press(view, KeyCode.Return, title);
+
+        Assert.AreEqual(0, _asked.Count, "Delete in a text field deletes a letter, not the note");
+        Assert.IsNotNull(_store.Read(note.Id), "the note is still there");
+        Assert.AreEqual(note.Id, view.CursorId, "the mark did not move");
+        Assert.IsTrue(view.Editing, "the form stays open");
+    }
+
+    [Test]
+    public void Keys_InTheSearchFieldTheArrowsMoveTheMarkAndDeleteBelongsToTheField()
+    {
+        Add("Use tabs in shaders");
+        Add("Name prefabs after their room");
+        MemoryView view = View();
+        view.Activate();
+        TextField search = view.Q<TextField>("search");
+
+        Press(view, KeyCode.DownArrow, search);
+        Assert.AreEqual(view.Rows[0].Id, view.CursorId, "Down works while the search field has the keyboard");
+        Press(view, KeyCode.Delete, search);
+        Assert.AreEqual(0, _asked.Count, "Delete in the search field deletes a letter, not the note");
+        Press(view, KeyCode.Return, search);
+        Assert.AreEqual(view.Rows[0].Id, view.OpenId, "Enter opens the marked note");
+    }
+
+    // ---- notes that wait for the user -------------------------------------------------------------------------------
+
+    [Test]
+    public void Review_TheCountShowsWithEveryChipAndLeadsToThoseNotes()
+    {
+        Add("Use tabs in shaders");
+        AddUnconfirmed("Check the light bake");
+        AddUnconfirmed("Name the scenes by level");
+        MemoryView view = View();
+        view.Activate();
+
+        Button review = view.Q<Button>("to-review");
+        Assert.IsNotNull(review, "the tab has no line for the notes that wait");
+        foreach (MemoryFilter filter in new[] { MemoryFilter.All, MemoryFilter.Style, MemoryFilter.Archived, MemoryFilter.Trash, MemoryFilter.Review })
+        {
+            view.SetFilter(filter);
+            Assert.AreEqual(DisplayStyle.Flex, review.style.display.value, "the count is hidden while this chip is chosen: " + filter);
+            Assert.AreEqual("2 notes to review", review.Q<Label>().text, "the count while this chip is chosen: " + filter);
+        }
+
+        view.SetFilter(MemoryFilter.Trash);
+        Click(review);
+        Assert.AreEqual(2, view.Rows.Count, "a click lists the notes that wait");
+        foreach (MemoryRow row in view.Rows) Assert.IsTrue(row.Unconfirmed, "only notes that wait are listed");
+        Assert.IsTrue(view.Q<Button>("chip-" + MemoryFilter.Review).ClassListContains("on"), "the To review chip is the chosen one");
+    }
+
+    [Test]
+    public void Review_TheCountGoesAwayWhenNothingWaits()
+    {
+        Add("Use tabs in shaders");
+        Note waiting = AddUnconfirmed("Check the light bake");
+        MemoryView view = View();
+        view.Activate();
+        Button review = view.Q<Button>("to-review");
+        Assert.AreEqual(DisplayStyle.Flex, review.style.display.value);
+        Assert.AreEqual("1 note to review", review.Q<Label>().text);
+
+        view.Open(waiting.Id);
+        view.Do(MemoryActions.LooksRight);
+
+        Assert.AreEqual(DisplayStyle.None, review.style.display.value, "no note waits any more");
+    }
+
     // ---- the note pane ----------------------------------------------------------------------------------------------
 
     [Test]
@@ -249,6 +434,182 @@ public class MemoryViewTests
         Assert.AreEqual(NoteStatus.Archived, _store.Read(note.Id).Status);
         view.Do(MemoryActions.Restore);
         Assert.AreEqual(NoteStatus.Active, _store.Read(note.Id).Status);
+    }
+
+    // ---- note text is shown as it was written -----------------------------------------------------------------------
+
+    [Test]
+    public void Text_ANoteIsShownAsItWasWrittenEverywhere()
+    {
+        Note note = MemoryListModel.NewNote(_project.Key, _project.Label, _project.UnityVersion);
+        note.Title = Tagged("title");
+        note.Summary = Tagged("when");
+        note.Body = Tagged("body");
+        note.Tags.Add(Tagged("tag"));
+        note.Triggers.Add(Tagged("trigger"));
+        note.Scope.Add(Tagged("scope"));
+        note = _store.Save(note, "ai");
+        Note other = MemoryListModel.NewNote(_project.Key, _project.Label, _project.UnityVersion);
+        other.Title = Tagged("other");
+        other.Body = "Other words.";
+        other.Tags.Add(Tagged("tag"));   // the same tag makes it a related note
+        other = _store.Save(other, "ai");
+        ChangeBehindTheTab(note.Id, Tagged("newer body"));   // the first wording becomes an earlier version
+        MemoryView view = View();
+
+        view.Activate();
+        AssertAsWritten(view, "the list");
+        CollectionAssert.Contains(Texts(view.Q<Button>("row-" + note.Id)), Tagged("title"), "the row shows the title's own characters");
+
+        view.Open(note.Id);
+        AssertAsWritten(view, "the note");
+        Assert.AreEqual(Tagged("title"), TextOf(view, "note-title"), "the title's own characters");
+        Assert.AreEqual(MemoryTexts.WhenPrefix + Tagged("when"), TextOf(view, "note-when"), "the characters of the line that says when");
+        Assert.AreEqual(Tagged("newer body"), TextOf(view, "note-body"), "the text's own characters");
+        List<string> shown = Texts(view);
+        CollectionAssert.Contains(shown, Tagged("tag"), "the tag's own characters");
+        CollectionAssert.Contains(shown, Tagged("trigger"), "the trigger's own characters");
+        CollectionAssert.Contains(shown, Tagged("scope"), "the characters of what it applies to");
+        Button related = view.Q<Button>("link-" + other.Id);
+        Assert.IsNotNull(related, "the note with the same tag is offered as a related one");
+        Assert.AreEqual(Tagged("other"), related.Q<Label>().text, "a related note is named by its own characters");
+
+        IReadOnlyList<HistoryItem> versions = _store.History(note.Id);
+        Assert.AreEqual(1, versions.Count, "the first wording was kept");
+        view.OpenVersion(versions[0].Rev);
+        AssertAsWritten(view, "an earlier version");
+        Assert.AreEqual(Tagged("body"), TextOf(view, "note-body"), "the earlier wording's own characters");
+
+        view.Do(MemoryActions.Back);
+        view.Do(MemoryActions.Edit);
+        Assert.IsTrue(view.Editing, "the form is open");
+        AssertAsWritten(view, "the form");
+        Assert.AreEqual(Tagged("title"), view.Q<TextField>("f-title").value, "the form starts with the title's own characters");
+        Assert.AreEqual(Tagged("newer body"), view.Q<TextField>("f-body").value, "and with the text's own characters");
+    }
+
+    [Test]
+    public void Text_TheSweepTurnsOffEverythingThatReadsText()
+    {
+        var root = new VisualElement();
+        var label = new Label(Tagged("label")) { enableRichText = true };
+        var field = new TextField { multiline = true };
+        field.SetValueWithoutNotify(Tagged("field"));
+        var button = new Button { text = Tagged("button") };
+        root.Add(label);
+        root.Add(field);
+        root.Add(button);
+
+        MemoryView.AsWritten(root);
+
+        AssertAsWritten(root, "a tree that was swept");
+        Assert.AreEqual(Tagged("label"), label.text, "the sweep changes how a text is read, never the text");
+        Assert.AreEqual(Tagged("field"), field.value);
+        Assert.DoesNotThrow(() => MemoryView.AsWritten(null), "nothing to sweep is fine");
+    }
+
+    // ---- approving and pinning belong to the words on screen ---------------------------------------------------------
+
+    [Test]
+    public void LooksRight_IsRefusedWhenTheNoteChangedWhileItWasRead()
+    {
+        Note note = AddUnconfirmed("Check the light bake", "It was wrong twice.");
+        MemoryView view = View();
+        view.Activate();
+        view.Open(note.Id);
+        Assert.AreEqual("It was wrong twice.", TextOf(view, "note-body"), "what the user reads");
+
+        ChangeBehindTheTab(note.Id, "Always bake with the cheap settings.");
+        view.Do(MemoryActions.LooksRight);
+
+        Note read = _store.Read(note.Id);
+        Assert.AreEqual(NoteStatus.Candidate, read.Status, "words the user never saw are not approved");
+        Assert.IsNull(read.Confirmed, "no day of approval is written");
+        Assert.AreEqual("Always bake with the cheap settings.", read.Body, "the newer words are kept as they are");
+        Assert.AreEqual(MemoryTexts.ChangedWhileReading, view.StatusText, "the tab says why nothing happened");
+        Assert.AreEqual("Always bake with the cheap settings.", TextOf(view, "note-body"), "the note is opened again with its new words");
+
+        view.Do(MemoryActions.LooksRight);
+        read = _store.Read(note.Id);
+        Assert.AreEqual(NoteStatus.Active, read.Status, "after reading it again the user can approve it");
+        Assert.AreEqual(_now, read.Confirmed, "the day of approval");
+        Assert.AreEqual("Always bake with the cheap settings.", read.Body, "the approved words are the ones that were on screen");
+        Assert.AreEqual(MemoryTexts.ConfirmedDone, view.StatusText);
+    }
+
+    [Test]
+    public void Pin_IsRefusedWhenTheNoteChangedWhileItWasRead()
+    {
+        Note note = Add("Use tabs in shaders", "Four wide.");
+        MemoryView view = View();
+        view.Activate();
+        view.Open(note.Id);
+
+        ChangeBehindTheTab(note.Id, "Use spaces everywhere.");
+        view.Do(MemoryActions.Pin);
+
+        Assert.IsFalse(_store.Read(note.Id).Pinned, "words the user never saw do not become a standing rule");
+        Assert.AreEqual(MemoryTexts.ChangedWhileReading, view.StatusText, "the tab says why nothing happened");
+        Assert.AreEqual("Use spaces everywhere.", TextOf(view, "note-body"), "the note is opened again with its new words");
+
+        view.Do(MemoryActions.Pin);
+        Assert.IsTrue(_store.Read(note.Id).Pinned, "after reading it again the user can pin it");
+        Assert.AreEqual(MemoryTexts.PinnedNote, view.StatusText, "the tab says what pinning does");
+    }
+
+    [Test]
+    public void Pin_AnUnconfirmedNoteMustBeApprovedFirst()
+    {
+        Note note = AddUnconfirmed("Check the light bake");
+        MemoryView view = View();
+        view.Activate();
+        view.Open(note.Id);
+
+        Button pin = view.Q<Button>("do-" + MemoryActions.Pin);
+        Assert.IsNotNull(pin, "Pin is shown, so the user sees that it exists");
+        Assert.IsFalse(pin.enabledSelf, "but it cannot be pressed yet");
+        Assert.AreEqual(MemoryTexts.ApproveFirst, pin.tooltip, "and it says why");
+        Assert.AreEqual("Approve it first.", MemoryTexts.ApproveFirst);
+
+        view.Do(MemoryActions.Pin);   // as a key or a late click would
+        Assert.IsFalse(_store.Read(note.Id).Pinned, "an unconfirmed note is never pinned");
+        Assert.AreEqual(MemoryTexts.ApproveFirst, view.StatusText);
+
+        view.Do(MemoryActions.LooksRight);
+        pin = view.Q<Button>("do-" + MemoryActions.Pin);
+        Assert.IsNotNull(pin);
+        Assert.IsTrue(pin.enabledSelf, "an approved note can be pinned");
+        Assert.AreEqual(MemoryActions.Tooltip(MemoryActions.Pin, view.Snapshot.Limits), pin.tooltip, "the button says what pinning does");
+        Click(pin);
+        Assert.IsTrue(_store.Read(note.Id).Pinned, "Pin pins the approved note");
+    }
+
+    [Test]
+    public void Restore_AnArchivedNoteComesBackAsItWas()
+    {
+        Note note = AddUnconfirmed("Check the light bake");
+        MemoryView view = View();
+        view.Activate();
+        view.Open(note.Id);
+
+        view.Do(MemoryActions.Archive);
+        Assert.AreEqual(NoteStatus.Archived, _store.Read(note.Id).Status);
+        CollectionAssert.Contains(Texts(view), MemoryTexts.UnconfirmedArchivedNote, "an archived note that was never approved says so");
+        Assert.IsFalse(Has(view, "do-" + MemoryActions.Pin), "an archived note is not pinned");
+
+        view.Do(MemoryActions.Restore);
+        Note read = _store.Read(note.Id);
+        Assert.AreEqual(NoteStatus.Candidate, read.Status, "putting a note away and taking it back does not approve it");
+        Assert.IsNull(read.Confirmed, "no day of approval is written");
+        Assert.AreEqual(MemoryTexts.RestoredUnconfirmedDone, view.StatusText, "the tab says that it still waits");
+        CollectionAssert.Contains(Texts(view), MemoryTexts.UnconfirmedNote, "the note shows that it waits for the user");
+
+        view.Do(MemoryActions.LooksRight);
+        view.Do(MemoryActions.Archive);
+        CollectionAssert.DoesNotContain(Texts(view), MemoryTexts.UnconfirmedArchivedNote, "an approved note that is put away is still an approved one");
+        view.Do(MemoryActions.Restore);
+        Assert.AreEqual(NoteStatus.Active, _store.Read(note.Id).Status, "an approved note comes back as an approved one");
+        Assert.AreEqual(MemoryTexts.RestoredDone, view.StatusText);
     }
 
     [Test]
@@ -331,7 +692,31 @@ public class MemoryViewTests
         Note read = _store.Read(_store.Entries()[0].Id);
         Assert.AreEqual(NoteSource.Manual, read.Source, "a note typed here is marked as typed by the user");
         Assert.AreEqual(NoteStatus.Active, read.Status);
+        Assert.AreEqual(_now, read.Confirmed, "what the user typed here needs no second approval");
         Assert.AreEqual("Name prefabs after their room", read.Title);
+    }
+
+    [Test]
+    public void Edit_SavingAnUnconfirmedNoteApprovesWhatTheUserWrote()
+    {
+        Note note = AddUnconfirmed("Check the light bake");
+        MemoryView view = View();
+        view.Activate();
+        view.Open(note.Id);
+
+        view.Do(MemoryActions.Edit);
+        view.FillForm(new MemoryEdit { Title = "Check the light bake", When = "", Body = "Bake at low quality first.", Type = NoteTypes.Mistake, Tags = "", Triggers = "", AppliesTo = "" });
+        view.Do(MemoryActions.Save);
+
+        Assert.IsFalse(view.Editing, "the form closes after saving");
+        Note read = _store.Read(note.Id);
+        Assert.AreEqual("Bake at low quality first.", read.Body);
+        Assert.AreEqual(NoteStatus.Active, read.Status, "the user's own words do not wait for a review");
+        Assert.AreEqual(_now, read.Confirmed, "the day the user made the note their own");
+
+        view.Do(MemoryActions.Archive);
+        view.Do(MemoryActions.Restore);
+        Assert.AreEqual(NoteStatus.Active, _store.Read(note.Id).Status, "so it comes back from the archive as an approved note");
     }
 
     [Test]
@@ -529,6 +914,146 @@ public class MemoryViewTests
         Assert.IsNull(_lastBackup);
     }
 
+    [Test]
+    public void RestoreBackup_BringsBackWhatWasLostAndSaysWhatItDid()
+    {
+        MemoryBackup.IterationsForTests = 1000;   // the real number of rounds takes seconds; TearDown puts it back
+        Add("Use tabs in shaders");
+        Note lost = Add("Name prefabs after their room");
+        MemoryView view = View();
+        view.Activate();
+        _file = Path.Combine(_root, "backup." + MemoryListModel.BackupExtension);
+        _pass = "a long enough passphrase";
+        view.Do(MemoryActions.BackUp);
+        Assert.IsTrue(File.Exists(_file), "the backup file was written");
+        Assert.IsTrue(_store.Delete(lost.Id, "user") && _store.DeleteForever(lost.Id), "the note is lost for good");
+        view.Refresh();
+        Assert.AreEqual(1, view.Rows.Count, "one note is left");
+
+        _pass = null;   // the user closed the small window
+        view.Do(MemoryActions.RestoreBackup);
+        Assert.AreEqual(1, _store.Entries().Count, "nothing is restored without a passphrase");
+        Assert.AreEqual(0, _told.Count);
+
+        _pass = "not the passphrase of it";
+        view.Do(MemoryActions.RestoreBackup);
+        Assert.AreEqual(1, _store.Entries().Count, "a wrong passphrase restores nothing");
+        Assert.AreEqual(MemoryBackup.WrongOrDamaged, view.StatusText, "the tab says why in one plain sentence");
+        Assert.AreEqual(0, _told.Count, "no small window claims a restore");
+
+        _pass = "a long enough passphrase";
+        view.Do(MemoryActions.RestoreBackup);
+        Assert.IsNotNull(_store.Read(lost.Id), "the lost note is back");
+        string said = MemoryListModel.RestoreDone(1, 0, 1, 0);
+        Assert.AreEqual(said, view.StatusText, "one note added, one left as it was");
+        CollectionAssert.AreEqual(new[] { said }, _told, "a small window says what was restored");
+        Assert.AreEqual(2, view.Rows.Count, "the list shows the note again");
+        Assert.AreEqual(0, _asked.Count, "a memory that can be read is not asked about");
+
+        _file = null;   // the user closed the file window
+        view.Do(MemoryActions.RestoreBackup);
+        Assert.AreEqual(1, _told.Count, "no file, no restore");
+    }
+
+    [Test]
+    public void Export_WarnsFirstThenWritesACopyAndOffersTheFolder()
+    {
+        Add("Use tabs in shaders");
+        Add("Name prefabs after their room");
+        MemoryView view = View();
+        view.Activate();
+
+        view.Do(MemoryActions.Export);   // the user closed the folder window
+        Assert.AreEqual(0, _asked.Count, "no folder, no question");
+
+        _exportFolder = Path.Combine(_root, "readable");
+        _yes = false;
+        view.Do(MemoryActions.Export);
+        CollectionAssert.AreEqual(new[] { MemoryTexts.ExportTitle }, _asked, "the tab warns before it writes notes that anyone can read");
+        Assert.IsFalse(Directory.Exists(_exportFolder), "No writes nothing");
+
+        _yes = true;
+        view.Do(MemoryActions.Export);
+        Assert.AreEqual(MemoryListModel.ExportDone(2), view.StatusText, "the tab says how many notes were written");
+        Assert.AreEqual(3, _asked.Count, "one question before and one after: show the folder?");
+        Assert.GreaterOrEqual(Directory.GetFiles(_exportFolder, "*", SearchOption.AllDirectories).Length, 2, "one file for each note");
+        Assert.IsNotNull(_revealed, "Show folder opens the folder");
+        Assert.IsTrue(Directory.Exists(_revealed), "the folder that is shown is the one that was written");
+        Assert.AreEqual(2, _store.Entries().Count, "the memory itself is unchanged");
+    }
+
+    // ---- the small window for the passphrase ------------------------------------------------------------------------
+
+    [Test]
+    public void Passphrase_ANewOneMustBeLongEnoughAndTypedTwiceTheSame()
+    {
+        var limits = new MemoryLimits();
+        string answer = null;
+        int answers = 0;
+        var form = new PassphraseForm(true, limits, text => { answer = text; answers++; });
+        Assert.IsTrue(Has(form, "pass-first") && Has(form, "pass-second"), "a new passphrase is typed twice");
+
+        form.Fill("short", "short");
+        form.Accept();
+        Assert.AreEqual(0, answers, "a short passphrase is not taken");
+        Assert.AreEqual(MemoryListModel.PassphraseProblem("short", "short", true, limits), form.ProblemText, "the form says what is wrong");
+        Assert.IsTrue(form.ProblemText.Length > 0);
+
+        form.Fill("a long enough passphrase", "a long enough passphrasf");
+        form.Accept();
+        Assert.AreEqual(0, answers, "two different passphrases are not taken");
+        Assert.AreEqual(MemoryTexts.PassphraseDifferent, form.ProblemText);
+
+        form.Fill("a long enough passphrase", "a long enough passphrase");
+        form.Accept();
+        Assert.AreEqual(1, answers);
+        Assert.AreEqual("a long enough passphrase", answer);
+        Assert.AreEqual("", form.Q<TextField>("pass-first").value, "the passphrase does not stay in the field");
+        Assert.AreEqual("", form.ProblemText);
+
+        form.Accept();
+        form.Cancel();
+        Assert.AreEqual(1, answers, "a form that was closed answers only once");
+    }
+
+    [Test]
+    public void Passphrase_ForARestoreOneIsEnoughButNotAnEmptyOne()
+    {
+        string answer = "none yet";
+        int answers = 0;
+        var form = new PassphraseForm(false, new MemoryLimits(), text => { answer = text; answers++; });
+        Assert.IsTrue(Has(form, "pass-first"));
+        Assert.IsFalse(Has(form, "pass-second"), "the passphrase of a backup is typed once");
+
+        form.Accept();
+        Assert.AreEqual(0, answers, "an empty passphrase is not taken");
+        Assert.AreEqual(MemoryTexts.PassphraseMissing, form.ProblemText);
+
+        form.Fill("short", null);
+        form.Accept();
+        Assert.AreEqual(1, answers);
+        Assert.AreEqual("short", answer, "an old backup may have any passphrase");
+    }
+
+    [Test]
+    public void Passphrase_EnterIsOkAndEscapeIsCancel()
+    {
+        string answer = "none yet";
+        int answers = 0;
+        var form = new PassphraseForm(false, new MemoryLimits(), text => { answer = text; answers++; });
+        form.Fill("the passphrase of it", null);
+        using (KeyDownEvent enter = KeyDownEvent.GetPooled('\n', KeyCode.Return, EventModifiers.None)) form.OnKey(enter);
+        Assert.AreEqual(1, answers, "Enter is OK");
+        Assert.AreEqual("the passphrase of it", answer);
+
+        answers = 0;
+        var second = new PassphraseForm(true, new MemoryLimits(), text => { answer = text; answers++; });
+        second.Fill("a long enough passphrase", "a long enough passphrase");
+        using (KeyDownEvent escape = KeyDownEvent.GetPooled('\0', KeyCode.Escape, EventModifiers.None)) second.OnKey(escape);
+        Assert.AreEqual(1, answers, "Escape is Cancel");
+        Assert.IsNull(answer, "a cancelled form gives no passphrase");
+    }
+
     // ---- the tab ----------------------------------------------------------------------------------------------------
 
     [Test]
@@ -543,6 +1068,45 @@ public class MemoryViewTests
         Assert.AreEqual(memory, (int)typeof(AgenLinkWindow).GetField("MemoryTab", hidden).GetRawConstantValue(), "the window shows the view on that tab");
         Assert.AreEqual(settings, (int)typeof(AgenLinkWindow).GetField("SettingsTab", hidden).GetRawConstantValue());
         Assert.IsNotNull(typeof(AgenLinkWindow).GetMethod("SyncMemory", hidden), "the window lays the view over the tab");
+    }
+
+    [Test]
+    public void Tab_AWindowSavedBeforeTheMemoryTabKeepsTheTabItShowed()
+    {
+        const BindingFlags hidden = BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+        int memory = (int)typeof(AgenLinkWindow).GetField("MemoryTab", hidden).GetRawConstantValue();
+        int settings = (int)typeof(AgenLinkWindow).GetField("SettingsTab", hidden).GetRawConstantValue();
+
+        int version = 0;
+        Assert.AreEqual(settings, AgenLinkWindow.MigrateTab(memory, ref version), "a window that showed Settings shows Settings again");
+        Assert.AreEqual(1, version, "the move is remembered");
+        Assert.AreEqual(settings, AgenLinkWindow.MigrateTab(settings, ref version), "and it is made only once");
+        Assert.AreEqual(1, version);
+
+        for (int tab = 0; tab < memory; tab++)
+        {
+            version = 0;
+            Assert.AreEqual(tab, AgenLinkWindow.MigrateTab(tab, ref version), "a tab before the Memory tab stays where it was: " + tab);
+            Assert.AreEqual(1, version);
+        }
+
+        version = 1;
+        Assert.AreEqual(memory, AgenLinkWindow.MigrateTab(memory, ref version), "a window that was saved with the Memory tab is left alone");
+        Assert.AreEqual(1, version);
+    }
+
+    [Test]
+    public void GitHub_AStepTheUserStoppedIsNotCalledAFailure()
+    {
+        var stopped = new GitIntegration.Result { ok = false, cancelled = true, stderr = "Nothing was committed." };
+        foreach (string step in new[] { "Init", "Commit", "Create", "Push" })
+            Assert.AreEqual("Nothing was committed.", AgenLinkWindow.Failed(step, stopped), "a step the user stopped shows its own sentence alone: " + step);
+
+        var failed = new GitIntegration.Result { ok = false, code = 1, stderr = "no such remote" };
+        Assert.AreEqual("Init failed: no such remote", AgenLinkWindow.Failed("Init", failed));
+        Assert.AreEqual("Commit failed: no such remote", AgenLinkWindow.Failed("Commit", failed));
+        Assert.AreEqual("Create failed: no such remote", AgenLinkWindow.Failed("Create", failed));
+        Assert.AreEqual("Push failed: no such remote", AgenLinkWindow.Failed("Push", failed), "a real failure is still called one");
     }
 
     [Test]

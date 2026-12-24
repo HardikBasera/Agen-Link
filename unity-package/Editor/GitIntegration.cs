@@ -81,7 +81,7 @@ namespace AgenLink
             }
         }
 
-        private static Result RunGit(string workdir, params string[] args) => RunSync(GitExe, workdir, args);
+        internal static Result RunGit(string workdir, params string[] args) => RunSync(GitExe, workdir, args);
         private static Result RunGh(string workdir, params string[] args) => RunSync(GhExe, workdir, args);
 
         /// <summary>
@@ -139,7 +139,7 @@ namespace AgenLink
         /// After "git add": compares what the commit would add with the notes an AI was given from the private memory.
         /// Null when the commit may go on, else the sentence to show. Costs nothing when no note was recalled.
         /// </summary>
-        private static string CheckStaged(string root, bool forPush)
+        internal static string CheckStaged(string root, bool forPush)
         {
             return AgenLink.UserMemory.CommitGuard.Check(forPush, read => StreamGit(root, read,
                 "-c", "core.quotepath=false", "diff", "--cached", "-U0",
@@ -150,7 +150,7 @@ namespace AgenLink
         /// Before a push: the same for every commit the push would send, which are the ones no branch of origin has
         /// yet. This is where a commit that the AI made by itself is looked at for the first time.
         /// </summary>
-        private static string CheckOutgoing(string root, string what)
+        internal static string CheckOutgoing(string root, string what)
         {
             return AgenLink.UserMemory.CommitGuard.Check(true, read => StreamGit(root, read,
                 "-c", "core.quotepath=false", "-c", "log.showRoot=true", "log", "-p", "-U0", "--format=",

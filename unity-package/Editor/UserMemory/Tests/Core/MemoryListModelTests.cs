@@ -583,8 +583,12 @@ public class MemoryListModelTests
         pinned.Pinned = true;
         Assert.AreEqual("edit,unpin,archive,delete,copy", buttons(pinned));
 
-        Assert.AreEqual("edit,looks-right,archive,delete,copy", buttons(N("cd", "Unconfirmed", status: NoteStatus.Candidate, source: NoteSource.Agent)),
+        Note unconfirmed = N("cd", "Unconfirmed", status: NoteStatus.Candidate, source: NoteSource.Agent);
+        Assert.AreEqual("edit,looks-right,pin,archive,delete,copy", buttons(unconfirmed), "an unconfirmed note shows Pin, but greyed out");
+        MemoryDetail waiting = MemoryListModel.Detail(unconfirmed, store, Now);
+        Assert.AreEqual("pin=Approve it first.", string.Join("|", waiting.Disabled.Select(d => d.Key + "=" + d.Value).ToArray()),
             "an unconfirmed note is approved first and pinned after that");
+        Assert.AreEqual(0, MemoryListModel.Detail(N("ac", "Active"), store, Now).Disabled.Count, "an approved note has no greyed-out button");
         Assert.AreEqual("restore,delete,copy", buttons(N("ar", "Archived", status: NoteStatus.Archived)));
 
         Note newer = N("nw", "From a newer version");
@@ -630,9 +634,12 @@ public class MemoryListModelTests
 
         Note pinned = N("pn", "Pinned");
         pinned.Pinned = true;
-        Assert.AreEqual("Pinned. Told to the AI at the start of every session.", MemoryListModel.Detail(pinned, store, Now).Notices.Single());
+        Assert.AreEqual("Pinned. Told to the AI once per session, the first time it looks at the project or at your memory.",
+            MemoryListModel.Detail(pinned, store, Now).Notices.Single());
 
-        StringAssert.StartsWith("Archived.", MemoryListModel.Detail(N("ar", "Archived", status: NoteStatus.Archived), store, Now).Notices.Single());
+        Note archived = N("ar", "Archived", status: NoteStatus.Archived);
+        archived.Confirmed = Now.AddDays(-3);
+        StringAssert.StartsWith("Archived.", MemoryListModel.Detail(archived, store, Now).Notices.Single());
 
         Note newer = N("nw", "From a newer version");
         newer.Schema = Note.CurrentSchema + 1;
@@ -694,7 +701,210 @@ public class MemoryListModelTests
         Assert.AreEqual("", MemoryListModel.CopyText(null));
     }
 
+    // ---- approving ---------------------------------------------------------------------------------------------------
+
+    [Test]
+    public void Approve_MakesTheShownNoteTheUsersOwn()
+    {
+        Note shown = N("cd", "Saved by an AI", status: NoteStatus.Candidate, source: NoteSource.Agent);
+        Note inStore = shown.Clone();
+
+        MemoryEditResult result = MemoryListModel.Approve(shown, inStore, Now);
+
+        Assert.IsTrue(result.Ok, result.Problem);
+        Assert.IsFalse(result.Changed);
+        Assert.AreEqual(NoteStatus.Active, result.Note.Status, "Looks right makes the note count like one of the user's own");
+        Assert.AreEqual(Now, result.Note.Confirmed, "the moment of approval is kept");
+        Assert.AreEqual(shown.Rev, result.Note.Rev, "the store sets the next revision");
+        Assert.AreNotSame(shown, result.Note, "the note on screen is not changed until the save went through");
+        Assert.AreEqual(NoteStatus.Candidate, shown.Status);
+        Assert.IsNull(shown.Confirmed);
+    }
+
+    [Test]
+    public void Approve_IsRefusedWhenTheNoteChangedWhileTheUserWasReading()
+    {
+        Note shown = N("cd", "What the user read", status: NoteStatus.Candidate, source: NoteSource.Agent);
+        Note inStore = shown.Clone();
+        inStore.Body = "Other words, written after the user opened the note.";
+        inStore.Rev = shown.Rev + 1;
+
+        MemoryEditResult result = MemoryListModel.Approve(shown, inStore, Now);
+
+        Assert.IsFalse(result.Ok, "words the user never saw are not approved");
+        Assert.IsTrue(result.Changed, "the tab must open the note again");
+        Assert.IsNull(result.Note, "nothing to save");
+        Assert.AreEqual("This note changed while you were reading it. Please read it again.", result.Problem);
+        Assert.AreEqual(MemoryTexts.ChangedWhileReading, result.Problem);
+    }
+
+    [Test]
+    public void Approve_SavesTheWordsThatWereOnScreen()
+    {
+        // The same revision always has the same words. Should that ever fail, the words the user saw are the ones kept.
+        Note shown = N("cd", "What the user read", status: NoteStatus.Candidate, source: NoteSource.Agent);
+        Note inStore = shown.Clone();
+        inStore.Body = "Something else under the same revision.";
+
+        MemoryEditResult result = MemoryListModel.Approve(shown, inStore, Now);
+
+        Assert.IsTrue(result.Ok, result.Problem);
+        Assert.AreEqual(shown.Body, result.Note.Body);
+    }
+
+    [Test]
+    public void Approve_NeedsBothNotes()
+    {
+        Note shown = N("cd", "Saved by an AI", status: NoteStatus.Candidate, source: NoteSource.Agent);
+
+        MemoryEditResult gone = MemoryListModel.Approve(shown, null, Now);
+        Assert.IsFalse(gone.Ok);
+        Assert.IsFalse(gone.Changed);
+        Assert.AreEqual(MemoryTexts.NoteGone, gone.Problem, "a note that was deleted meanwhile cannot be approved");
+
+        Assert.IsFalse(MemoryListModel.Approve(null, shown, Now).Ok, "nothing on screen, nothing to approve");
+
+        Note newer = shown.Clone();
+        newer.Schema = Note.CurrentSchema + 1;
+        Assert.AreEqual(MemoryTexts.NewerNote, MemoryListModel.Approve(newer, newer.Clone(), Now).Problem, "a note from a newer Agen-Link is never rewritten");
+    }
+
+    [Test]
+    public void Approve_AnArchivedNoteStaysArchived()
+    {
+        Note shown = N("ar", "Put away", status: NoteStatus.Archived, source: NoteSource.Agent);
+
+        MemoryEditResult result = MemoryListModel.Approve(shown, shown.Clone(), Now);
+
+        Assert.IsTrue(result.Ok, result.Problem);
+        Assert.AreEqual(NoteStatus.Archived, result.Note.Status);
+        Assert.AreEqual(Now, result.Note.Confirmed);
+    }
+
+    [Test]
+    public void Restore_GivesANoteBackTheStateItHad()
+    {
+        Note never = N("ar", "Archived before anyone approved it", status: NoteStatus.Archived, source: NoteSource.Agent);
+        Assert.AreEqual(NoteStatus.Candidate, MemoryListModel.RestoredStatus(never), "archiving and restoring must not approve a note");
+        Assert.AreEqual(MemoryTexts.RestoredUnconfirmedDone, MemoryListModel.RestoredText(never));
+        StringAssert.Contains("unconfirmed", MemoryTexts.RestoredUnconfirmedDone);
+
+        Note approved = N("ap", "Approved, then archived", status: NoteStatus.Archived);
+        approved.Confirmed = Now.AddDays(-9);
+        Assert.AreEqual(NoteStatus.Active, MemoryListModel.RestoredStatus(approved));
+        Assert.AreEqual(MemoryTexts.RestoredDone, MemoryListModel.RestoredText(approved));
+
+        Assert.AreEqual(NoteStatus.Candidate, MemoryListModel.RestoredStatus(null), "when in doubt the note waits for the user");
+    }
+
+    [Test]
+    public void Detail_AnArchivedNoteThatWasNeverApprovedSaysSo()
+    {
+        Note never = N("ar", "Archived before anyone approved it", status: NoteStatus.Archived, source: NoteSource.Agent);
+
+        MemoryDetail detail = MemoryListModel.Detail(never, Snap(), Now);
+
+        Assert.AreEqual(2, detail.Notices.Count, "it is archived, and it was never approved");
+        Assert.AreEqual(MemoryTexts.UnconfirmedArchivedNote, detail.Notices[0]);
+        StringAssert.StartsWith("Unconfirmed.", detail.Notices[0]);
+        StringAssert.StartsWith("Archived.", detail.Notices[1]);
+        CollectionAssert.AreEqual(new[] { MemoryActions.Restore, MemoryActions.Delete, MemoryActions.Copy }, detail.Actions);
+    }
+
+    [Test]
+    public void Prepare_TheUsersOwnEditApprovesTheNote()
+    {
+        Note original = N("mk", "Saved by an AI", status: NoteStatus.Candidate, source: NoteSource.Agent);
+        MemoryEdit edit = MemoryEdit.From(original);
+        edit.Body = "Rewritten by the user.";
+
+        MemoryEditResult result = MemoryListModel.Prepare(original, edit, Now);
+
+        Assert.IsTrue(result.Ok, result.Problem);
+        Assert.AreEqual(NoteStatus.Active, result.Note.Status, "words the user saved in the form are the user's own");
+        Assert.AreEqual(Now, result.Note.Confirmed);
+        Assert.AreEqual(NoteSource.Agent, result.Note.Source, "who first saved it stays true");
+        Assert.AreEqual(NoteStatus.Candidate, original.Status, "the opened note is not changed");
+
+        Note blank = MemoryListModel.NewNote("0123456789abcdef", "SpaceGame", "6000.3.25f1");
+        MemoryEditResult typed = MemoryListModel.Prepare(blank, new MemoryEdit { Title = "Name scenes by level number" }, Now);
+        Assert.AreEqual(Now, typed.Note.Confirmed, "a note the user typed is approved from the start, so archiving and restoring keeps it");
+        Assert.AreEqual(NoteStatus.Active, MemoryListModel.RestoredStatus(typed.Note));
+
+        Note archived = N("ar", "Put away", status: NoteStatus.Archived, source: NoteSource.Agent);
+        Assert.AreEqual(NoteStatus.Archived, MemoryListModel.Prepare(archived, MemoryEdit.From(archived), Now).Note.Status, "an edit does not bring an archived note back");
+    }
+
+    // ---- to review ---------------------------------------------------------------------------------------------------
+
+    [Test]
+    public void Review_TheCountIsSaidInOneShortLine()
+    {
+        Assert.AreEqual("", MemoryListModel.ReviewText(null));
+        Assert.AreEqual("", MemoryListModel.ReviewText(new MemoryCounts()), "nothing waits, nothing is said");
+        Assert.AreEqual("1 note to review", MemoryListModel.ReviewText(new MemoryCounts { Review = 1 }));
+        Assert.AreEqual("3 notes to review", MemoryListModel.ReviewText(new MemoryCounts { Review = 3 }));
+        Assert.AreEqual("1,250 notes to review", MemoryListModel.ReviewText(new MemoryCounts { Review = 1250 }));
+
+        MemorySnapshot snapshot = Snap(E("ca", "Waits", status: NoteStatus.Candidate), E("cb", "Waits too", status: NoteStatus.Candidate),
+            E("ac", "Approved"), E("ar", "Unconfirmed but put away", status: NoteStatus.Archived));
+        Assert.AreEqual("2 notes to review", MemoryListModel.ReviewText(MemoryListModel.Counts(snapshot)), "archived notes do not wait for a review");
+    }
+
     // ---- pinning -----------------------------------------------------------------------------------------------------
+
+    [Test]
+    public void Pin_WorksOnlyOnAnApprovedNoteThatIsStillTheOneShown()
+    {
+        Note shown = N("ac", "Approved");
+        MemoryEditResult pinned = MemoryListModel.Pin(shown, shown.Clone(), true);
+        Assert.IsTrue(pinned.Ok, pinned.Problem);
+        Assert.IsTrue(pinned.Note.Pinned);
+        Assert.IsFalse(shown.Pinned, "the note on screen is not changed until the save went through");
+
+        Note later = shown.Clone();
+        later.Title = "Other words";
+        later.Rev = shown.Rev + 1;
+        MemoryEditResult changed = MemoryListModel.Pin(shown, later, true);
+        Assert.IsFalse(changed.Ok, "a rule the user never read is not pinned");
+        Assert.IsTrue(changed.Changed);
+        Assert.AreEqual(MemoryTexts.ChangedWhileReading, changed.Problem);
+
+        Note unconfirmed = N("cd", "Saved by an AI", status: NoteStatus.Candidate, source: NoteSource.Agent);
+        MemoryEditResult refused = MemoryListModel.Pin(unconfirmed, unconfirmed.Clone(), true);
+        Assert.IsFalse(refused.Ok);
+        Assert.IsFalse(refused.Changed);
+        Assert.AreEqual("Approve it first.", refused.Problem);
+
+        Assert.AreEqual(MemoryTexts.NoteGone, MemoryListModel.Pin(shown, null, true).Problem);
+        Assert.IsFalse(MemoryListModel.Pin(null, shown, true).Ok);
+    }
+
+    [Test]
+    public void Pin_UnpinningNeedsNoSecondLook()
+    {
+        Note shown = N("pn", "Pinned");
+        shown.Pinned = true;
+        Note later = shown.Clone();
+        later.Title = "Other words";
+        later.Rev = shown.Rev + 1;
+
+        MemoryEditResult result = MemoryListModel.Pin(shown, later, false);
+
+        Assert.IsTrue(result.Ok, "taking a pin away approves nothing, so a change in between does not stop it");
+        Assert.IsFalse(result.Note.Pinned);
+        Assert.AreEqual("Other words", result.Note.Title, "the newest words are kept");
+        Assert.AreEqual(later.Rev, result.Note.Rev);
+    }
+
+    [Test]
+    public void PinProblem_AnUnconfirmedNoteMustBeApprovedFirst()
+    {
+        MemorySnapshot snapshot = Snap(E("cd", "Saved by an AI", status: NoteStatus.Candidate), E("ac", "Approved"));
+        Assert.AreEqual("Approve it first.", MemoryListModel.PinProblem(snapshot, Id("cd")));
+        Assert.AreEqual(MemoryTexts.ApproveFirst, MemoryListModel.PinProblem(snapshot, Id("cd")));
+        Assert.IsNull(MemoryListModel.PinProblem(snapshot, Id("ac")));
+    }
 
     [Test]
     public void PinProblem_StopsTheSixthPin()
@@ -726,7 +936,7 @@ public class MemoryListModelTests
         Assert.AreEqual("Use and learn", footer.ModeName);
         Assert.AreEqual("Sent to AIs this week: about 1,200 tokens", footer.Tokens);
         Assert.AreEqual(@"Stored in %APPDATA%\AgenLink\memory", footer.Folder);
-        Assert.AreEqual("1 pinned note costs about 10 tokens at the start of every session.", footer.Pinned, "the user sees what pinning costs");
+        Assert.AreEqual("1 pinned note costs about 10 tokens once per session.", footer.Pinned, "the user sees what pinning costs");
         Assert.AreEqual("", footer.Shared, "nothing is said about git when the project is not shared");
         Assert.AreEqual("", footer.Reminder, "seven notes are too few for a reminder");
         Assert.AreEqual("", footer.Quarantine);
@@ -741,11 +951,11 @@ public class MemoryListModelTests
     {
         MemorySnapshot snapshot = Snap(E("pa", "Show a plan before big changes", pinned: true), E("pb", "Qualify UnityEngine.Debug", pinned: true),
             E("pc", new string('x', 500), status: NoteStatus.Archived, pinned: true));
-        Assert.AreEqual("2 pinned notes cost about 20 tokens at the start of every session.", MemoryListModel.Footer(snapshot, "learn", null, Now).Pinned,
+        Assert.AreEqual("2 pinned notes cost about 20 tokens once per session.", MemoryListModel.Footer(snapshot, "learn", null, Now).Pinned,
             "two titles of 30 and 25 characters under one heading are about 85 characters; an archived note is not told to the AI");
 
         MemorySnapshot longTitles = Snap(E("pa", new string('x', 900), pinned: true));
-        Assert.AreEqual("1 pinned note costs about 60 tokens at the start of every session.", MemoryListModel.Footer(longTitles, "learn", null, Now).Pinned,
+        Assert.AreEqual("1 pinned note costs about 60 tokens once per session.", MemoryListModel.Footer(longTitles, "learn", null, Now).Pinned,
             "only the first 200 characters of a title are sent");
 
         var many = new List<IndexEntry>();
@@ -881,7 +1091,8 @@ public class MemoryListModelTests
 
         Assert.AreEqual(original.Id, note.Id);
         Assert.AreEqual(2, note.Rev, "the store sets the next revision");
-        Assert.AreEqual(NoteStatus.Candidate, note.Status, "editing does not confirm a note; Looks right does");
+        Assert.AreEqual(NoteStatus.Candidate, note.Status, "without a time of approval the state of the note is left alone");
+        Assert.IsNull(note.Confirmed);
         Assert.AreEqual(NoteSource.Agent, note.Source);
         Assert.IsTrue(note.Pinned);
         Assert.AreEqual(3, note.Helped);
@@ -1176,7 +1387,12 @@ public class MemoryListModelTests
     [Test]
     public void Actions_PinSaysWhatPinningDoes()
     {
-        Assert.AreEqual("Told to the AI at the start of every session. You can pin at most 5 notes.", MemoryActions.Tooltip(MemoryActions.Pin, new MemoryLimits()));
+        const string truth = "Told to the AI once per session, the first time it looks at the project or at your memory.";
+        Assert.AreEqual(truth, MemoryTexts.PinnedMeans);
+        Assert.AreEqual(truth + " You can pin at most 5 notes.", MemoryActions.Tooltip(MemoryActions.Pin, new MemoryLimits()));
+        Assert.AreEqual("Pinned. " + truth, MemoryTexts.PinnedNote);
+        foreach (string text in EverythingSaid())
+            Assert.IsTrue(text.IndexOf("start of every session", StringComparison.OrdinalIgnoreCase) < 0, "a pinned note is not told at the start of every session: " + text);
         StringAssert.Contains("30 days", MemoryActions.Tooltip(MemoryActions.Delete, new MemoryLimits()));
         StringAssert.Contains("7 days", MemoryActions.Tooltip(MemoryActions.Delete, new MemoryLimits { TrashDays = 7 }));
         StringAssert.Contains("30 days", MemoryListModel.DeleteQuestion(new MemoryLimits()));
@@ -1230,8 +1446,12 @@ public class MemoryListModelTests
                 said.Add(detail.Meta);
                 said.Add(detail.Counts);
                 said.AddRange(detail.Notices);
+                said.AddRange(detail.Disabled.Values);
                 said.AddRange(detail.Fields.Select(f => f.Label));
+                said.Add(MemoryListModel.RestoredText(note));
             }
+        said.Add(MemoryListModel.ReviewText(new MemoryCounts { Review = 1 }));
+        said.Add(MemoryListModel.ReviewText(new MemoryCounts { Review = 12 }));
         said.AddRange(MemoryListModel.TrashDetail(T("xa", "Gone", NoteTypes.Plain, 2), Mixed(), Now).Notices);
         said.AddRange(MemoryListModel.EarlierDetail(N("ev", "Older"), Mixed(), Now).Notices);
         said.AddRange(Rows(Mixed(), MemoryFilter.All).Select(r => r.Detail));

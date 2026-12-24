@@ -12,6 +12,10 @@ namespace AgenLink.UserMemory
     ///
     /// Each switch is mirrored into a small file in the memory folder, because the AI's tool server decides at its
     /// start which memory tools to list and it cannot ask Unity then. The files hold a switch, never a note.
+    ///
+    /// The files are also how the switches hold across Editors: two projects can be open at once, and an Editor only
+    /// hears of a change made in its own windows. So the host reads the files again for every memory request
+    /// (<see cref="ModeFromFiles"/>) and the stricter of "what this Editor knows" and "what the files say" counts.
     /// </summary>
     internal static class MemorySettings
     {
@@ -82,14 +86,6 @@ namespace AgenLink.UserMemory
             }
         }
 
-        /// <summary>The prompt an AI is started with, plus the memory sentence while the memory is on for this project.</summary>
-        public static string AddInstructions(string prompt)
-        {
-            string sentence = Instructions;
-            if (string.IsNullOrEmpty(sentence)) return prompt;
-            return string.IsNullOrEmpty(prompt) ? sentence : prompt + " " + sentence;
-        }
-
         /// <summary>
         /// Bring the switch files in line with the switches: "off.flag" exists while the whole memory is off, and
         /// "project-&lt;key&gt;.mode" holds "use" or "off" (no file means "learn"). Called at load and after every
@@ -149,6 +145,69 @@ namespace AgenLink.UserMemory
         {
             string word = (value ?? "").Trim().ToLowerInvariant();
             return word == Use || word == Off ? word : Learn;
+        }
+
+        /// <summary>
+        /// What the switch FILES in the memory folder say, read afresh: "off" while "off.flag" exists, else the word in
+        /// "project-&lt;key&gt;.mode", and "learn" when there is no such file. Two Editors can be open at once and each
+        /// knows only its own switches, so every memory request asks the files, which both of them write.
+        /// Anything that cannot be read or understood counts as "off". Uses no Unity API: any thread may call it.
+        /// </summary>
+        internal static string ModeFromFiles(string root, string projectKey)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(root) || !Path.IsPathRooted(root) || !IsPlainName(projectKey)) return Off;
+                if (File.Exists(Path.Combine(root, "off.flag"))) return Off;
+
+                string file = Path.Combine(root, "project-" + projectKey + ".mode");
+                if (!File.Exists(file)) return Learn;
+                var bytes = new byte[16];
+                int read;
+                try
+                {
+                    // Shared with a writer on purpose: the Editor that owns the switch may be replacing the file right now.
+                    using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    {
+                        if (stream.Length > bytes.Length) return Off;   // a mode word is three to five letters
+                        read = stream.Read(bytes, 0, bytes.Length);
+                    }
+                }
+                catch (FileNotFoundException)
+                {
+                    return Learn;   // removed between the two looks: that is the switch going back to "learn"
+                }
+                string word = Encoding.ASCII.GetString(bytes, 0, read).Trim().ToLowerInvariant();
+                return word == Learn || word == Use ? word : Off;
+            }
+            catch (Exception)
+            {
+                return Off;
+            }
+        }
+
+        /// <summary>The stricter of two modes: "off" before "use" before "learn". A word that is none of them counts as "off".</summary>
+        internal static string Stricter(string a, string b)
+        {
+            int rank = Math.Max(Rank(a), Rank(b));
+            return rank == 0 ? Learn : rank == 1 ? Use : Off;
+        }
+
+        private static int Rank(string mode)
+        {
+            return mode == Learn ? 0 : mode == Use ? 1 : 2;
+        }
+
+        /// <summary>Letters, digits, "-" and "_" only: what a project key is made of, and nothing that could leave the folder.</summary>
+        private static bool IsPlainName(string name)
+        {
+            if (string.IsNullOrEmpty(name) || name.Length > 128) return false;
+            foreach (char c in name)
+            {
+                bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+                if (!ok) return false;
+            }
+            return true;
         }
 
         private static string ReadWord(string file)

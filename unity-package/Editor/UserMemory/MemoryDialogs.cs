@@ -102,7 +102,8 @@ namespace AgenLink.UserMemory
             return field;
         }
 
-        private void OnKey(KeyDownEvent e)
+        /// <summary>Enter is OK and Escape is Cancel, wherever the keyboard is in the form.</summary>
+        internal void OnKey(KeyDownEvent e)
         {
             if (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter)
             {

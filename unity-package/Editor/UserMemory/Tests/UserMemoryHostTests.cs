@@ -25,7 +25,14 @@ public class UserMemoryHostTests
     private Func<string> _savedRoot, _savedBridge, _savedProject, _savedVersion, _savedPipeline, _savedTarget;
     private Func<bool> _savedNoWork;
     private Func<IKeyProtector> _savedProtector;
+    private Func<DateTime> _savedClock;
+    private Func<string, SharedInfo> _savedDetect;
+    private Action<Action> _savedBackground;
     private string _savedPrefix, _savedCommandFolder;
+    /// <summary>The time the host and its store see. A test moves it by hand.</summary>
+    private DateTime _now;
+    /// <summary>How often the host handed work to a background thread.</summary>
+    private int _background;
 
     /// <summary>Wraps a key in a way anyone can undo. Good enough to stand in for Windows in a test.</summary>
     private sealed class StandInProtector : IKeyProtector
@@ -85,9 +92,16 @@ public class UserMemoryHostTests
         _savedTarget = UserMemoryHost.BuildTargetName;
         _savedNoWork = UserMemoryHost.NoBackgroundWork;
         _savedProtector = KeyProtector.ForThisSystem;
+        _savedClock = UserMemoryHost.Clock;
+        _savedDetect = UserMemoryHost.DetectShared;
+        _savedBackground = UserMemoryHost.RunInBackground;
         _savedPrefix = MemorySettings.KeyPrefix;
         _savedCommandFolder = CommandHandlers.ProjectFolder;
 
+        _now = new DateTime(2026, 12, 25, 10, 0, 0, DateTimeKind.Utc);
+        _background = 0;
+        UserMemoryHost.Clock = () => _now;
+        UserMemoryHost.RunInBackground = work => { _background++; work(); };   // at once, so a test sees the result
         MemorySettings.KeyPrefix = "AgenLink.Test.Memory." + Guid.NewGuid().ToString("N") + ".";
         UserMemoryHost.Root = () => _root;
         UserMemoryHost.BridgeFolder = () => _bridge;
@@ -105,11 +119,16 @@ public class UserMemoryHostTests
     [TearDown]
     public void TearDown()
     {
+        UserMemoryHost.OnBridgeStopped();
         UserMemoryHost.Forget();   // closes this test's store
         EditorPrefs.DeleteKey(MemorySettings.KeyPrefix + "Enabled");
         EditorPrefs.DeleteKey(MemorySettings.KeyPrefix + "Mode." + ProjectKey.Of(_project));
-        SessionState.EraseString(MemorySettings.KeyPrefix + "BridgeToken");
         SessionState.EraseString(MemorySettings.KeyPrefix + "LastAi");
+        SessionState.EraseString(MemorySettings.KeyPrefix + "RecalledIds");
+        SessionState.EraseBool(MemorySettings.KeyPrefix + "TrashEmptied");
+        UserMemoryHost.Clock = _savedClock;
+        UserMemoryHost.DetectShared = _savedDetect;
+        UserMemoryHost.RunInBackground = _savedBackground;
 
         UserMemoryHost.Root = _savedRoot;
         UserMemoryHost.BridgeFolder = _savedBridge;
@@ -128,9 +147,23 @@ public class UserMemoryHostTests
 
     // ---- helpers ----
 
+    /// <summary>The token as the AI's tool server reads it: the first line of the file.</summary>
     private string Token()
     {
-        return File.ReadAllText(_tokenFile);
+        return File.ReadAllText(_tokenFile).Split('\n')[0];
+    }
+
+    /// <summary>What a script reload does: the bridge stops, every static is forgotten, the bridge binds again.</summary>
+    private void Reload()
+    {
+        UserMemoryHost.OnBridgeStopped();
+        UserMemoryHost.Forget();
+        UserMemoryHost.OnBridgeListening(Port);
+    }
+
+    private string ModeFile()
+    {
+        return Path.Combine(_root, "project-" + ProjectKey.Of(_project) + ".mode");
     }
 
     private static string Line(string command, JObject parameters, string project, string token)
@@ -291,42 +324,80 @@ public class UserMemoryHostTests
     // ---- the token ----
 
     [Test]
-    public void Token_IsWrittenAloneAndKeptThroughAScriptReload()
+    public void Token_FileHoldsTheTokenAndThisEditorsProcessIdAndNothingElse()
     {
-        string first = Token();
-        Assert.IsTrue(UserMemoryHost.LooksLikeToken(first), "The token is 43 base64url characters");
-        Assert.AreEqual(43, new FileInfo(_tokenFile).Length, "The file holds the token and nothing else");
-
-        UserMemoryHost.Forget();                  // what a script reload does to the statics
-        UserMemoryHost.OnBridgeListening(Port);   // the bridge binds again
-        Assert.AreEqual(first, Token(), "An AI session that is already running keeps its token");
-
-        var query = new JObject();
-        query["query"] = "anything";
-        Assert.IsTrue((bool)Send(Line("memory_recall", query, _project, first))["ok"], "The old token still opens the memory");
+        string[] lines = File.ReadAllText(_tokenFile).Split('\n');
+        Assert.AreEqual(2, lines.Length, "The file has exactly two lines");
+        Assert.IsTrue(UserMemoryHost.LooksLikeToken(lines[0]), "Line 1 is the token: 43 base64url characters");
+        string me = System.Diagnostics.Process.GetCurrentProcess().Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        Assert.AreEqual(me, lines[1], "Line 2 is this Editor's process id in digits");
+        Assert.AreEqual(43 + 1 + me.Length, new FileInfo(_tokenFile).Length, "Nothing else is in the file");
     }
 
     [Test]
-    public void Token_IsNewForEveryEditorSession()
+    public void Token_IsNewForEveryBindAndTheOldOneOpensNothing()
     {
         string first = Token();
-        UserMemoryHost.Forget();
-        SessionState.EraseString(MemorySettings.KeyPrefix + "BridgeToken");   // a new Editor session remembers nothing
-        UserMemoryHost.OnBridgeListening(Port);
-        Assert.AreNotEqual(first, Token(), "Another session gets another token");
+        string id = Save("Group serialized fields under a header");
+        var p = new JObject();
+        p["ids"] = new JArray(id);
+
+        UserMemoryHost.OnBridgeStopped();         // the bridge stops listening, as before every script reload
+        Assert.IsFalse(File.Exists(_tokenFile), "The token file is gone as soon as the bridge stops listening");
+        JObject stopped = Send(Line("memory_recall", p, _project, first));
+        Assert.AreEqual(UserMemoryHost.RefusedSentence, (string)stopped["error"], "While the bridge does not listen no token opens the memory");
+
+        UserMemoryHost.Forget();                  // what the reload does to the statics
+        UserMemoryHost.OnBridgeListening(Port);   // the bridge binds again
+        string second = Token();
+        Assert.IsTrue(UserMemoryHost.LooksLikeToken(second), "The new bind wrote a token");
+        Assert.AreNotEqual(first, second, "Two binds give two different tokens");
+
+        JObject old = Send(Line("memory_recall", p, _project, first));
+        Assert.IsFalse((bool)old["ok"], "The token of the bind before is refused");
+        Assert.AreEqual(UserMemoryHost.RefusedSentence, (string)old["error"], "It is refused with the fixed sentence");
+        Assert.IsNull(old["data"], "A refused request gets no notes");
+        StringAssert.Contains("serialized fields", (string)Send(Line("memory_recall", p, _project, second))["data"]["text"],
+            "The new token opens the memory");
+
+        UserMemoryHost.OnBridgeListening(Port);   // a rebind without a stop in between (the bridge's health check)
+        Assert.AreNotEqual(second, Token(), "Every bind makes its own token");
+    }
+
+    [Test]
+    public void Token_IsKeptNowhereButInItsFile()
+    {
+        string key = MemorySettings.KeyPrefix + "BridgeToken";
+        Assert.AreEqual("", SessionState.GetString(key, ""), "The Editor session's state does not hold the token");
+        Assert.IsFalse(EditorPrefs.HasKey(key), "Nor do the Editor's settings");
+        Reload();
+        Assert.AreEqual("", SessionState.GetString(key, ""), "Also not after a script reload");
+        Assert.AreEqual(1, Directory.GetFiles(_bridge).Length, "The token folder holds the one token file and nothing else");
     }
 
     [Test]
     public void Token_MovesWithThePortAndGoesOnQuit()
     {
-        string first = Token();
         string next = Path.Combine(_bridge, "port-" + (Port + 1) + ".token");
-        UserMemoryHost.OnBridgeListening(Port + 1);
+        UserMemoryHost.OnBridgeListening(Port + 1);   // the port was changed in Settings and the bridge bound again
         Assert.IsFalse(File.Exists(_tokenFile), "The file of the old port is removed");
-        Assert.AreEqual(first, File.ReadAllText(next), "The same token is written for the new port");
+        Assert.IsTrue(UserMemoryHost.LooksLikeToken(File.ReadAllText(next).Split('\n')[0]), "A token is written for the new port");
 
         UserMemoryHost.Quit();
         Assert.IsFalse(File.Exists(next), "Quitting removes the token file");
+    }
+
+    [Test]
+    public void Token_AFileOfAnotherEditorIsLeftAlone()
+    {
+        // Another Editor listens on the next port and wrote its own file there. This Editor never bound that port.
+        string other = Path.Combine(_bridge, "port-" + (Port + 1) + ".token");
+        File.WriteAllText(other, "written-by-another-editor\n1");
+
+        UserMemoryHost.OnBridgeStopped();   // also what a failed bind calls
+        Assert.IsFalse(File.Exists(_tokenFile), "This Editor's own file goes");
+        Assert.IsTrue(File.Exists(other), "A file this Editor did not write is not touched");
+        Assert.DoesNotThrow(() => UserMemoryHost.OnBridgeStopped(), "Stopping twice is harmless");
     }
 
     [TestCase("", ExpectedResult = false)]
@@ -423,6 +494,423 @@ public class UserMemoryHostTests
         MemorySettings.ProjectMode = "learn";
         MemorySettings.Enabled = false;
         StringAssert.Contains("switched off", (string)RecallById(id)["data"]["text"], "The whole-memory switch does the same");
+    }
+
+    // ---- the switches hold across Editors: the shared files are read on every request ----
+
+    [Test]
+    public void Switch_TheOffFlagOfAnotherEditorStopsTheNextRequest()
+    {
+        string id = Save("Prefer composition over deep inheritance trees");
+        string offFlag = Path.Combine(_root, "off.flag");
+        int changes = 0;
+        Action count = () => changes++;
+        MemorySettings.Changed += count;
+        try
+        {
+            File.WriteAllBytes(offFlag, new byte[0]);   // the user switched the memory off in another open Editor
+            StringAssert.Contains("switched off", (string)RecallById(id)["data"]["text"], "The very next request is refused");
+            JObject save = Ask("memory_remember", SaveRequest("Never saved while off"));
+            Assert.IsFalse((bool)save["data"]["wrote"], "Nothing is saved either");
+            Assert.AreEqual(0, changes, "This Editor's own switch never changed");
+            Assert.AreEqual("learn", UserMemoryHost.Context.Mode, "Its snapshot still says on: the file alone decided");
+
+            File.Delete(offFlag);                       // switched on again over there
+            StringAssert.Contains("composition", (string)RecallById(id)["data"]["text"], "Without the flag requests work again");
+        }
+        finally
+        {
+            MemorySettings.Changed -= count;
+        }
+    }
+
+    [Test]
+    public void Switch_TheProjectsModeFileIsReadFreshToo()
+    {
+        string id = Save("Pool bullets instead of instantiating them");
+
+        File.WriteAllText(ModeFile(), "use");
+        JObject refused = Ask("memory_remember", SaveRequest("Never saved in use-only mode"));
+        Assert.IsFalse((bool)refused["data"]["wrote"], "A mode file saying use stops saving at once");
+        StringAssert.Contains("Pool bullets", (string)RecallById(id)["data"]["text"], "Reading still works");
+
+        File.WriteAllText(ModeFile(), "off");
+        StringAssert.Contains("switched off", (string)RecallById(id)["data"]["text"], "A mode file saying off stops everything");
+
+        File.Delete(ModeFile());
+        StringAssert.Contains("Pool bullets", (string)RecallById(id)["data"]["text"], "No mode file means use and learn");
+    }
+
+    [Test]
+    public void Switch_AModeFileThatCannotBeReadCountsAsOff()
+    {
+        string id = Save("Cache the main camera in Awake");
+
+        using (new FileStream(ModeFile(), FileMode.Create, FileAccess.ReadWrite, FileShare.None))   // held by another program
+        {
+            StringAssert.Contains("switched off", (string)RecallById(id)["data"]["text"], "An unreadable mode file means off");
+        }
+        File.WriteAllText(ModeFile(), "banana");
+        StringAssert.Contains("switched off", (string)RecallById(id)["data"]["text"], "So does one that holds no mode word");
+        File.Delete(ModeFile());
+        StringAssert.Contains("main camera", (string)RecallById(id)["data"]["text"], "Once the file is gone requests work again");
+    }
+
+    [Test]
+    public void Switch_ThisEditorsOwnSwitchStillCountsWhenItsFileIsMissing()
+    {
+        string id = Save("Keep input handling out of Update");
+        MemorySettings.Enabled = false;
+        File.Delete(Path.Combine(_root, "off.flag"));   // the flag file was lost; the switch in this Editor still says off
+        StringAssert.Contains("switched off", (string)RecallById(id)["data"]["text"], "Both this Editor's switch and the files must allow a request");
+    }
+
+    [TestCase("learn", "learn", ExpectedResult = "learn")]
+    [TestCase("learn", "use", ExpectedResult = "use")]
+    [TestCase("use", "learn", ExpectedResult = "use")]
+    [TestCase("off", "learn", ExpectedResult = "off")]
+    [TestCase("use", "off", ExpectedResult = "off")]
+    [TestCase(null, "learn", ExpectedResult = "off")]
+    [TestCase("learn", "banana", ExpectedResult = "off")]
+    public string Switch_TheStricterModeWins(string a, string b)
+    {
+        return MemorySettings.Stricter(a, b);
+    }
+
+    [Test]
+    public void Switch_FilesAreReadWithoutAnySnapshot()
+    {
+        string key = ProjectKey.Of(_project);
+        Assert.AreEqual("learn", MemorySettings.ModeFromFiles(_root, key), "No folder and no files: use and learn");
+        Directory.CreateDirectory(_root);
+        File.WriteAllText(ModeFile(), " USE \n");
+        Assert.AreEqual("use", MemorySettings.ModeFromFiles(_root, key), "The mode word, whatever its case or spacing");
+        File.WriteAllBytes(Path.Combine(_root, "off.flag"), new byte[0]);
+        Assert.AreEqual("off", MemorySettings.ModeFromFiles(_root, key), "The flag for the whole memory comes first");
+        Assert.AreEqual("off", MemorySettings.ModeFromFiles(null, key), "No folder to look in counts as off");
+        Assert.AreEqual("off", MemorySettings.ModeFromFiles(_root, "..\\..\\elsewhere"), "A key that is not a plain name counts as off");
+    }
+
+    [Test]
+    public void Context_TheSwitchHoldsEvenWhenTheRestOfTheSnapshotFails()
+    {
+        EditorPrefs.SetBool(MemorySettings.KeyPrefix + "Enabled", false);   // changed without this Editor's event
+        UserMemoryHost.PipelineTypeName = () => { throw new InvalidOperationException("no pipeline"); };
+        UserMemoryHost.RefreshContext();
+        Assert.AreEqual("off", UserMemoryHost.Context.Mode, "The switch is applied although another part of the snapshot failed");
+        Assert.AreEqual(_project, UserMemoryHost.Context.ProjectFolder, "What was known about the project stays");
+    }
+
+    [Test]
+    public void Context_ASwitchThatCannotBeReadCountsAsOff()
+    {
+        Assert.AreEqual("learn", UserMemoryHost.Context.Mode, "On before");
+        UserMemoryHost.ProjectFolder = () => { throw new InvalidOperationException("no project"); };
+        UserMemoryHost.RefreshContext();
+        Assert.AreEqual("off", UserMemoryHost.Context.Mode, "When the switch cannot be read the memory is off, not as it was");
+    }
+
+    // ---- is the open project shared? looked up at most once a minute ----
+
+    [Test]
+    public void Shared_IsLookedUpAtMostOnceAMinute()
+    {
+        Save("Name scenes after their level number");
+        int looks = 0;
+        Func<string, SharedInfo> real = UserMemoryHost.DetectShared;
+        UserMemoryHost.DetectShared = folder => { looks++; return real(folder); };
+
+        UserMemoryHost.RefreshContext();
+        RecallByQuery("scenes");
+        RecallByQuery("level number");
+        Assert.AreEqual(0, looks, "Within a minute the answer of the last look is used, for a new snapshot and for requests");
+        Assert.IsFalse(UserMemoryHost.ContextNow().Shared, "A folder without git is not shared");
+
+        Directory.CreateDirectory(Path.Combine(_project, ".git"));
+        File.WriteAllText(Path.Combine(_project, ".git", "HEAD"), "ref: refs/heads/main\n");
+        File.WriteAllText(Path.Combine(_project, ".git", "config"), "[remote \"origin\"]\n\turl = https://example.invalid/team/game.git\n");
+        RecallByQuery("scenes");
+        Assert.AreEqual(0, looks, "Still within the minute");
+
+        _now = _now.AddSeconds(UserMemoryHost.SharedRefreshSeconds + 1);
+        RecallByQuery("scenes");
+        Assert.AreEqual(1, looks, "After a minute the next request looks again");
+        Assert.IsTrue(UserMemoryHost.ContextNow().Shared, "The service is told that the project is shared now");
+        RecallByQuery("scenes");
+        RecallByQuery("scenes");
+        Assert.AreEqual(1, looks, "And then not again for a minute");
+    }
+
+    [Test]
+    public void Shared_ALookThatFailsCountsAsShared()
+    {
+        UserMemoryHost.DetectShared = folder => { throw new IOException("cannot look"); };
+        _now = _now.AddSeconds(UserMemoryHost.SharedRefreshSeconds + 1);
+        UserMemoryHost.RefreshContext();
+        Assert.IsTrue(UserMemoryHost.Context.Shared, "When it cannot be found out, the careful answer is: shared");
+        UserMemoryHost.DetectShared = folder => null;
+        _now = _now.AddSeconds(UserMemoryHost.SharedRefreshSeconds + 1);
+        Assert.IsTrue(UserMemoryHost.ContextNow().Shared, "No answer at all is treated the same way");
+    }
+
+    // ---- the notes an AI read in full are known after a script reload (the commit guard needs them) ----
+
+    [Test]
+    public void RecalledIds_SurviveAScriptReload()
+    {
+        string id = Save("Keep gameplay constants in one scriptable object");
+        CollectionAssert.DoesNotContain(UserMemoryHost.RecalledIds, id, "Saving a note is not reading it");
+        RecallById(id);
+        CollectionAssert.Contains(UserMemoryHost.RecalledIds, id, "A note given to an AI in full is remembered by its id");
+
+        Reload();   // the AI changed a script
+        Assert.IsNull(UserMemoryHost.ServiceIfStarted, "Right after the reload no service exists yet");
+        CollectionAssert.Contains(UserMemoryHost.RecalledIds, id, "The id is still known right after the reload");
+        Assert.AreEqual(id, SessionState.GetString(MemorySettings.KeyPrefix + "RecalledIds", ""),
+            "Kept in the Editor session's state as ids only, in one string");
+
+        string second = Save("Use additive scenes for menus");
+        RecallById(second);
+        CollectionAssert.AreEquivalent(new[] { id, second }, UserMemoryHost.RecalledIds, "Ids from before and after the reload are one list");
+        Reload();
+        CollectionAssert.AreEquivalent(new[] { id, second }, UserMemoryHost.RecalledIds, "And both survive the next reload");
+    }
+
+    [Test]
+    public void RecalledIds_KeepAtMostTwoHundredAndOnlyThingsThatLookLikeIds()
+    {
+        var many = new System.Collections.Generic.List<string>();
+        for (int i = 0; i < UserMemoryHost.MostRecalledIds + 5; i++) many.Add(FakeId(i));
+        many.Insert(3, "");                                   // not an id
+        many.Insert(7, new string('x', 200));                 // far too long for an id
+        many.Insert(9, "UPPER-CASE");                         // the right length, the wrong letters
+        SessionState.SetString(MemorySettings.KeyPrefix + "RecalledIds", string.Join("\n", many.ToArray()));
+        Reload();
+
+        var kept = new System.Collections.Generic.List<string>(UserMemoryHost.RecalledIds);
+        Assert.AreEqual(UserMemoryHost.MostRecalledIds, kept.Count, "At most 200 ids are kept");
+        CollectionAssert.Contains(kept, FakeId(UserMemoryHost.MostRecalledIds + 4), "The newest are the ones kept");
+        CollectionAssert.DoesNotContain(kept, FakeId(0), "The oldest make room");
+        foreach (string id in kept) Assert.IsTrue(Note.IsValidId(id), "Only things that look like ids come back");
+
+        Reload();
+        string[] saved = SessionState.GetString(MemorySettings.KeyPrefix + "RecalledIds", "").Split('\n');
+        Assert.AreEqual(UserMemoryHost.MostRecalledIds, saved.Length, "The saved string holds at most 200 ids as well");
+    }
+
+    /// <summary>Something shaped like a note id, different for every number.</summary>
+    private static string FakeId(int number)
+    {
+        const string digits = "23456789";
+        var id = new char[Note.IdLength];
+        id[0] = 'n';
+        for (int at = Note.IdLength - 1; at >= 1; at--)
+        {
+            id[at] = digits[number % digits.Length];
+            number /= digits.Length;
+        }
+        return new string(id);
+    }
+
+    [Test]
+    public void CommitGuard_StillAsksAfterAScriptReload()
+    {
+        string id = Save("Expose tunable values as private serialized fields");
+        RecallById(id);
+        Reload();   // the AI changed a script after reading the note
+
+        string asked = null;
+        Func<string, bool, bool> savedAsk = CommitGuard.Ask;
+        CommitGuard.Ask = (question, push) => { asked = question; return false; };
+        try
+        {
+            // What "git diff --cached -U0" prints when a new file holds the note's body.
+            string diff = "diff --git a/Assets/Notes.txt b/Assets/Notes.txt\nnew file mode 100644\n--- /dev/null\n+++ b/Assets/Notes.txt\n" +
+                          "@@ -0,0 +1 @@\n+Use a private field with the SerializeField attribute and give it a tooltip.\n";
+            string stopped = CommitGuard.Check(false, read => { read(new StringReader(diff)); return true; });
+            Assert.IsNotNull(asked, "The user is asked although Unity reloaded its scripts since the note was read");
+            StringAssert.Contains("Assets/Notes.txt", asked, "The question names the file");
+            StringAssert.DoesNotContain("SerializeField", asked, "It never shows the note's text");
+            Assert.IsNotNull(stopped, "Cancel stops the commit");
+        }
+        finally
+        {
+            CommitGuard.Ask = savedAsk;
+        }
+    }
+
+    // ---- the trash is emptied once per Editor session ----
+
+    [Test]
+    public void Trash_IsEmptiedOnceWhenTheStoreFirstOpensInAnEditorSession()
+    {
+        string id = Save("An old lesson nobody needs any more");
+        Assert.IsTrue(UserMemoryHost.Store.Delete(id, "user"), "The note goes to the trash");
+        Assert.AreEqual(1, UserMemoryHost.Store.Trash().Count, "It waits there");
+        int before = _background;
+        Assert.GreaterOrEqual(before, 1, "The first opening of the store looked at the trash, on a background thread");
+
+        _now = _now.AddDays(MemoryStore.TrashDays + 1);
+        Reload();   // the same Editor session
+        Assert.AreEqual(1, UserMemoryHost.Store.Trash().Count, "A script reload does not empty the trash again");
+        Assert.AreEqual(before, _background, "No background work at all for it");
+
+        UserMemoryHost.OnBridgeStopped();
+        UserMemoryHost.Forget();
+        SessionState.EraseBool(MemorySettings.KeyPrefix + "TrashEmptied");   // a new Editor session remembers nothing
+        UserMemoryHost.OnBridgeListening(Port);
+        Assert.AreEqual(0, UserMemoryHost.Store.Trash().Count, "A new Editor session removes what was deleted more than 30 days ago");
+        Assert.AreEqual(before + 1, _background, "It did so on a background thread, once");
+    }
+
+    // ---- the tool server is told when the start prompt already carries the sentence ----
+
+    /// <summary>Stand-ins for Node and the shipped tool server, so nothing installed on this PC is used. Dispose puts everything back.</summary>
+    private sealed class StandInHelpers : IDisposable
+    {
+        private readonly Func<string> _source = AgenLink.Setup.HelperStore.Source, _root = AgenLink.Setup.HelperStore.Root,
+            _nodeRoot = AgenLink.Setup.HelperStore.NodeRoot;
+        private readonly Func<System.Collections.Generic.List<string>> _findNodes = AgenLink.Setup.HelperStore.FindNodes;
+        private readonly Func<string, string> _readVersion = AgenLink.Setup.HelperStore.ReadVersion;
+        private readonly int _wait = AgenLink.Setup.HelperStore.NodeWaitMs;
+        private readonly Func<Environment.SpecialFolder, string> _special = CliProvider.SpecialFolder;
+        private readonly string _failure = AgenLink.Terminal.LaunchDiagnostics.McpFailure;
+        public readonly string Home;
+
+        public StandInHelpers(string temp)
+        {
+            string source = Path.Combine(temp, "Helpers~");
+            Directory.CreateDirectory(Path.Combine(source, "mcp-server"));
+            File.WriteAllText(Path.Combine(source, "mcp-server", "index.cjs"), "// test stub");
+            string node = Path.Combine(temp, "nodejs", "node.exe");
+            Directory.CreateDirectory(Path.GetDirectoryName(node));
+            File.WriteAllText(node, "v22.11.0");
+            Home = Path.Combine(temp, "home");
+            AgenLink.Setup.HelperStore.Source = () => source;
+            AgenLink.Setup.HelperStore.Root = () => Path.Combine(temp, "helpers");
+            AgenLink.Setup.HelperStore.NodeRoot = () => Path.Combine(temp, "node");
+            AgenLink.Setup.HelperStore.FindNodes = () => new System.Collections.Generic.List<string> { node };
+            AgenLink.Setup.HelperStore.ReadVersion = File.ReadAllText;
+            AgenLink.Setup.HelperStore.NodeWaitMs = 5000;
+            AgenLink.Setup.HelperStore.Forget();
+            string home = Home;
+            CliProvider.SpecialFolder = folder => folder == Environment.SpecialFolder.UserProfile ? home : Path.Combine(temp, folder.ToString());
+        }
+
+        public void Dispose()
+        {
+            AgenLink.Setup.HelperStore.Source = _source;
+            AgenLink.Setup.HelperStore.Root = _root;
+            AgenLink.Setup.HelperStore.NodeRoot = _nodeRoot;
+            AgenLink.Setup.HelperStore.FindNodes = _findNodes;
+            AgenLink.Setup.HelperStore.ReadVersion = _readVersion;
+            AgenLink.Setup.HelperStore.NodeWaitMs = _wait;
+            AgenLink.Setup.HelperStore.Forget();
+            CliProvider.SpecialFolder = _special;
+            AgenLink.Terminal.LaunchDiagnostics.McpFailure = _failure;
+        }
+    }
+
+    /// <summary>The value of one "-c key=value" pair among ChatGPT's start arguments, or null.</summary>
+    private static string Override(System.Collections.Generic.List<string> args, string key)
+    {
+        for (int i = 0; i + 1 < args.Count; i++)
+            if (args[i] == "-c" && args[i + 1].StartsWith(key + "=", StringComparison.Ordinal)) return args[i + 1].Substring(key.Length + 1);
+        return null;
+    }
+
+    [Test]
+    public void PromptMark_IsSetWhereverTheStartPromptCarriesTheSentence()
+    {
+        const string mark = "AGEN_LINK_MEMORY_PROMPT";
+        Assert.AreEqual(mark, CliProvider.MemoryPromptEnv, "The name the tool server looks for");
+        using (var helpers = new StandInHelpers(_temp))
+        {
+            // ChatGPT, Terminal and Chat: the sentence rides in developer_instructions.
+            System.Collections.Generic.List<string> codex = CliRegistry.Find("codex").BuildArgs();
+            Assert.AreEqual(Toml.Str(CliProvider.SystemPrompt + " " + CliProvider.MemoryPrompt), Override(codex, "developer_instructions"),
+                "ChatGPT's start prompt carries the sentence");
+            StringAssert.Contains(mark + "=\"1\"", Override(codex, "mcp_servers.agenlink.env"), "So its tool server is told not to send it again");
+
+            // Gemini in the Chat: the sentence rides in the chat prompt.
+            JObject chat = CliRegistry.Find("antigravity").BuildChatConfig();
+            StringAssert.EndsWith(CliProvider.MemoryPrompt, (string)chat["prompt"], "Gemini's chat prompt carries the sentence");
+            Assert.AreEqual("1", (string)chat["mcp"]["env"][mark], "So its tool server is told as well");
+
+            // Claude: the config file of its tool server, with and without the mark.
+            JObject marked = JObject.Parse(File.ReadAllText(ConfigBuilder.WriteMcpConfigTemp(true)));
+            Assert.AreEqual("1", (string)marked["mcpServers"]["agenlink"]["env"][mark], "Claude's tool server is told when asked for");
+            JObject plain = JObject.Parse(File.ReadAllText(ConfigBuilder.WriteMcpConfigTemp()));
+            Assert.IsNull(plain["mcpServers"]["agenlink"]["env"][mark], "And not otherwise");
+
+            // Gemini in the Terminal has no start prompt of ours, so its tool server must send the sentence itself.
+            Assert.IsTrue(ConfigBuilder.WriteAntigravityMcpConfig(), "Gemini's shared config is written");
+            JObject agy = JObject.Parse(File.ReadAllText(Path.Combine(helpers.Home, ".gemini", "config", "mcp_config.json")));
+            Assert.IsNull(agy["mcpServers"]["agenlink"]["env"][mark], "Gemini in the Terminal is never marked");
+        }
+    }
+
+    [Test]
+    public void PromptMark_IsLeftOutWhileNoSentenceIsAdded()
+    {
+        const string mark = "AGEN_LINK_MEMORY_PROMPT";
+        using (new StandInHelpers(_temp))
+        {
+            MemorySettings.ProjectMode = "off";
+            System.Collections.Generic.List<string> codex = CliRegistry.Find("codex").BuildArgs();
+            Assert.AreEqual(Toml.Str(CliProvider.SystemPrompt), Override(codex, "developer_instructions"), "Memory off: no sentence");
+            StringAssert.DoesNotContain(mark, Override(codex, "mcp_servers.agenlink.env"), "And no mark");
+            JObject chat = CliRegistry.Find("antigravity").BuildChatConfig();
+            Assert.IsNull(chat["mcp"]["env"][mark], "The same for Gemini in the Chat");
+
+            MemorySettings.ProjectMode = "use";
+            codex = CliRegistry.Find("codex").BuildArgs();
+            StringAssert.Contains(mark + "=\"1\"", Override(codex, "mcp_servers.agenlink.env"), "Use only still adds its shorter sentence, so it is marked");
+        }
+    }
+
+    [Test]
+    public void PromptMark_ClaudeIsMarkedOnlyWhenItsPromptIsAppended()
+    {
+        const string mark = "AGEN_LINK_MEMORY_PROMPT";
+        const string sniffed = "AgenLink.Claude.AppendSysPrompt";   // where the launcher remembers what this Claude supports
+        string savedPath = BridgeSettings.ClaudePath, savedSniff = SessionState.GetString(sniffed, "");
+        using (new StandInHelpers(_temp))
+        {
+            try
+            {
+                string exe = Path.Combine(_temp, "claude.exe");
+                File.WriteAllText(exe, "stand-in");
+                BridgeSettings.ClaudePath = exe;
+                CliProvider claude = CliRegistry.Find("claude");
+
+                SessionState.SetString(sniffed, "1");   // this Claude takes --append-system-prompt
+                System.Collections.Generic.List<string> args = claude.BuildArgs();
+                int at = args.IndexOf("--append-system-prompt");
+                Assert.GreaterOrEqual(at, 0, "The prompt is appended");
+                Assert.AreEqual(CliProvider.SystemPrompt + " " + CliProvider.MemoryPrompt, args[at + 1], "It carries the sentence");
+                JObject config = JObject.Parse(File.ReadAllText(args[args.IndexOf("--mcp-config") + 1]));
+                Assert.AreEqual("1", (string)config["mcpServers"]["agenlink"]["env"][mark], "So Claude's tool server is told");
+
+                SessionState.SetString(sniffed, "0");   // an old Claude without that option: the tool server must send the sentence
+                args = claude.BuildArgs();
+                Assert.Less(args.IndexOf("--append-system-prompt"), 0, "Nothing is appended");
+                config = JObject.Parse(File.ReadAllText(args[args.IndexOf("--mcp-config") + 1]));
+                Assert.IsNull(config["mcpServers"]["agenlink"]["env"][mark], "So the mark is left out");
+
+                SessionState.SetString(sniffed, "1");
+                MemorySettings.Enabled = false;
+                args = claude.BuildArgs();
+                config = JObject.Parse(File.ReadAllText(args[args.IndexOf("--mcp-config") + 1]));
+                Assert.IsNull(config["mcpServers"]["agenlink"]["env"][mark], "Memory off: no sentence in the prompt, no mark");
+            }
+            finally
+            {
+                BridgeSettings.ClaudePath = savedPath;
+                if (savedSniff == "") SessionState.EraseString(sniffed);
+                else SessionState.SetString(sniffed, savedSniff);
+            }
+        }
     }
 
     // ---- where the memory may live ----
@@ -566,6 +1054,7 @@ public class UserMemoryHostTests
         Directory.CreateDirectory(Path.Combine(_project, ".git"));
         File.WriteAllText(Path.Combine(_project, ".git", "HEAD"), "ref: refs/heads/main\n");
         File.WriteAllText(Path.Combine(_project, ".git", "config"), "[remote \"origin\"]\n\turl = https://example.invalid/team/game.git\n");
+        _now = _now.AddSeconds(UserMemoryHost.SharedRefreshSeconds + 1);   // it is looked up at most once a minute
         UserMemoryHost.RefreshContext();
         Assert.IsTrue(UserMemoryHost.Context.Shared, "A git project with a remote counts as shared");
     }
@@ -718,5 +1207,16 @@ public class UserMemoryHostTests
         string seed = (string)build.Invoke(null, null);
         StringAssert.Contains("agen_remember", seed, "A new project's AGENTS.md points personal lessons at the memory");
         StringAssert.Contains("<!-- agen-link:rules:v2 -->", seed, "The rules marker is unchanged, so existing files are left alone");
+    }
+
+    [Test]
+    public void AgentsSeed_AsksForTheProjectNotesOnlyWhenTheyAreNeeded()
+    {
+        MethodInfo build = typeof(ConfigBuilder).GetMethod("BuildAgentsSeed", BindingFlags.NonPublic | BindingFlags.Static);
+        string seed = Regex.Replace(((string)build.Invoke(null, null)).Replace("`", ""), "\\s+", " ");
+        StringAssert.Contains("When you need to know where something lives or why this project is built the way it is, " +
+                              "call agen_memory_search before re-reading many files.", seed, "The new wording for new projects");
+        StringAssert.DoesNotContain("BEFORE scanning", seed, "A search before every scan is no longer asked for");
+        StringAssert.Contains("<!-- agen-link:rules:v2 -->", seed, "The rules marker is unchanged, so existing projects keep their file");
     }
 }

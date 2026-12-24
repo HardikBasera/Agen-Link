@@ -69,7 +69,10 @@ namespace AgenLink.Cli
                 if (HelpMentions(ResolveExe(), "--append-system-prompt", "AgenLink.Claude.AppendSysPrompt"))
                 {
                     args.Add("--append-system-prompt");
-                    args.Add(SystemPromptNow());
+                    args.Add(SystemPromptNow(out bool memory));
+                    // The prompt already tells Claude about the personal memory, so the same config is written once
+                    // more with the mark that keeps the tool server from sending the sentence a second time.
+                    if (memory) MarkPromptCarriesTheMemorySentence();
                 }
             }
             catch (Exception e)
@@ -77,6 +80,17 @@ namespace AgenLink.Cli
                 TerminalConfigBuilder.ReportMcpFailure(e.Message);
             }
             return args;
+        }
+
+        /// <summary>
+        /// Writes the config file again, now with <see cref="CliProvider.MemoryPromptEnv"/>. The file was written a
+        /// moment ago, so this hardly fails; when it does, the only cost is that Claude is told the sentence twice.
+        /// It must not look like a missing tool server, so the failure stays here.
+        /// </summary>
+        private static void MarkPromptCarriesTheMemorySentence()
+        {
+            try { ConfigBuilder.WriteMcpConfigTemp(true); }
+            catch (Exception) { /* the config without the mark is still in place */ }
         }
 
         public override List<Conversation> LoadHistory(string projectRoot) => TranscriptReader.LoadAll(projectRoot);

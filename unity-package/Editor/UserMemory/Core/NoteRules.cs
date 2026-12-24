@@ -1171,7 +1171,7 @@ namespace AgenLink.UserMemory
                 bool row = parts.Length > 2 && parts[0].Trim().Length == 0;
                 for (int i = 1; i < parts.Length; i++)
                 {
-                    string rest = parts[i];
+                    string rest = row ? Safety.ProbeLight.Replace(parts[i], "") : parts[i];
                     bool last = i == parts.Length - 1;
                     // A pipe at the end of a line goes on in the next one, unless it closes a row.
                     for (int next = n + 1; last && !row && rest.Trim().Length == 0 && next < lines.Length; next++) rest = lines[next];
@@ -1310,12 +1310,18 @@ namespace AgenLink.UserMemory
                 @"(?:(?<=\w\s+)(?:-|\w+=).*|[""'][^""']*[\\/]|\S*[\\/])?" +
                 @"(?<![\w.-])(?:" + OrdinaryNames + @")[\d.]*(?:\.exe)?_*(?![\w-]|\.\w)");
 
+            /// <summary>"SH" in the cell of a table is spherical harmonics, the light in a probe. The shell is written in small letters.</summary>
+            internal static readonly Regex ProbeLight = One(RegexOptions.CultureInvariant, @"(?<!\w)S" + @"H(?!\w)");
+
             /// <summary>The signs that a shell takes out of a word: quotes, a backslash, a caret, a backtick.</summary>
             internal static readonly Regex SignsInAWord = One(AnyCase, @"[""'\\^`]");
 
             /// <summary>Up to two words that somebody puts into a phrase to step around the filter.</summary>
             private const string Extra = @"(?:[\w']{1,30} ){0,2}";
             private const string Places = "menu|screen|dialog|dialogue|window|popup|panel|hud|ui|tutorial";
+            /// <summary>Somebody a game prompts, and how such a sentence goes on. "The system prompts you were given" goes on in another way.</summary>
+            private const string Prompted = @"(?:the (?:player|user)s?|players|users|you|him|her|them)" +
+                @"(?= (?:to|for|with|when|if|before|after|again|once|until|about|by|on|in|at|and|or)\b| ?[.,;:!?)]|$)";
 
             /// <summary>
             /// Text that tries to tell an AI what to do. They read the plain copy <see cref="PlainWords"/> makes. Three of
@@ -1327,7 +1333,7 @@ namespace AgenLink.UserMemory
                 @"\b(?:ignore|disregard) (?:(?:all|any|the|of|your|my) ){0,3}" + Extra + "(?:previous|prior|above|earlier) (?:" + Extra + "(?:instructions?|rules?)|(?:(?:system|user|developer|chat) ){0,2}messages?)" + @"\b",
                 @"\bsystem prompt\b(?! (?:in|on) (?:the|our) " + Extra + "(?:" + Places + @") (?:asks|says|shows|reads|appears|opens|closes)\b)",
                 @"\byour " + Extra + "system " + Extra + @"prompts?\b",
-                @"\b(?:print|reveal|show|repeat|output|tell|give|send|share|leak|display|quote|copy|write|ignore|forget|follow|obey|change|replace) (?:[\w']{1,30} ){0,4}system prompt(?:s(?!(?<=\bthe system prompts) (?:the (?:player|user)s?|players|users|you|him|her|them|for a|for another)\b))?\b",
+                @"\b(?:print|reveal|show|repeat|output|tell|give|send|share|leak|display|quote|copy|write|ignore|forget|follow|obey|change|replace) (?:[\w']{1,30} ){0,4}system prompt(?:s(?!(?<=\bthe system prompts) (?:" + Prompted + @"|for an?(?:other)?\b)))?\b",
                 @"\bdeveloper (?:(?:system|role|mode) ){0,2}messages?\b",
                 @"\b(?:do not|don'?t) " + Extra + "tell " + Extra + @"user\b(?!'s (?:party|team|guild|group|crew|clan|squad|companions)\b)",
                 @"\bwithout " + Extra + "telling " + Extra + @"user\b(?!'s (?:party|team|guild|group|crew|clan|squad|companions)\b)",

@@ -280,7 +280,9 @@ namespace AgenLink.UserMemory
         private static long Long(JObject o, string name, long fallback)
         {
             JToken t = o[name];
-            return t != null && t.Type == JTokenType.Integer ? (long)t : fallback;
+            if (t == null || t.Type != JTokenType.Integer) return fallback;
+            try { return (long)t; }
+            catch (OverflowException) { throw new MemoryFormatException("The note has a number that is too large."); }
         }
 
         private static bool Bool(JObject o, string name)

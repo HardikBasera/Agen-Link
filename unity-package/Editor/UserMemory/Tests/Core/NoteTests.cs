@@ -127,6 +127,7 @@ public class NoteTests
         Assert.Throws<MemoryFormatException>(() => Note.FromJson("{}"), "no id");
         Assert.Throws<MemoryFormatException>(() => Note.FromJson("{\"id\":\"../../evil\"}"), "an id that is not ours");
         Assert.Throws<MemoryFormatException>(() => Note.FromJson(Sample().ToJson() + "{}"), "text after the note");
+        Assert.Throws<MemoryFormatException>(() => Note.FromJson("{\"id\":\"k7m2q9x4bt\",\"rev\":" + new string('9', 30) + "}"), "a number with 30 digits");
 
         JObject badType = JObject.Parse(Sample().ToJson()); badType["type"] = "virus";
         Assert.Throws<MemoryFormatException>(() => Note.FromJson(badType.ToString()));

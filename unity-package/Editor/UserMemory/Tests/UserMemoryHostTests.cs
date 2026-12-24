@@ -915,7 +915,7 @@ public class UserMemoryHostTests
 
         // Told when it starts: its first lookup leaves the rule out.
         Assert.AreEqual(1, Rules("s9"), "A session is told the pinned rule when it starts");
-        StringAssert.DoesNotContain(rule, LookUpSomethingElse("s9"), "Its first lookup does not repeat it");
+        StringAssert.DoesNotContain(rule, LookUpSomethingElse("s9", note.Id), "Its first lookup names the rule as shown, so it is not repeated");
 
         // Told with its first lookup: asking for the pinned rules afterwards gives nothing.
         StringAssert.Contains(rule, LookUpSomethingElse("s10"), "A session that was not told yet hears it with its first lookup");
@@ -929,9 +929,10 @@ public class UserMemoryHostTests
         return ((JArray)Ask("memory_pinned", p)["data"]["rules"]).Count;
     }
 
-    private string LookUpSomethingElse(string session)
+    private string LookUpSomethingElse(string session, string shownRule = null)
     {
         var p = new JObject();
+        if (shownRule != null) p["pinnedIds"] = new JArray(shownRule);
         p["query"] = "volumetric clouds raymarching";
         p["session"] = session;
         p["sessionChars"] = 0;

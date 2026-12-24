@@ -1300,10 +1300,10 @@ public class MemoryViewTests
     public void Form_HalfTypedComesBackAfterAScriptReload()
     {
         string kept = "";
-        _ports.Draft = () => kept;
-        _ports.SetDraft = text => kept = text;
+        Action keeps = () => { _ports.Draft = () => kept; _ports.SetDraft = text => kept = text; };
         Note note = Add("Use tabs in shaders");
         MemoryView before = View();
+        keeps();
         before.Activate();
         before.Open(note.Id);
         before.Do(MemoryActions.Edit);
@@ -1311,6 +1311,7 @@ public class MemoryViewTests
         before.KeepDraft();
 
         MemoryView after = View();
+        keeps();
         after.KeepDraft();
         Assert.AreNotEqual("", kept, "a second reload before the tab was looked at loses nothing");
         after.Activate();

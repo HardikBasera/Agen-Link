@@ -722,7 +722,8 @@ public class MemoryBackupTests
         changed.Summary = "Changed on the old PC after the backup.";
         Keep(first, changed);
 
-        AssertReport(MemoryBackup.Restore(second, BackupOf(first, "later.backup"), Passphrase, true), 0, 0, 2, 0);
+        // The kept note came in unconfirmed and gets its approval back, now that the user says whose backup it is.
+        AssertReport(MemoryBackup.Restore(second, BackupOf(first, "later.backup"), Passphrase, true), 0, 1, 1, 0);
         Assert.IsNull(second.Read(thrownAway.Id), "A note in this PC's trash stays deleted.");
         CollectionAssert.AreEqual(new[] { kept.Id }, second.Entries().Select(e => e.Id).ToArray());
         CollectionAssert.AreEqual(new[] { thrownAway.Id }, second.Trash().Select(t => t.Id).ToArray(), "It is still in the trash, where the user can bring it back.");

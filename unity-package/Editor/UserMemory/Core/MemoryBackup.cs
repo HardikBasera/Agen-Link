@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Security;
 using System.Text;
@@ -16,7 +17,10 @@ namespace AgenLink.UserMemory
     {
         /// <summary>Notes this memory did not have.</summary>
         public int Added;
-        /// <summary>Notes that were newer in the backup. The version that was here went to the note's history.</summary>
+        /// <summary>
+        /// Notes that were newer in the backup, and untouched notes of an earlier restore that got their approved state
+        /// back. The version that was here went to the note's history.
+        /// </summary>
         public int Updated;
         /// <summary>Unchanged: notes that are the same or newer here, and notes that are in this PC's trash.</summary>
         public int Skipped;
@@ -282,14 +286,51 @@ namespace AgenLink.UserMemory
             if (port >= 0) host = host.Substring(0, port);
             host = host.TrimEnd('.');
 
-            foreach (string name in new[] { "localhost", (Environment.MachineName ?? "").ToLowerInvariant() })
+            foreach (string name in new[] { "localhost", (Environment.MachineName ?? "").ToLowerInvariant(), LongNameOfThisPc() })
                 if (name.Length > 0 && (host == name || host.StartsWith(name + ".", StringComparison.Ordinal))) return true;
 
-            // An address of the newer kind cannot hold ':' in a path, so Windows writes it as 0--1.ipv6-literal.net.
+            // An address of the newer kind cannot hold ':' in a path, so Windows writes it as 0--1.ipv6-literal.net. The
+            // number of the network card may follow, behind an 's' (or '%'). It is not a part of the address.
             const string sixth = ".ipv6-literal.net";
-            if (host.EndsWith(sixth, StringComparison.Ordinal)) host = host.Substring(0, host.Length - sixth.Length).Replace('-', ':');
+            if (host.EndsWith(sixth, StringComparison.Ordinal)) host = host.Substring(0, host.Length - sixth.Length).Replace('-', ':').Replace('s', '%');
+            int card = host.IndexOf('%');
+            if (card >= 0) host = host.Substring(0, card);
             IPAddress address;
-            return IPAddress.TryParse(host, out address) && IPAddress.IsLoopback(address);
+            return IPAddress.TryParse(host, out address) && (IPAddress.IsLoopback(address) || IsAddressOfThisPc(address));
+        }
+
+        /// <summary>The network name of this PC in lower case. It can be longer than the machine name, which ends after 15 characters.</summary>
+        private static string LongNameOfThisPc()
+        {
+            try
+            {
+                return (Dns.GetHostName() ?? "").ToLowerInvariant();
+            }
+            catch (Exception)
+            {
+                return "";
+            }
+        }
+
+        /// <summary>
+        /// True when one of this PC's network cards has the address. Only this PC is asked, nothing goes over the network.
+        /// When the cards cannot be listed the answer is true as well: then nobody knows that the address is another PC's.
+        /// </summary>
+        private static bool IsAddressOfThisPc(IPAddress address)
+        {
+            try
+            {
+                if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+                string bytes = Convert.ToBase64String(address.GetAddressBytes());
+                foreach (NetworkInterface card in NetworkInterface.GetAllNetworkInterfaces())
+                    foreach (UnicastIPAddressInformation own in card.GetIPProperties().UnicastAddresses)
+                        if (Convert.ToBase64String(own.Address.GetAddressBytes()) == bytes) return true;
+                return false;
+            }
+            catch (Exception)
+            {
+                return true;
+            }
         }
 
         /// <summary>
@@ -692,7 +733,8 @@ namespace AgenLink.UserMemory
         /// Whose notes are these? A backup is trusted only when it proves that this very memory made it, or when the user
         /// says it is their own (<paramref name="userSaysOwnBackup"/>). Neither the store id in the file nor an empty memory
         /// here says anything about that. From a trusted backup every note keeps its state, and one that the safety check
-        /// refuses comes in archived. From any other backup only notes that are new here are taken, all of them
+        /// refuses comes in archived. A note that an earlier restore of the same backup left unconfirmed, and that nobody
+        /// has changed since, gets its state back. From any other backup only notes that are new here are taken, all of them
         /// unconfirmed; a note that is here is never replaced, and a note of a newer Agen-Link is refused.
         /// </summary>
         public static RestoreReport Restore(MemoryStore store, string filePath, string passphrase, bool userSaysOwnBackup = false)
@@ -703,13 +745,13 @@ namespace AgenLink.UserMemory
             JArray entries = ReadBackup(store, filePath, passphrase, out proven);
             bool trusted = proven || userSaysOwnBackup;
 
-            var here = new Dictionary<string, Known>(StringComparer.Ordinal);
+            var here = new HashSet<string>(StringComparer.Ordinal);
             var trashed = new HashSet<string>(StringComparer.Ordinal);
             try
             {
                 if (store.State == StoreState.Ready)
                 {
-                    foreach (IndexEntry entry in store.Entries()) here[entry.Id] = new Known { Updated = entry.Updated, Newer = entry.Newer };
+                    foreach (IndexEntry entry in store.Entries()) here.Add(entry.Id);
                     foreach (TrashItem item in store.Trash()) trashed.Add(item.Id);
                 }
             }
@@ -737,16 +779,16 @@ namespace AgenLink.UserMemory
                     report.Skipped++;   // the user deleted it on this PC: it stays deleted
                     continue;
                 }
-                Known mine;
-                bool known = here.TryGetValue(note.Id, out mine);
-                // A file of unknown origin never replaces a note, and a note of a newer Agen-Link that is here is never
-                // rewritten. Otherwise the one changed last wins. A note whose date was moved to now looks changed every
-                // time the same file is restored, so for such a note the content decides as well.
-                if (known && (!trusted || mine.Newer || Seconds(note.Updated) <= Seconds(mine.Updated) || (fromTheFuture && SameContent(store, note))))
+                bool known = here.Contains(note.Id);
+                // A large restore takes minutes, and the user, an AI or another window may change a note in that time. So
+                // the note here is read now, right before the decision. Null: there is none, or its file is damaged.
+                Note mine = known && !trusted ? null : ReadHere(store, note.Id);
+                if ((known && !trusted) || (mine != null && !(trusted && MayReplace(mine, note, fromTheFuture))))
                 {
                     report.Skipped++;
                     continue;
                 }
+                known = known || mine != null;
                 // A note this version cannot change must not take the place of one it can.
                 if (note.IsNewer && known)
                 {
@@ -754,12 +796,18 @@ namespace AgenLink.UserMemory
                     continue;
                 }
                 if (!trusted) Unconfirm(note);
-                if (!Import(store, note))
+                Note written = Import(store, note);
+                if (written == null)
                 {
                     report.Refused++;
                     continue;
                 }
-                here[note.Id] = new Known { Updated = note.Updated, Newer = note.IsNewer };
+                here.Add(note.Id);
+                if (mine != null && PutBackNewerEdit(store, mine.Rev, written))
+                {
+                    report.Skipped++;
+                    continue;
+                }
                 if (known) report.Updated++;
                 else report.Added++;
                 if (!trusted) report.Unconfirmed++;
@@ -769,7 +817,7 @@ namespace AgenLink.UserMemory
         }
 
         /// <summary>How many different notes of a backup this memory does not have, by their ids alone. Nothing is checked yet.</summary>
-        private static int NewIds(JArray entries, Dictionary<string, Known> here, HashSet<string> trashed)
+        private static int NewIds(JArray entries, HashSet<string> here, HashSet<string> trashed)
         {
             var ids = new HashSet<string>(StringComparer.Ordinal);
             foreach (JToken entry in entries)
@@ -777,30 +825,86 @@ namespace AgenLink.UserMemory
                 var o = entry as JObject;
                 JToken given = o == null ? null : o["id"];
                 string id = given != null && given.Type == JTokenType.String ? (string)given : null;
-                if (Note.IsValidId(id) && !here.ContainsKey(id) && !trashed.Contains(id)) ids.Add(id);
+                if (Note.IsValidId(id) && !here.Contains(id) && !trashed.Contains(id)) ids.Add(id);
             }
             return ids.Count;
         }
 
-        /// <summary>True when the note here says the same as this one, dates and revision aside.</summary>
-        private static bool SameContent(MemoryStore store, Note note)
+        /// <summary>
+        /// Whether a note of a trusted backup may take the place of the one here. The one changed last wins, and a note of
+        /// a newer Agen-Link that is here is never rewritten. When a note dated later than now was really changed, nobody
+        /// knows: it would look changed anew at every restore and win over each edit of the user, so it never wins.
+        /// </summary>
+        private static bool MayReplace(Note here, Note note, bool fromTheFuture)
         {
-            Note here;
+            if (here.IsNewer) return false;
+            if (!fromTheFuture && Seconds(note.Updated) > Seconds(here.Updated)) return true;
+            return CameInUnconfirmed(here, note);
+        }
+
+        /// <summary>
+        /// True when the note here is still exactly what this note became in a restore without the user's word that the
+        /// backup is their own. Now that they say so, the note gets back what was taken from it. One the user has edited,
+        /// approved or put away since then differs, and stays as it is.
+        /// </summary>
+        private static bool CameInUnconfirmed(Note here, Note note)
+        {
+            if (here.Source != NoteSource.Import || here.Confirmed.HasValue) return false;
+            Note taken = note.Clone();
+            Unconfirm(taken);
+            return SameContent(here, taken) && !SameContent(here, note);
+        }
+
+        /// <summary>True when two versions of a note say the same, dates, revision and the number of the scrubber rules aside.</summary>
+        private static bool SameContent(Note here, Note other)
+        {
+            other = other.Clone();
+            other.Created = here.Created;
+            other.Updated = here.Updated;
+            other.Rev = here.Rev;
+            other.Scrub = here.Scrub;
+            return other.ToJson() == here.ToJson();
+        }
+
+        private static Note ReadHere(MemoryStore store, string id)
+        {
             try
             {
-                here = store.Read(note.Id);
+                return store.Read(id);
             }
             catch (Exception e) when (IsStoreTrouble(e))
             {
                 throw new MemoryBackupException(CannotReadMemory);
             }
-            if (here == null) return false;
-            Note other = note.Clone();
-            other.Created = here.Created;
-            other.Updated = here.Updated;
-            other.Confirmed = here.Confirmed;
-            other.Rev = here.Rev;
-            return other.ToJson() == here.ToJson();
+        }
+
+        /// <summary>
+        /// Between the look at the note here and the write another window may have saved it: the write waits for its turn
+        /// behind that save. The store keeps every version it replaces, so the newest earlier version tells. When it is
+        /// not the one that was looked at (<paramref name="replaced"/>) and not older than what was written, it goes back
+        /// on top, and the version from the file stays in the history. True when that happened.
+        /// </summary>
+        private static bool PutBackNewerEdit(MemoryStore store, long replaced, Note written)
+        {
+            bool putBack = false;
+            while (true)
+            {
+                Note edit;
+                try
+                {
+                    IReadOnlyList<HistoryItem> earlier = store.History(written.Id);
+                    if (earlier.Count == 0 || earlier[0].Rev <= replaced || Seconds(earlier[0].Updated) < Seconds(written.Updated)) return putBack;
+                    edit = store.ReadHistory(written.Id, earlier[0].Rev);
+                }
+                catch (Exception e) when (IsStoreTrouble(e))
+                {
+                    throw new MemoryBackupException(CannotReadMemory);
+                }
+                replaced = written.Rev;
+                written = edit == null ? null : Import(store, edit);
+                if (written == null) return putBack;
+                putBack = true;
+            }
         }
 
         /// <summary>
@@ -822,13 +926,8 @@ namespace AgenLink.UserMemory
             note.OriginLabel = "";
             note.OriginAi = "";
             note.OriginUnity = "";
-        }
-
-        /// <summary>What the memory holds for an id, as far as a restore needs it.</summary>
-        private sealed class Known
-        {
-            public DateTime Updated;
-            public bool Newer;
+            // New here: the number of changes it had elsewhere says nothing, and a huge one would leave no room for the user's.
+            note.Rev = 1;
         }
 
         /// <summary>
@@ -906,13 +1005,12 @@ namespace AgenLink.UserMemory
             return NoteRules.Normalize(note).Ok && !SecretScrubber.ScrubNote(note).Refuse;
         }
 
-        /// <summary>False when the store refused this one note. A store that cannot be written at all ends the restore.</summary>
-        private static bool Import(MemoryStore store, Note note)
+        /// <summary>The note as it was written, or null when the store refused this one note. A store that cannot be written at all ends the restore.</summary>
+        private static Note Import(MemoryStore store, Note note)
         {
             try
             {
-                store.Import(note, Actor);
-                return true;
+                return store.Import(note, Actor);
             }
             catch (MemoryBusyException)
             {
@@ -926,11 +1024,11 @@ namespace AgenLink.UserMemory
             {
                 // The store refuses this note (one it may not change, for one), or it cannot be written any more at all.
                 if (store.State != StoreState.Ready || !store.CanWrite) throw new MemoryBackupException(StoppedHalfway);
-                return false;
+                return null;
             }
             catch (Exception e) when (e is MemoryConflictException || e is MemoryFormatException || e is ArgumentException)
             {
-                return false;
+                return null;
             }
         }
 
@@ -948,6 +1046,16 @@ namespace AgenLink.UserMemory
             return OpenBackup(ReadFile(path), passphrase, store, out proven);
         }
 
+        /// <summary>
+        /// Tells whether this passphrase opens this backup file, before anything else is asked: returns when it does, else
+        /// throws what <see cref="Restore"/> would throw. The same reader with the same limits. Changes nothing.
+        /// </summary>
+        internal static void TryOpen(string filePath, string passphrase)
+        {
+            bool proven;
+            ReadBackup(null, filePath, passphrase, out proven);
+        }
+
         internal static JArray OpenBackup(byte[] file, string passphrase)
         {
             bool proven;
@@ -962,7 +1070,7 @@ namespace AgenLink.UserMemory
         private static JArray OpenBackup(byte[] file, string passphrase, MemoryStore store, out bool proven)
         {
             proven = false;
-            if (file == null || file.Length < Magic.Length) throw new MemoryBackupException(NotABackup);
+            if (file == null || file.Length < Magic.Length || file.Length > MaxFileBytes) throw new MemoryBackupException(NotABackup);
             for (int i = 0; i < Magic.Length; i++)
                 if (file[i] != Magic[i]) throw new MemoryBackupException(NotABackup);
             if (file.Length < HeaderLength) throw new MemoryBackupException(WrongOrDamaged);
@@ -1048,15 +1156,16 @@ namespace AgenLink.UserMemory
             JObject content;
             try
             {
-                // As MemoryJson.ParseObject, with room for the two levels that are around every note here.
-                using (var reader = new JsonTextReader(new StringReader(Utf8.GetString(plain))) { DateParseHandling = DateParseHandling.None, FloatParseHandling = FloatParseHandling.Double, MaxDepth = 64 })
+                string json = Utf8.GetString(plain);
+                CountNotes(json);
+                using (JsonTextReader reader = ContentReader(json))
                 {
                     content = JObject.Load(reader);
                     while (reader.Read())
                         if (reader.TokenType != JsonToken.Comment) throw new JsonReaderException("Text after the end of the JSON object.");
                 }
             }
-            catch (Exception)
+            catch (Exception e) when (!(e is MemoryBackupException))
             {
                 throw new MemoryBackupException(WrongOrDamaged);
             }
@@ -1067,6 +1176,33 @@ namespace AgenLink.UserMemory
             var notes = content["notes"] as JArray;
             if (notes == null) throw new MemoryBackupException(WrongOrDamaged);
             return notes;
+        }
+
+        /// <summary>As MemoryJson.ParseObject, with room for the two levels that are around every note here.</summary>
+        private static JsonTextReader ContentReader(string json)
+        {
+            return new JsonTextReader(new StringReader(json)) { DateParseHandling = DateParseHandling.None, FloatParseHandling = FloatParseHandling.Double, MaxDepth = 64 };
+        }
+
+        /// <summary>
+        /// Walks over the content once and stops at the first note too many. Built as a list, the entries of a hostile file
+        /// would take many times its size in memory.
+        /// </summary>
+        private static void CountNotes(string json)
+        {
+            using (JsonTextReader reader = ContentReader(json))
+            {
+                string field = null;
+                bool newer = false;
+                int count = 0;
+                while (reader.Read())
+                {
+                    if (reader.TokenType == JsonToken.PropertyName && reader.Depth == 1) field = (string)reader.Value;
+                    else if (reader.Depth == 1 && field == "schema" && reader.TokenType == JsonToken.Integer) newer = !(reader.Value is long) || (long)reader.Value > ContentSchema;
+                    else if (reader.Depth == 2 && field == "notes" && reader.TokenType != JsonToken.EndObject && reader.TokenType != JsonToken.EndArray && reader.TokenType != JsonToken.Comment &&
+                             ++count > MemoryStore.MaxNotes) throw new MemoryBackupException(newer ? NewerBackup : DoesNotFit);
+                }
+            }
         }
 
         private static bool TryInteger(JToken token, out long value)

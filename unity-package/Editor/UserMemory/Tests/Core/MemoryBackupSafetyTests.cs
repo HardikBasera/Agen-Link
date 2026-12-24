@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using AgenLink.UserMemory;
@@ -116,9 +118,9 @@ public class MemoryBackupSafetyTests
         return path;
     }
 
-    private MemoryStore Open(string name, byte account = 1)
+    private MemoryStore Open(string name, byte account = 1, Func<DateTime> clock = null)
     {
-        var store = new MemoryStore(At(name), new StandInProtector(account), () => Day1);
+        var store = new MemoryStore(At(name), new StandInProtector(account), clock ?? (() => Day1));
         _stores.Add(store);
         return store;
     }
@@ -372,7 +374,8 @@ public class MemoryBackupSafetyTests
     [TestCase("\\\\?\\UNC\\localhost\\share\\x", ExpectedResult = true)]
     [TestCase("\\\\.\\unc\\localhost\\share\\x", ExpectedResult = true)]
     [TestCase("\\\\nas\\backups\\x", ExpectedResult = false)]
-    [TestCase("\\\\192.168.1.20\\backups", ExpectedResult = false)]
+    [TestCase("\\\\203.0.113.20\\backups", ExpectedResult = false)]
+    [TestCase("\\\\2001-db8--20.ipv6-literal.net\\backups", ExpectedResult = false)]
     [TestCase("\\\\localhosts\\share", ExpectedResult = false)]
     [TestCase("\\\\?\\D:\\localhost\\x", ExpectedResult = false)]
     [TestCase("D:\\localhost\\x", ExpectedResult = false)]
@@ -381,6 +384,24 @@ public class MemoryBackupSafetyTests
     public bool Place_NetworkNamesOfThisPcAreRecognised(string path)
     {
         return MemoryBackup.IsNetworkNameOfThisPc(path);
+    }
+
+    [Test]
+    public void Place_TheNetworkAddressesOfThisPcAreRecognised()
+    {
+        // No message here names an address: they are nobody's business in a test report.
+        Assert.IsTrue(MemoryBackup.IsNetworkNameOfThisPc("\\\\" + Dns.GetHostName() + "\\share\\x"), "The full name of this PC can be longer than its short one.");
+        IPAddress[] addresses = Dns.GetHostAddresses(Dns.GetHostName());
+        foreach (IPAddress address in addresses)
+        {
+            string host = address.ToString();
+            if (address.AddressFamily == AddressFamily.InterNetworkV6) host = host.Replace(':', '-').Replace('%', 's') + ".ipv6-literal.net";
+            Assert.IsTrue(MemoryBackup.IsNetworkNameOfThisPc("\\\\" + host + "\\share\\x"), "An address of the kind " + address.AddressFamily + " was not recognised.");
+            // Not every address answers for the drive shares. One that does would be a good place if it were not this PC.
+            if (Directory.Exists(NetworkName(_root, host)))
+                Assert.AreEqual(MemoryBackup.ByNetworkName, MemoryBackup.CheckDestination(NetworkName(At("memory.backup"), host), null).Problem);
+        }
+        if (addresses.Length == 0) Assert.Inconclusive("This PC has no network address, so only its name was tested.");
     }
 
     // ---- folder links -------------------------------------------------------------------------------------------------------
@@ -639,17 +660,221 @@ public class MemoryBackupSafetyTests
             Assert.AreEqual(Day2 + " " + Day2 + " " + Day2, stored.Created + " " + stored.Updated + " " + stored.Confirmed, "A file must not win every later comparison.");
         }
 
-        // An hour later "now" is later too, but the same file still changes nothing. A changed text does come in.
+        // An hour later "now" is later too, but nobody knows when the note in the file was really changed: it replaces nothing.
         MemoryBackup.Clock = () => Day2.AddHours(1);
         Assert.AreEqual("added 0, updated 0, unchanged 2, refused 0, unconfirmed 0", Counts(MemoryBackup.Restore(second, file, Passphrase, true)));
         note.Id = IdK;
         note.Title = "The same note with another title";
-        Assert.AreEqual("added 0, updated 1, unchanged 0, refused 0, unconfirmed 0", Counts(MemoryBackup.Restore(second, Craft("changed.backup", null, note.ToJson()), Passphrase, true)));
-        Assert.AreEqual(Day2.AddHours(1), second.Read(IdK).Updated);
+        Assert.AreEqual("added 0, updated 0, unchanged 1, refused 0, unconfirmed 0", Counts(MemoryBackup.Restore(second, Craft("changed.backup", null, note.ToJson()), Passphrase, true)));
+        Assert.AreEqual("A note from the far future", second.Read(IdK).Title);
+        Assert.AreEqual(Day2, second.Read(IdK).Updated);
 
         MemoryStore third = Open("third", 3);
         MemoryBackup.Restore(third, file, Passphrase);
         Assert.AreEqual(Day2.AddHours(1), third.Read(IdK).Updated, "The dates of a backup of unknown origin are corrected as well.");
+    }
+
+    [Test]
+    public void Restore_NoteDatedLaterThanNowNeverReplacesTheUsersEdit()
+    {
+        DateTime now = Day2.AddYears(1);   // the clock of this PC is a year ahead
+        MemoryBackup.Clock = () => now;
+        MemoryStore first = Open("first", 1, () => now);
+        first.Save(Checked(Fixed(null, "The text in the file")), "user");
+        string id = first.Entries()[0].Id;
+        string file = BackupOf(first);
+        now = Day2;   // the clock is set right
+        MemoryStore second = Open("second", 2, () => now);
+        Assert.AreEqual(1, MemoryBackup.Restore(second, file, Passphrase, true).Added);
+
+        foreach (MemoryStore store in new[] { first, second })
+        {
+            now = now.AddMinutes(2);
+            Note mine = store.Read(id);
+            mine.Title = "What the user wrote afterwards";
+            mine.Pinned = true;
+            string edited = store.Save(mine, "user").ToJson();
+            int history = store.History(id).Count;
+            for (int round = 0; round < 2; round++)
+            {
+                now = now.AddHours(1);
+                RestoreReport report = MemoryBackup.Restore(store, file, Passphrase, true);
+                Assert.AreEqual("added 0, updated 0, unchanged 1, refused 0, unconfirmed 0, set aside 0, proven " + (store == first), AllCounts(report));
+                Assert.AreEqual(edited, store.Read(id).ToJson(), "The user's edit and pin must stay.");
+                Assert.AreEqual(history, store.History(id).Count);
+            }
+        }
+    }
+
+    [TestCase("while the note is checked")]
+    [TestCase("while the restore waits to write the note")]
+    public void Restore_EditMadeWhileItRunsIsNotOverwritten(string moment)
+    {
+        DateTime now = Day2;
+        Action edit = null;
+        Func<bool> atTheWrite = () => moment == "while the restore waits to write the note";
+        MemoryStore store = Open("first", 1, () =>
+        {
+            // The store asks for the time right before it waits for its turn to write.
+            if (atTheWrite() && edit != null) edit();
+            return now;
+        });
+        Put(store, Fixed(IdK, "The old text"));
+        Note inTheFile = Checked(Fixed(IdK, "The text in the file"));
+        inTheFile.Updated = Day1.AddHours(1);
+        string file = Craft("newer.backup", null, inTheFile.ToJson());
+
+        MemoryStore window = Open("first", 1, () => now);   // another Agen-Link window with the same memory
+        int edits = 0;
+        edit = () =>
+        {
+            edit = null;
+            edits++;
+            Note mine = window.Read(IdK);
+            mine.Title = "What the user wrote during the restore";
+            window.Save(mine, "user", mine.Rev);
+        };
+        // The scrubber asks for the name of the PC when it checks the note from the file.
+        SecretScrubber.MachineName = () =>
+        {
+            if (!atTheWrite() && edit != null) edit();
+            return "BUILDBOX7";
+        };
+
+        RestoreReport report = MemoryBackup.Restore(store, file, Passphrase, true);
+        Assert.AreEqual(1, edits, "The test needs one edit in the middle of the restore.");
+        Assert.AreEqual("What the user wrote during the restore", store.Read(IdK).Title, "A newer edit must not be replaced by an older text.");
+        Assert.AreEqual(Day2, store.Read(IdK).Updated);
+        Assert.AreEqual("added 0, updated 0, unchanged 1, refused 0, unconfirmed 0", Counts(report));
+        Assert.AreEqual("What the user wrote during the restore", window.Read(IdK).Title);
+
+        // With nobody writing in between, the newer text of a file still wins.
+        inTheFile.Updated = Day2.AddMinutes(1);
+        MemoryBackup.Clock = () => Day2.AddHours(1);
+        Assert.AreEqual("added 0, updated 1, unchanged 0, refused 0, unconfirmed 0", Counts(MemoryBackup.Restore(store, Craft("newest.backup", null, inTheFile.ToJson()), Passphrase, true)));
+        Assert.AreEqual("The text in the file", store.Read(IdK).Title);
+    }
+
+    [Test]
+    public void Restore_AgainAsTheUsersOwnBackupGivesUntouchedNotesTheirStateBack()
+    {
+        string[] ids = { IdK, IdB, IdC, IdD, IdE, "f7h9k2n4q6" };
+        string[] fromTheFile = ids.Select((id, i) =>
+        {
+            Note note = Checked(Fixed(id, "Rule number " + i));
+            note.Pinned = i == 0;
+            note.Confirmed = Day1;
+            note.Helped = 4;
+            note.Rev = 3;
+            note.OriginLabel = "SpaceGame";
+            if (i == 1) note.Status = NoteStatus.Archived;
+            if (i == 5) note.Updated = Day2.AddYears(1);   // written while the clock was ahead
+            return note.ToJson();
+        }).ToArray();
+        string file = Craft("mine.backup", null, fromTheFile);
+        MemoryStore store = Open("second", 2, () => Day2);
+        Assert.AreEqual("added 6, updated 0, unchanged 0, refused 0, unconfirmed 6", Counts(MemoryBackup.Restore(store, file, Passphrase)));
+
+        // Three of them get a decision of the user before the second try.
+        Note edited = store.Read(IdC);
+        edited.Body = "A line of the user.";
+        store.Save(edited, "user");
+        store.SetStatus(IdD, NoteStatus.Archived, "user");
+        Note approved = store.Read(IdE);
+        approved.Status = NoteStatus.Active;
+        approved.Confirmed = Day2;
+        store.Save(approved, "user");
+        string[] decided = { store.Read(IdC).ToJson(), store.Read(IdD).ToJson(), store.Read(IdE).ToJson() };
+
+        MemoryBackup.Clock = () => Day2.AddHours(1);
+        Assert.AreEqual("added 0, updated 3, unchanged 3, refused 0, unconfirmed 0", Counts(MemoryBackup.Restore(store, file, Passphrase, true)));
+        foreach (int i in new[] { 0, 1, 5 })
+        {
+            Note expected = Note.FromJson(fromTheFile[i]), now = store.Read(ids[i]);
+            Assert.AreEqual(1, store.ReadHistory(ids[i], 1).Rev, "The unconfirmed version went to the history.");
+            if (i == 5) expected.Updated = Day2.AddHours(1);
+            Assert.AreEqual(expected.ToJson(), now.ToJson(), "Status, pin, source, approval, counts and origin come from the user's own file.");
+        }
+        CollectionAssert.AreEqual(decided, new[] { IdC, IdD, IdE }.Select(id => store.Read(id).ToJson()).ToArray(), "A note the user has edited, put away or approved since then stays as it is.");
+
+        MemoryBackup.Clock = () => Day2.AddHours(2);
+        Assert.AreEqual("added 0, updated 0, unchanged 6, refused 0, unconfirmed 0", Counts(MemoryBackup.Restore(store, file, Passphrase, true)), "The third time changes nothing.");
+        Assert.AreEqual("added 0, updated 0, unchanged 6, refused 0, unconfirmed 0", Counts(MemoryBackup.Restore(store, file, Passphrase)), "Without the user's word nothing here is replaced.");
+    }
+
+    [Test]
+    public void Restore_BackupThatHoldsAnUnconfirmedImportChangesNothingTheSecondTime()
+    {
+        Note waiting = Checked(Fixed(IdK, "Came from somebody else and still waits"));
+        waiting.Status = NoteStatus.Candidate;
+        waiting.Source = NoteSource.Import;
+        string file = Craft("mine.backup", null, waiting.ToJson());
+        MemoryStore store = Open("second", 2);
+        Assert.AreEqual(1, MemoryBackup.Restore(store, file, Passphrase, true).Added);
+        Assert.AreEqual("added 0, updated 0, unchanged 1, refused 0, unconfirmed 0", Counts(MemoryBackup.Restore(store, file, Passphrase, true)));
+        Assert.AreEqual(0, store.History(IdK).Count);
+    }
+
+    [Test]
+    public void Restore_NoteOfUnknownOriginStartsAtRevisionOne()
+    {
+        Note note = Checked(Fixed(IdK, "A note with the largest revision number there may be"));
+        note.Rev = 1000000000;
+        MemoryStore store = Open("second", 2);
+        Assert.AreEqual(1, MemoryBackup.Restore(store, Craft("theirs.backup", null, note.ToJson()), Passphrase).Unconfirmed);
+
+        Note here = store.Read(IdK);
+        Assert.AreEqual(1, here.Rev, "The note is new here, so the number it had elsewhere means nothing.");
+        here.Status = NoteStatus.Active;
+        store.Save(here, "user", here.Rev);
+        Assert.AreEqual(1, MemoryBackup.Restore(Open("third", 3), BackupOf(store), Passphrase, true).Added, "The user's own backup of the approved note is taken.");
+    }
+
+    [Test]
+    public void Restore_StopsReadingAtTheFirstNoteTooMany()
+    {
+        // What follows is broken. Only a reader that stops at the limit, before it builds the list, never gets there.
+        string tooMany = string.Join(",", Enumerable.Repeat("0", MemoryStore.MaxNotes + 1).ToArray());
+        string objects = tooMany.Replace("0", "{}");
+        MemoryStore store = Open("second", 2);
+        foreach (string list in new[] { tooMany, objects })
+            StringAssert.Contains("3,000 notes", Refusal(() => MemoryBackup.Restore(store, CraftContent("huge.backup", "{\"schema\":1,\"notes\":[" + list + ",]]]"), Passphrase)));
+        Assert.AreEqual(MemoryBackup.NewerBackup, Refusal(() => MemoryBackup.Restore(store, CraftContent("later.backup", "{\"schema\":2,\"notes\":[" + tooMany + "]}"), Passphrase)), "A newer version may hold more notes.");
+
+        // Exactly as many as fit, and long lists inside a note, are no reason to stop.
+        string inner = "{\"id\":\"" + IdK + "\",\"tags\":[" + tooMany + "]}";
+        string full = tooMany.Substring(2);   // one entry less
+        Assert.AreEqual(MemoryStore.MaxNotes, MemoryBackup.Restore(store, CraftContent("full.backup", "{\"schema\":1,\"other\":[" + tooMany + "],\"notes\":[" + full + "]}"), Passphrase).Refused);
+        Assert.AreEqual(1, MemoryBackup.Restore(store, CraftContent("inner.backup", "{\"schema\":1,\"notes\":[" + inner + "]}"), Passphrase).Refused);
+        Assert.AreEqual(StoreState.Empty, store.State);
+    }
+
+    [Test]
+    public void TryOpen_SaysWhatARestoreWouldSay_AndChangesNothing()
+    {
+        string file = BackupOf(Library());
+        byte[] before = File.ReadAllBytes(file);
+        Assert.DoesNotThrow(() => MemoryBackup.TryOpen(file, Passphrase));
+        Assert.AreEqual(MemoryBackup.WrongOrDamaged, Refusal(() => MemoryBackup.TryOpen(file, "another passphrase")));
+        Assert.AreEqual(MemoryBackup.WrongOrDamaged, Refusal(() => MemoryBackup.TryOpen(file, null)));
+        Assert.AreEqual(MemoryBackup.BackupNotFound, Refusal(() => MemoryBackup.TryOpen(At("nothing.backup"), Passphrase)));
+        Assert.AreEqual(MemoryBackup.BackupIsAFolder, Refusal(() => MemoryBackup.TryOpen(At("backups"), Passphrase)));
+        Assert.AreEqual(MemoryBackup.NoBackupChosen, Refusal(() => MemoryBackup.TryOpen("", Passphrase)));
+        CollectionAssert.AreEqual(before, File.ReadAllBytes(file));
+    }
+
+    [Test]
+    public void TryOpen_AndRestore_RefuseAFileAboveTheLimit()
+    {
+        // A good backup with nothing behind it but zeros, one byte above the limit.
+        string file = BackupOf(Library());
+        using (FileStream stream = File.OpenWrite(file)) stream.SetLength(MemoryBackup.MaxFileBytes + 1);
+        Assert.AreEqual(MemoryBackup.NotABackup, Refusal(() => MemoryBackup.TryOpen(file, Passphrase)));
+        Assert.AreEqual(MemoryBackup.NotABackup, Refusal(() => MemoryBackup.Restore(Open("second", 2), file, Passphrase)));
+
+        var bytes = new byte[MemoryBackup.MaxFileBytes + 1];
+        Encoding.ASCII.GetBytes("ALB1").CopyTo(bytes, 0);
+        Assert.AreEqual(MemoryBackup.NotABackup, Refusal(() => MemoryBackup.OpenBackup(bytes, Passphrase)), "The bytes of a file are held to the same limit.");
     }
 
     [Test]

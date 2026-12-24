@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json.Linq;
@@ -41,7 +42,7 @@ namespace AgenLink.UserMemory
     internal static class SecretScrubber
     {
         /// <summary>The number of this rule set. Stored in each note, so older notes can be checked again later.</summary>
-        public const int Version = 1;
+        public const int Version = 2;
         public const int MaxLength = 20000;
         public const int MaxSecrets = 3;
 
@@ -137,8 +138,9 @@ namespace AgenLink.UserMemory
             F("meta-token", "token", @"\bOC\|[0-9]{10,20}\|[0-9a-f]{32}\b|\bEAA" + W + "{100,400}", new[] { "OC|", "EAA" }),
             F("api-key", "key", @"\b(?:gsk_" + W + "{52}|xai-[A-Za-z0-9_]{80}|r8_" + U + "{37}|sbp_[a-z0-9]{40}|sntryu_[a-f0-9]{64}|pplx-" + W + @"{48}|dop_v1_[a-f0-9]{64}|shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32})(?![A-Za-z0-9_\-])",
                 new[] { "gsk_", "xai-", "r8_", "sbp_", "sntryu_", "pplx-", "dop_v1_", "shpat_", "shpca_", "shppa_", "shpss_" }),
-            // The password runs to the LAST "@" before the host, so a password that holds an "@" is cut whole.
-            F("url-password", "password", @"\b[A-Za-z][A-Za-z0-9+.\-]{1,20}://[^\s/:@'""<>]{0,64}:(?<s>[^\s/'""<>]{1,128})@[A-Za-z0-9\[]", new[] { "://" }, m => !IsPlaceholder(m.Groups["s"].Value)),
+            // The password runs to the LAST "@" before the host, so a password that holds an "@" is cut whole. The user
+            // may be an e-mail address, and the password may be as long as a token.
+            F("url-password", "password", @"\b[A-Za-z][A-Za-z0-9+.\-]{1,20}://[^\s/:'""<>]{0,64}:(?<s>[^\s/'""<>]{1,512})@[A-Za-z0-9\[]", new[] { "://" }, m => !IsPlaceholder(m.Groups["s"].Value)),
             F("auth-header", "token", @"\b(?<w>bearer|basic)\s{1,3}(?<s>[A-Za-z0-9_\-.~+/]{20,2000}={0,2})", new[] { "bearer", "basic" }, IsAuthValue, true),
             F("license-key", "key", @"\b[A-Z][A-Z0-9]" + G4 + G4 + G4 + G4 + G4 + @"\b|\b[A-Z0-9]{5}" + G5 + G5 + G5 + G5 + @"\b", new[] { "-" }, m => Digits(m.Value) >= 2),
             F("steam-login", "password", @"\+login\s{1,3}\S{1,64}\s{1,3}""(?<s>[^""\r\n]{1,128})""", new[] { "+login" }, m => !IsPlaceholder(m.Groups["s"].Value)),
@@ -177,6 +179,8 @@ namespace AgenLink.UserMemory
             "as into after before your my our their his her you we they i me us them he she so but which what where who how why may might here there also never always only again still yet " +
             "just very too now see ask use out off over under about until since per each every any all some than once");
         private static readonly HashSet<string> GameWords = Words("in-game ingame puzzle cheat riddle");
+        private static readonly HashSet<string> GameNouns = Words("code codes door level room chest");
+        private static readonly HashSet<string> LoginNames = Words("user username login uid");
         private static readonly HashSet<string> CredentialWords = Words("keystore login account ssh db database wifi admin root server build steam itch email mail user username ftp smtp api upload console release signing router vpn cloud aws azure google apple github gitlab jenkins sudo mysql postgres redis store");
         private static readonly HashSet<string> HashWords = Words("guid uuid sha md5 hash checksum commit rev revision integrity fileid digest etag crc");
         private static readonly HashSet<string> SafeFolders = Words("public default shared all <user>");
@@ -196,6 +200,11 @@ namespace AgenLink.UserMemory
             "srp hdr ldr pbr vfx sfx bgm sql tcp udp http https ssh ftp dns cpu gpu ram ssd usb ios lts dev prod wasd xyz env dots ecs fsm tmpro " +
             "pbkdf hmac msvc cpp arm apk aab ipa dll exe pdb mcp pty npm ui id io db os pc vr ar xr");
         private static readonly HashSet<string> KnownRoots = Words("/tmp /etc /usr /var /home /opt /mnt /dev /bin /root");
+        // A dotted name points at a value when one of its parts is such a word or a secret word: config.Password, vault.kdbx.
+        private static readonly HashSet<string> LookupWords = Words(
+            "config configuration cfg conf settings setting options opts env environ environment process os sys system secrets vault creds props properties args argv params " +
+            "request req response form data model state store ctx context self this my app application user account input field text value values prefs editor player instance " +
+            "current manager service client session builder build project json yaml yml xml ini toml plist txt md cs asset keystore jks p12 pfx pem kdbx get read load fetch");
         private static readonly HashSet<string> FileEndings = Words("png jpg jpeg gif tga psd bmp tif tiff exr hdr svg webp ico mat prefab asset unity meta cs js ts json txt md fbx obj wav mp3 ogg mp4 anim controller shader");
         private static readonly HashSet<string> VersionWords = Words("version versions runtime assembly package packages sdk plugin release upgrade upgraded update updated downgrade bump bumped installed firmware driver");
         private static readonly HashSet<string> NetworkWords = Words("server servers host hosts ip address addresses port ports connect connects connection ssh ping dns vpn firewall gateway router proxy remote endpoint subnet whitelist allowlist");
@@ -271,20 +280,40 @@ namespace AgenLink.UserMemory
                 List<string> tags = Items(note.Tags, passes, ref length, ref dropped);
                 List<string> triggers = Items(note.Triggers, passes, ref length, ref dropped);
                 List<string> scope = Items(note.Scope, passes, ref length, ref dropped);
+                List<string> sessions = Items(note.ConfirmSessions, passes, ref length, ref dropped);
+                string[] origin = { note.OriginProject ?? "", note.OriginLabel ?? "", note.OriginAi ?? "", note.OriginUnity ?? "" };
+                for (int i = 0; i < origin.Length; i++)
+                {
+                    Pass p = Run(origin[i]);
+                    passes.Add(p);
+                    length += origin[i].Length;
+                    if (p.Text != origin[i]) dropped = true;
+                    origin[i] = p.Text;
+                }
                 var links = new List<string>();
                 foreach (string link in note.Links ?? new List<string>())
                     if (Note.IsValidId(link)) links.Add(link);
                     else dropped = true;
 
-                // Text in fields this version does not know is still text that would be stored.
+                // Text in fields this version does not know is still text that would be stored, and so are their names.
                 var later = new List<KeyValuePair<JValue, Pass>>();
+                var badNames = new List<JProperty>();
                 if (note.Extra != null)
                     foreach (JToken token in note.Extra.Descendants())
                     {
+                        var property = token as JProperty;
+                        if (property != null)
+                        {
+                            Pass name = Run(property.Name);
+                            passes.Add(name);
+                            length += property.Name.Length;
+                            if (name.Refuse != null || name.Text != property.Name) badNames.Add(property);
+                            continue;
+                        }
                         var value = token as JValue;
-                        if (value == null || value.Type != JTokenType.String) continue;
-                        string was = (string)value.Value ?? "";
-                        Pass p = Run(was);
+                        if (value == null || (value.Type != JTokenType.String && value.Type != JTokenType.Integer && value.Type != JTokenType.Float)) continue;
+                        string was = Convert.ToString(value.Value, CultureInfo.InvariantCulture) ?? "";
+                        Pass p = NamedValue(value, was);
                         passes.Add(p);
                         length += was.Length;
                         if (p.Refuse != null || p.Text != was) later.Add(new KeyValuePair<JValue, Pass>(value, p));
@@ -301,7 +330,7 @@ namespace AgenLink.UserMemory
                 if (whole.Refuse == null) ApplyLimits(whole, length);
                 if (whole.Refuse != null) return ToResult(passes, whole.Refuse, whole.RefuseRule, "", false);
 
-                bool changed = dropped || later.Count > 0 || title.Text != (note.Title ?? "") || summary.Text != (note.Summary ?? "") || body.Text != (note.Body ?? "");
+                bool changed = dropped || later.Count > 0 || badNames.Count > 0 || title.Text != (note.Title ?? "") || summary.Text != (note.Summary ?? "") || body.Text != (note.Body ?? "");
                 note.Title = title.Text;
                 note.Summary = summary.Text;
                 note.Body = body.Text;
@@ -309,7 +338,14 @@ namespace AgenLink.UserMemory
                 note.Triggers = triggers;
                 note.Scope = scope;
                 if (note.Links != null) note.Links = links;
+                if (note.ConfirmSessions != null) note.ConfirmSessions = sessions;
+                note.OriginProject = origin[0];
+                note.OriginLabel = origin[1];
+                note.OriginAi = origin[2];
+                note.OriginUnity = origin[3];
                 foreach (KeyValuePair<JValue, Pass> pair in later) pair.Key.Value = pair.Value.Text;
+                // A field whose name holds a secret goes as a whole.
+                foreach (JProperty property in badNames) property.Remove();
                 note.Scrub = Version;
                 return ToResult(passes, null, null, body.Text, changed);
             }
@@ -348,6 +384,33 @@ namespace AgenLink.UserMemory
 
         // ---- one text ---------------------------------------------------------------------------------------------------
 
+        /// <summary>
+        /// Cleans a value in a field of a newer version. The names above it count too: the value of "password", and every
+        /// value inside "passwords", is a password. A number is looked at only under such a name.
+        /// </summary>
+        private static Pass NamedValue(JValue value, string was)
+        {
+            Pass pass = value.Type == JTokenType.String ? Run(was) : new Pass { Text = was };
+            if (pass.Refuse != null || pass.Cuts.Count > 0 || pass.Text.Length == 0) return pass;
+            string text = Hide(pass.Text);
+            var toks = new List<Tok> { new Tok { Start = 0, End = text.Length } };
+            for (JToken up = value.Parent; up != null; up = up.Parent)
+            {
+                var property = up as JProperty;
+                Name name = property == null ? NoName : Classify(property.Name, true);
+                if (name.Kind == Kind.None) continue;
+                var found = new List<Cut>();
+                if (!Judge(text, toks, -1, 0, 0, text.Length, true, name, Mode.Assigned, true, true, found)) continue;
+                Cut cut = found[0];
+                pass.Cuts.Add(cut);
+                pass.Secrets++;
+                pass.RemovedChars += cut.Length;
+                pass.Text = pass.Text.Substring(0, cut.Start) + cut.With + pass.Text.Substring(cut.Start + cut.Length);
+                break;
+            }
+            return pass;
+        }
+
         private static List<string> Items(List<string> items, List<Pass> passes, ref int length, ref bool dropped)
         {
             var kept = new List<string>();
@@ -356,8 +419,8 @@ namespace AgenLink.UserMemory
                 Pass p = Run(item ?? "");
                 passes.Add(p);
                 length += (item ?? "").Length;
-                if (p.Refuse == null && p.Cuts.Count == 0) kept.Add(item);
-                else dropped = true;
+                if (p.Refuse == null && p.Cuts.Count == 0) kept.Add(p.Text);
+                if (p.Refuse != null || p.Text != (item ?? "")) dropped = true;
             }
             return kept;
         }
@@ -396,7 +459,7 @@ namespace AgenLink.UserMemory
         /// </summary>
         private static Pass Run(string text)
         {
-            Pass pass = Once(text);
+            Pass pass = Once(WithoutControls(text));
             for (int round = 0; pass.Refuse == null && pass.Last > 0; round++)
             {
                 if (round == 5) throw new InvalidOperationException("The text did not settle.");
@@ -410,6 +473,25 @@ namespace AgenLink.UserMemory
                 pass.Last = again.Cuts.Count;
             }
             return pass;
+        }
+
+        /// <summary>
+        /// The text without control characters (tabs and line ends stay). They show nothing, they could split a secret in two,
+        /// and one of them marks hidden places inside this class.
+        /// </summary>
+        private static string WithoutControls(string text)
+        {
+            int i = 0;
+            while (i < text.Length && !IsStrayControl(text[i])) i++;
+            if (i == text.Length) return text;
+            var clean = new StringBuilder(text, 0, i, text.Length);
+            for (; i < text.Length; i++) if (!IsStrayControl(text[i])) clean.Append(text[i]);
+            return clean.ToString();
+        }
+
+        private static bool IsStrayControl(char c)
+        {
+            return char.IsControl(c) && !char.IsWhiteSpace(c);
         }
 
         /// <summary>Finds everything in one text and cuts it out. Sets Refuse for a text that must not be stored at all.</summary>
@@ -561,6 +643,7 @@ namespace AgenLink.UserMemory
 
         private static void FindFormats(string text, List<Cut> found)
         {
+            if (text.IndexOf('@') >= 0) FindSlashPasswords(text, found);
             bool sas = text.IndexOf("sig=", StringComparison.Ordinal) >= 0 && SasVersion.IsMatch(text);
             foreach (Format f in Formats)
             {
@@ -647,6 +730,40 @@ namespace AgenLink.UserMemory
             return MachineMade(value.TrimEnd('='));
         }
 
+        /// <summary>
+        /// Web addresses whose password holds a "/": scheme://user:Kq9/mZp7@host. The password runs to the last "@" before the
+        /// host. Written by hand and not as a regex, so that thousands of address starts in one run cost next to nothing.
+        /// </summary>
+        private static void FindSlashPasswords(string text, List<Cut> found)
+        {
+            const string ends = "?#'\"<>";
+            for (int i = 0; i < text.Length;)
+            {
+                int start = i, last = -1;
+                for (; i < text.Length && !char.IsWhiteSpace(text[i]) && ends.IndexOf(text[i]) < 0; i++)
+                    if (text[i] == '@' && i + 1 < text.Length && (IsAsciiLetterOrDigit(text[i + 1]) || text[i + 1] == '[')) last = i;
+                i++;
+                if (last < 0) continue;
+                for (int at = text.IndexOf("://", start, last - start, StringComparison.Ordinal); at >= 0; at = text.IndexOf("://", at + 1, last - at - 1, StringComparison.Ordinal))
+                {
+                    if (at == start || !IsAsciiLetterOrDigit(text[at - 1])) continue;
+                    int colon = at + 3;
+                    while (colon < last && colon - at <= 67 && "/:@".IndexOf(text[colon]) < 0) colon++;
+                    if (colon >= last || text[colon] != ':') continue;
+                    int slash = colon + 1;
+                    while (slash < last && slash - colon <= 65 && text[slash] != '/' && text[slash] != '@') slash++;
+                    if (slash >= last || text[slash] != '/' || slash == colon + 1) continue;
+                    // http://localhost:3000/@me and http://localhost:PORT/api/@me: a port, or a stand-in for one.
+                    string first = text.Substring(colon + 1, slash - colon - 1);
+                    if ((first.Length <= 5 && Digits(first) == first.Length) || IsPlaceholder(first)) continue;
+                    List<string> parts = Components(first);
+                    if (parts.Count > 0 && parts[parts.Count - 1] == "port") continue;
+                    found.Add(Removed(colon + 1, last - colon - 1, "url-password", "password"));
+                    break;
+                }
+            }
+        }
+
         // ---- secret words and what follows them -------------------------------------------------------------------------
 
         private struct Tok
@@ -725,6 +842,13 @@ namespace AgenLink.UserMemory
                 string w = Word(text, t);
                 if (w == "user" || w == "login" || w == "username") loginLine = true;
                 if (CredentialWords.Contains(w)) credentialLine = true;
+                // "user=admin;pass=x": the login name stands inside the token.
+                int after = t.Start;
+                for (int op = OperatorIn(text, t, t.Start + 1); op >= 0 && !loginLine; op = OperatorIn(text, t, op + 1))
+                {
+                    if (LoginNames.Contains(NameBefore(text, after, op).ToLowerInvariant())) loginLine = true;
+                    after = op + 1;
+                }
             }
 
             for (int n = 0; n < toks.Count; n++)
@@ -737,11 +861,7 @@ namespace AgenLink.UserMemory
                 int from = t.Start;
                 for (int op = OperatorIn(text, t, from + 1); op >= 0; op = OperatorIn(text, t, Math.Max(op, from - 1) + 1))
                 {
-                    int nameEnd = op;
-                    while (nameEnd > from && IsWrap(text[nameEnd - 1])) nameEnd--;
-                    int nameStart = nameEnd;
-                    while (nameStart > from && IsNameChar(text[nameStart - 1])) nameStart--;
-                    Name name = Classify(text.Substring(nameStart, nameEnd - nameStart), true);
+                    Name name = Classify(NameBefore(text, from, op), true);
                     if (name.Kind == Kind.None) continue;
                     pair = true;
                     int valueStart = op + 1;
@@ -760,18 +880,27 @@ namespace AgenLink.UserMemory
                 if (pair) continue;
 
                 // <password>hunter2</password>: the value runs to the closing tag on this line.
-                int tagEnd = text[t.Start] == '<' ? text.IndexOf('>', t.Start, t.End - t.Start) : -1;
-                if (tagEnd > t.Start + 1 && tagEnd + 1 < t.End && char.IsLetter(text[t.Start + 1]))
+                // One token can hold several: <user>sa</user><password>hunter2</password>.
+                bool tagged = false;
+                int lineEnd = toks[toks.Count - 1].End;
+                for (int p = text.IndexOf('<', t.Start, t.End - t.Start); p >= 0 && p < t.End;)
                 {
-                    Name tag = Classify(text.Substring(t.Start + 1, tagEnd - t.Start - 1), true);
-                    int lineEnd = toks[toks.Count - 1].End, close = text.IndexOf("</", tagEnd + 1, lineEnd - tagEnd - 1, StringComparison.Ordinal);
-                    if (tag.Kind != Kind.None && close > tagEnd + 1)
-                    {
-                        secretWord |= tag.Kind != Kind.Pin;
-                        Judge(text, toks, n, n, tagEnd + 1, close, true, tag, Mode.Assigned, loginLine, credentialLine, found);
-                        continue;
-                    }
+                    int tagEnd = text.IndexOf('>', p, t.End - p);
+                    if (tagEnd < 0 || tagEnd + 1 >= t.End) break;
+                    int open = text.LastIndexOf('<', tagEnd, tagEnd - p + 1);
+                    p = tagEnd + 1;
+                    if (open < 0 || !char.IsLetter(text[open + 1])) continue;
+                    Name tag = Classify(text.Substring(open + 1, tagEnd - open - 1), true);
+                    if (tag.Kind == Kind.None) continue;
+                    int close = text.IndexOf("</", tagEnd + 1, lineEnd - tagEnd - 1, StringComparison.Ordinal);
+                    if (close < 0) break;
+                    if (close == tagEnd + 1) continue;
+                    secretWord |= tag.Kind != Kind.Pin;
+                    tagged = true;
+                    Judge(text, toks, n, n, tagEnd + 1, close, true, tag, Mode.Assigned, loginLine, credentialLine, found);
+                    p = close;
                 }
+                if (tagged) continue;
 
                 int at = text.IndexOf('@', t.Start, t.End - t.Start);
                 if (at > t.Start) MailThenPassword(text, toks, n, at, found);
@@ -831,18 +960,42 @@ namespace AgenLink.UserMemory
             }
         }
 
-        /// <summary>A value that starts inside the token of its name: password=X, "storePassword":"X". Returns where it ends.</summary>
+        /// <summary>The name that stands before the "=" or ":" at <paramref name="op"/>, without the marks between them.</summary>
+        private static string NameBefore(string text, int from, int op)
+        {
+            int end = op;
+            while (end > from && (IsWrap(text[end - 1]) || text[end - 1] == '\\')) end--;
+            int start = end;
+            while (start > from && IsNameChar(text[start - 1])) start--;
+            return text.Substring(start, end - start);
+        }
+
+        /// <summary>
+        /// A value that starts inside the token of its name: password=X, "storePassword":"X". Returns where to read on. The
+        /// value of a name like "auth" that was kept may hold pairs of its own, so it is read again: {"auth":{"password":"X"}}.
+        /// </summary>
         private static int ValueInside(string text, List<Tok> toks, int n, int start, Name name, bool loginLine, bool credentialLine, List<Cut> found)
         {
             Tok t = toks[n];
             int lineEnd = toks[toks.Count - 1].End, end = t.End, resume;
-            bool quoted = IsQuote(text[start]);
+            bool isObject = text[start] == '{' || text[start] == '[';
+            if (isObject && name.Kind != Kind.Password) return start + 1;
+            // \"X\": JSON inside a string.
+            bool escaped = text[start] == '\\' && start + 1 < t.End && IsQuote(text[start + 1]);
+            bool quoted = escaped || IsQuote(text[start]);
+            int objectEnd = isObject ? ObjectEnd(text, start, lineEnd) : -1;
             if (quoted)
             {
-                int close = text.IndexOf(text[start], start + 1, lineEnd - start - 1);
+                if (escaped) start++;
+                int close = QuoteEnd(text, start, lineEnd, escaped);
                 start++;
                 end = close >= 0 ? close : ValueEnd(text, start, t.End);
                 resume = close >= 0 ? Math.Min(close + 1, t.End) : t.End;
+            }
+            else if (objectEnd >= 0)
+            {
+                end = objectEnd;
+                resume = Math.Min(end, t.End);
             }
             else
             {
@@ -854,8 +1007,47 @@ namespace AgenLink.UserMemory
                 end = ValueEnd(text, start, end);
                 if (whole) end = Extend(text, toks, n, start, end, name, true, true);
             }
-            Judge(text, toks, n, n, start, end, quoted, name, Mode.Assigned, loginLine, credentialLine, found);
-            return resume;
+            bool cut = Judge(text, toks, n, n, start, end, quoted, name, Mode.Assigned, loginLine, credentialLine, found);
+            return cut || name.Kind == Kind.Password ? resume : start;
+        }
+
+        /// <summary>
+        /// The quote that closes the one at <paramref name="open"/>, or -1. A quote after a backslash belongs to the value;
+        /// when the opening quote had a backslash too, the closing one has it as well.
+        /// </summary>
+        private static int QuoteEnd(string text, int open, int lineEnd, bool escaped)
+        {
+            for (int i = open + 1; i < lineEnd; i++)
+            {
+                if (text[i] == '\\')
+                {
+                    if (escaped && i + 1 < lineEnd && text[i + 1] == text[open]) return i;
+                    i++;
+                }
+                else if (text[i] == text[open]) return i;
+            }
+            // "C:\" ends in a backslash that is no escape.
+            return escaped ? -1 : text.IndexOf(text[open], open + 1, lineEnd - open - 1);
+        }
+
+        /// <summary>Where the object or list that starts at <paramref name="open"/> ends (after its bracket), or -1 when it is none.</summary>
+        private static int ObjectEnd(string text, int open, int lineEnd)
+        {
+            int limit = Math.Min(lineEnd, open + 2000), depth = 0;
+            for (int i = open; i < limit; i++)
+            {
+                char c = text[i];
+                if (c == '"')
+                {
+                    int close = QuoteEnd(text, i, limit, false);
+                    if (close < 0) return -1;
+                    i = close;
+                }
+                else if (c == '{' || c == '[') depth++;
+                else if ((c == '}' || c == ']') && --depth == 0)
+                    return i + 1 >= lineEnd || char.IsWhiteSpace(text[i + 1]) || ",;}])\"'\\".IndexOf(text[i + 1]) >= 0 ? i + 1 : -1;
+            }
+            return -1;
         }
 
         /// <summary>
@@ -920,10 +1112,11 @@ namespace AgenLink.UserMemory
             bool quoted = IsQuote(text[start]);
             if (quoted)
             {
-                int close = text.IndexOf(text[start], start + 1, lineEnd - start - 1);
+                int close = QuoteEnd(text, start, lineEnd, false);
                 start++;
                 end = close >= 0 ? close : ValueEnd(text, start, v.End);
             }
+            else if (assigned && name.Kind == Kind.Password && (text[start] == '{' || text[start] == '[') && (end = ObjectEnd(text, start, lineEnd)) >= 0) { }
             else end = Extend(text, toks, next, start, ValueEnd(text, start, v.End), name, assigned, assigned || copula);
             Mode mode = assigned ? Mode.Assigned : copula ? Mode.Copula : to ? Mode.To : Mode.Direct;
             bool cut = Judge(text, toks, toks == lines[li] ? n : -1, next, start, end, quoted, name, mode, loginLine, credentialLine, found);
@@ -1019,10 +1212,15 @@ namespace AgenLink.UserMemory
                 if (name.Word == "pwd") return false;
                 if (plain && !quoted && !groups) return false;
             }
-            // An in-game password is game content: only when a game word stands close by and nothing speaks of a real login.
+            // An in-game password is game content: only when a game word stands right beside it and nothing speaks of a real
+            // login. "the puzzle password", "the cheat code password", or "(in-game answer)" right after the value.
             if (!credentialLine && n >= 0)
-                for (int k = Math.Max(0, n - 4); k < toks.Count && k <= valueTok + 4; k++)
-                    if (GameWords.Contains(Word(text, toks[k]))) return false;
+            {
+                int beside = n - 1;
+                if (beside > 0 && GameNouns.Contains(Word(text, toks[beside]))) beside--;
+                if (beside >= 0 && GameWords.Contains(Word(text, toks[beside])) && !EndsClause(text, toks[beside])) return false;
+                if (valueTok + 1 < toks.Count && text[toks[valueTok + 1].Start] == '(' && GameWords.Contains(Word(text, toks[valueTok + 1]))) return false;
+            }
 
             found.Add(Removed(start, end - start, "password", "password"));
             // "passwords: X and Y": one more value after "and", when it is no plain word.
@@ -1098,7 +1296,7 @@ namespace AgenLink.UserMemory
                 char c = text[i];
                 if (c != '=' && c != ':') continue;
                 // "https://" and "C:/" are not assignments.
-                if (c == ':' && i + 1 < t.End && (text[i + 1] == '/' || text[i + 1] == '\\')) continue;
+                if (c == ':' && i + 1 < t.End && (text[i + 1] == '/' || (text[i + 1] == '\\' && !(i + 2 < t.End && IsQuote(text[i + 2]))))) continue;
                 char before = text[i - 1];
                 if (IsNameChar(before) || IsWrap(before)) return i;
             }
@@ -1109,11 +1307,11 @@ namespace AgenLink.UserMemory
         private static bool StartsPair(string text, int at, int end)
         {
             int i = at;
-            while (i < end && (text[i] == '"' || text[i] == '\'')) i++;
+            while (i < end && "\"'\\{".IndexOf(text[i]) >= 0) i++;
             int name = i;
             while (i < end && (IsAsciiLetterOrDigit(text[i]) || text[i] == '_' || text[i] == '.' || text[i] == ' ')) i++;
             if (i == name) return false;
-            while (i < end && (text[i] == '"' || text[i] == '\'')) i++;
+            while (i < end && (text[i] == '"' || text[i] == '\'' || text[i] == '\\')) i++;
             return i < end && (text[i] == '=' || text[i] == ':');
         }
 
@@ -1244,17 +1442,22 @@ namespace AgenLink.UserMemory
             {
                 // The bracket must close on this line, and the value must end there.
                 int close = Closer(text, open, lineEnd);
-                if (close < 0 || !(close + 1 >= lineEnd || char.IsWhiteSpace(text[close + 1]) || ".,;)\"'<".IndexOf(text[close + 1]) >= 0)) return false;
+                if (close < 0 || !(close + 1 >= lineEnd || close + 1 == end || char.IsWhiteSpace(text[close + 1]) || ".,;)\"'<".IndexOf(text[close + 1]) >= 0)) return false;
                 // Inside stand words, a name or the number of a place: <your password>, ${DB_PASSWORD_2}, {0}.
                 // Digits among letters, or a symbol, make it a real password that was written in brackets.
                 int digits = 0, others = 0;
                 for (int i = open + 1; i < close; i++)
                 {
+                    // An object or a list with values in it is no stand-in.
+                    if (first != '$' && (text[i] == '"' || (text[i] == ':' && others > 0))) return false;
                     if (text[i] >= '0' && text[i] <= '9') digits++;
                     else if ("!@#%^&*+=?~".IndexOf(text[i]) >= 0) return false;
                     else others++;
                 }
-                return first == '$' || digits == 0 || others == 0;
+                if (digits == 0) return true;
+                if (others == 0) return digits <= 2;
+                // Inside "$" a name with digits must say that it names a secret. $(...) is a command.
+                return first == '$' && (text[open] == '(' || Classify(text.Substring(open + 1, close - open - 1), true).Kind != Kind.None);
             }
             if (first == '$' || first == '%')
             {
@@ -1262,18 +1465,20 @@ namespace AgenLink.UserMemory
                 string name = first == '%' ? (v.Length > 2 && v[v.Length - 1] == '%' ? v.Substring(1, v.Length - 2) : "") : v.Substring(1);
                 if (name.StartsWith("env:", StringComparison.OrdinalIgnoreCase)) name = name.Substring(4);
                 if (name.Length == 0 || char.IsDigit(name[0])) return false;
-                bool capitals = true;
+                bool capitals = true, digits = false;
                 foreach (char c in name)
                 {
+                    if (c >= '0' && c <= '9') digits = true;
                     if (!IsAsciiLetterOrDigit(c) && c != '_') return false;
                     if (c >= 'a' && c <= 'z') capitals = false;
                 }
-                return capitals || first == '%' || Classify(name, false).Kind != Kind.None;
+                // $HOME and %APPDATA% are names. With a digit the name must say that it names a secret: $DB_PASSWORD_2.
+                return (!digits && (capitals || first == '%')) || Classify(name, false).Kind != Kind.None;
             }
             bool same = true, filler = true;
             foreach (char c in v)
             {
-                if (c != v[0]) same = false;
+                if (c != v[0] || char.IsDigit(c)) same = false;
                 if ("xX*.-_".IndexOf(c) < 0) filler = false;
             }
             if (same && v.Length >= 3 || filler) return true;
@@ -1319,7 +1524,7 @@ namespace AgenLink.UserMemory
             }
             if (i == start || digits || char.IsDigit(text[start]) || text[i - 1] == '.') return false;
             // config.Password, process.env.DB_PASSWORD
-            if (i == end) return dots >= 1;
+            if (i == end) return dots >= 1 && IsLookup(v);
             if (text[i] != '(' && text[i] != '[') return false;
             // GetSecret("db"), os.environ["DB_PASSWORD"], input("..."): a name, a bracket that closes, and nothing after it.
             if (letters < 3 || i + 1 >= lineEnd) return false;
@@ -1329,10 +1534,49 @@ namespace AgenLink.UserMemory
             return close >= 0 && (close + 1 >= lineEnd || char.IsWhiteSpace(text[close + 1]) || ";,.)".IndexOf(text[close + 1]) >= 0);
         }
 
+        /// <summary>A dotted name in which one part says that it points at a value: config.Password, vault.kdbx. Not Summer.Rain.</summary>
+        private static bool IsLookup(string v)
+        {
+            foreach (string part in Components(v))
+                if (LookupWords.Contains(part) || WordKind(Singular(part)) != Kind.None) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// The name of a folder or file: words and numbers. A digit may follow a word (Unity2022) or stand in a short
+        /// lower-case part (x64, v2). Kq9 and mZp7 are parts of a password.
+        /// </summary>
+        private static bool IsPathPart(string v, int start, int end)
+        {
+            for (int i = start; i < end;)
+            {
+                if (!IsAsciiLetterOrDigit(v[i])) { i++; continue; }
+                int s = i, digits = 0, letters = 0, lead = 0;
+                bool upper = false, tail = false, mixed = false;
+                for (; i < end && IsAsciiLetterOrDigit(v[i]); i++)
+                {
+                    if (IsAsciiLetter(v[i]))
+                    {
+                        letters++;
+                        if (digits == 0) lead++;
+                        if (tail) mixed = true;
+                        if (IsUpper(v[i])) upper = true;
+                    }
+                    else { digits++; tail = true; }
+                }
+                if (digits == 0 || letters == 0) continue;
+                if (lead >= 3 && !mixed) continue;
+                if (!upper && i - s <= 4) continue;
+                return false;
+            }
+            return true;
+        }
+
         /// <summary>C:/Projects/Game, /home/x/.ssh/id_rsa, ./keys/release.keystore, Assets/Plugins/Android/release.keystore.</summary>
         private static bool IsPath(string v)
         {
-            if (v.Length > 2 && char.IsLetter(v[0]) && v[1] == ':' && (v[2] == '/' || v[2] == '\\')) return true;
+            if (v.Length > 2 && char.IsLetter(v[0]) && v[1] == ':' && (v[2] == '/' || v[2] == '\\')) return IsPathPart(v, 2, v.Length);
+            if (!IsPathPart(v, 0, v.Length)) return false;
             int separators = 0, lastSeparator = -1;
             for (int i = 0; i < v.Length; i++)
             {
@@ -1567,7 +1811,10 @@ namespace AgenLink.UserMemory
             for (int at = text.IndexOf('@'); at >= 0; at = text.IndexOf('@', at + 1))
             {
                 int start, end;
-                if (EmailAt(text, at, out start, out end)) found.Add(new Cut { Start = start, Length = end - start, Rule = "email", With = "[removed: email]", Secret = false });
+                if (!EmailAt(text, at, out start, out end)) continue;
+                // https://username:password@host is an example of an address, and "password@host" is nobody's mail.
+                if (start > 0 && text[start - 1] == ':' && IsPlaceholder(text, start, at, at) && text.LastIndexOf("://", start, Math.Min(start + 1, 90), StringComparison.Ordinal) >= 0) continue;
+                found.Add(new Cut { Start = start, Length = end - start, Rule = "email", With = "[removed: email]", Secret = false });
             }
 
             // The home folder, written with either kind of slash, becomes "~".

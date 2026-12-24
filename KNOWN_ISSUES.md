@@ -44,6 +44,8 @@ Last reviewed: 2026-12-16.
   show the links between notes or the lines at the top of each file as plain text.
 - **A password written as an ordinary word can get through.** The filter finds keys, tokens and passwords by their
   shape and by the words around them. Check a saved note in the Memory tab and delete it if needed.
+- After the Editor crashes, a program of another Windows account could receive a memory request if it takes Agen-Link's
+  port at the moment when Windows has given the crashed Editor's process number to another program of yours.
 
 ## Terminal
 

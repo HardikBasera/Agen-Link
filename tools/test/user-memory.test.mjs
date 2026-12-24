@@ -323,14 +323,14 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
   });
 
   test('remember sends every field, saves by default, and hands the answer back as it is', async () => {
-    const answers = { memory_remember: (req, nth) => ({ text: `Saved [n${nth}]. It is unconfirmed until it helps in a later session or the user approves it.`, ids: ['n' + nth], wrote: true }) };
+    const answers = { memory_remember: (req, nth) => ({ text: `Saved [n${nth}]. It stays unconfirmed until the user approves it in the Memory tab.`, ids: ['n' + nth], wrote: true }) };
     await scene({ answers }, async (w) => {
       const note = {
         type: 'mistake', title: 'Qualify UnityEngine.Debug', summary: 'CS0104 in files that import System.Diagnostics', body: BODY,
         tags: ['csharp', 'compile'], triggers: ['CS0104'], scope: ['unity6'], source: 'user', force: true,
       };
       const saved = await w.call('agen_remember', note);
-      assert.equal(saved.text, 'Saved [n1]. It is unconfirmed until it helps in a later session or the user approves it.');
+      assert.equal(saved.text, 'Saved [n1]. It stays unconfirmed until the user approves it in the Memory tab.');
       assert.equal(saved.isError, false);
       await w.call('agen_remember', { action: 'helped', id: 'k7m2q9x4bt' });
 
@@ -610,7 +610,7 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
   test('a failing or odd memory_hints leaves the result exactly as it was', async () => {
     const answers = {
       get_compile_errors: ERRORS,
-      memory_hints: (req, nth) => [new Refusal('The memory is locked on this PC.'), DROP, { lines: 'nope' }, { lines: [7, null, ''], ids: [1] }, null, { lines: [HINT_A], ids: ['k7m2q9x4bt'] }][nth - 1],
+      memory_hints: (req, nth) => [new Refusal('The memory is locked on this PC. Open the Memory tab in Agen-Link. Go on without it.'), DROP, { lines: 'nope' }, { lines: [7, null, ''], ids: [1] }, null, { lines: [HINT_A], ids: ['k7m2q9x4bt'] }][nth - 1],
     };
     await scene({ answers }, async (w) => {
       for (const why of ['a refusal', 'a dropped connection', 'lines that are no list', 'lines that are no text', 'no data']) {
@@ -677,7 +677,7 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
       assert.equal((await w.call('agen_recall', { query: 'anything' })).text, CARDS, 'and not again before a recall');
       const asked = w.sent('memory_pinned');
       assert.equal(asked.length, 1, 'the Editor is asked for the pinned rules once');
-      assert.deepEqual([asked[0].token, asked[0].project, asked[0].params], [w.secret, w.project, {}]);
+      assert.deepEqual([asked[0].token, asked[0].project, asked[0].params], [w.secret, w.project, { session: w.sent('memory_recall')[0].params.session }]);
     });
   });
 
@@ -705,14 +705,14 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
   test('a failing memory_pinned changes nothing, and the rules arrive with a later call', async () => {
     const answers = {
       get_project_info: INFO,
-      memory_recall: (req, nth) => (nth === 1 ? new Refusal('The memory is busy because Unity is reloading scripts. Try again in a moment.') : { text: CARDS, ids: [], bodies: [], chars: 1 }),
-      memory_pinned: (req, nth) => [new Refusal('The memory is busy because Unity is reloading scripts. Try again in a moment.'), DROP, { rules: ['A rule'] }][nth - 1],
+      memory_recall: (req, nth) => (nth === 1 ? new Refusal('The memory is busy because Unity is reloading scripts. Go on without it.') : { text: CARDS, ids: [], bodies: [], chars: 1 }),
+      memory_pinned: (req, nth) => [new Refusal('The memory is busy because Unity is reloading scripts. Go on without it.'), DROP, { rules: ['A rule'] }][nth - 1],
     };
     await scene({ answers }, async (w) => {
       assert.equal((await w.call('agen_get_project_info')).text, pretty(INFO), 'a refusal');
       assert.equal((await w.call('agen_get_project_info')).text, pretty(INFO), 'a dropped connection');
       // The rules arrive now, but this recall is refused: they are kept for the next result that works.
-      assert.deepEqual(await w.call('agen_recall', { query: 'anything' }), failed('The memory is busy because Unity is reloading scripts. Try again in a moment.'));
+      assert.deepEqual(await w.call('agen_recall', { query: 'anything' }), failed('The memory is busy because Unity is reloading scripts. Go on without it.'));
       assert.equal((await w.call('agen_get_project_info')).text, pretty({ ...INFO, userRules: ['A rule'] }));
       assert.equal((await w.call('agen_recall', { query: 'anything' })).text, CARDS);
       assert.equal(w.sent('memory_pinned').length, 3, 'asked until it answers, then never again');
@@ -875,10 +875,11 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
         assert.equal(w.connections(), 0, `second line ${pid}: nothing may connect to whoever holds the port now`);
       });
     }
-    // The Editor of another account, or one with more rights: Windows refuses the question, and that means it runs.
+    // A process that Windows does not let this account ask about (4 is Windows itself) is not the user's own Editor.
     if (process.platform === 'win32') {
       await scene({ answers, token: 'two lines', pid: 4 }, async (w) => {
-        assert.deepEqual(await w.call('agen_recall', { query: 'anything' }), { text: CARDS, isError: false });
+        assert.deepEqual(await w.call('agen_recall', { query: 'anything' }), failed(NEEDS_EDITOR));
+        assert.equal(w.connections(), 0, 'nothing may connect to whoever holds the port now');
       });
     }
   });
@@ -890,7 +891,7 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
       memory_recall: (req, nth) => { if (nth > 1) return { text: CARDS, ids: [], bodies: [], chars: 5 }; next = world.newToken(); return new Refusal(REFUSED); },
       memory_remember: new Refusal(REFUSED),
       memory_hints: (req, nth) => (nth === 1 ? new Refusal(REFUSED) : { lines: [HINT_A], ids: ['k7m2q9x4bt'] }),
-      memory_pinned: new Refusal('The memory is locked on this PC.'), get_compile_errors: ERRORS,
+      memory_pinned: new Refusal('The memory is locked on this PC. Open the Memory tab in Agen-Link. Go on without it.'), get_compile_errors: ERRORS,
     };
     await scene({ answers, token: 'two lines' }, async (w) => {
       world = w;
@@ -1010,6 +1011,30 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
     'the keystore field of Unity': j('PlayerSettings.Android.keystore', 'Pass = "', 'S3cure', 'Build9', '";'),
     'an API key with its name': j('"api', '_key": "', '7f3d9a1c2b4e', '6f8091a2b3c4d5e6f708', '"'),
     'a web address with a password': j('https://builder', ':', 'S3cr3tPw9', '@', 'git.example.com/team/game.git'),
+    // A stand-in word, a sign or a bracket somewhere in a value does not make it a stand-in.
+    'a password that begins with a stand-in word': j('pass', 'word = ', 'my', 'Dragon', '77!'),
+    'a password that begins with "test"': j('pass', 'word: ', 'test', '4Blue', '9x'),
+    'a password that begins with "password"': j('pass', 'word=', 'pass', 'word', '1987'),
+    'a password after "your-"': j('pass', 'word: ', 'your-', 'Tiger', '42'),
+    'a password with a dollar sign': j('pass', 'word = ', 'Tr0ub', '$', '4dor'),
+    'a password that begins with a dollar sign': j('pass', 'word = ', '$', 'ecret', 'Pw9'),
+    'a password whose only sign is a dollar': j('pass', 'word = ', 'Blue', '$', 'Tiger'),
+    'a password with a percent sign': j('pass', 'word = ', 'Tr0ub', '%', '4dor'),
+    'a password with a bracket': j('pass', 'word = ', 'Tr0', '[', 'ub4dor'),
+    'a password in brackets': j('(pass', 'word: ', 'Tr0', 'ub4dor', ')'),
+    'a password that begins with a slash': j('pass', 'word = ', '/', 'Tr0ub', '4dor'),
+    'a password that begins like a drive': j('pass', 'word = ', 'C:', 'Tr0ub', '4dor'),
+    'a password after a placeholder': j('pass', 'word = ', '<', 'name', '>', 'Tr0ub4'),
+    'a password with dots': j('pass', 'word = ', 'blue', '.', 'tiger', '.', 'x99'),
+    'a key that begins with a stand-in word': j('api', '_key = ', 'test', run(28)),
+    'a key that begins with a slash': j('secret', '_key: ', '/', run(39)),
+    'a key with a slash and a dot': j('secret', '_key: ', run(20), '/', run(12), '.', 'x9'),
+    'a key in brackets': j('{api', '_key: ', run(32), '}'),
+    'a key with a dollar sign': j('client_sec', 'ret = ', run(16), '$', run(8)),
+    'a key before a comma': j('access', '_token=', run(32), ',', 'user=ana'),
+    'a web address whose password begins with "test"': j('https://builder', ':', 'test', 'S3cr3t9', '@', 'git.example.com/game.git'),
+    'a web address whose password begins with a dollar sign': j('https://builder', ':', '$', '3cr3tPw', '@', 'git.example.com/game.git'),
+    'a web address whose password begins with a bracket': j('https://builder', ':', '[', '3cr3tPw', '@', 'git.example.com/game.git'),
   };
   const NOT_SAVED = 'Not saved: this looks like it holds a password or key. Project notes are plain text inside the project.';
 
@@ -1042,6 +1067,11 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
       'Scene GUID 7f3d9a1c2b4e6f8091a2b3c4d5e6f708 is the main menu; commit 6fc1978 added the render pass: ForwardLit.',
       'keyCode = KeyCode.Alpha1 selects the first weapon; secretLevelIndex = 12 unlocks after the boss.',
       'The spawner lives in Assets/Scripts/Spawning and is driven by GameManager.OnWaveStart.',
+      // The whole value is a stand-in, a placeholder or a call: nothing to hide.
+      'password = ${DB_PASS_2}, password: $DB_PASS_2, password: %DB_PASS_2%, password = {{ db_pass_2 }}, password: <password 2>.',
+      'password: ********, api_key: xxxxxxxxxxxxxxxxxxxxxxxx, password = "changeme", (password: my-password).',
+      'password = Decrypt(slot2, salt1); token = Env.Read("BUILD_TOKEN_2024_01"); then the upload starts.',
+      'Use https://builder:password@git.example.com/game.git or https://builder:${GIT_PASS_2}@git.example.com/game.git with your own.',
       'इस प्रोजेक्ट में बुलेट पूल सीन के गेम मैनेजर ऑब्जेक्ट पर है और उसमें चौंसठ बुलेट हैं।',
     ];
     await scene({}, async (w) => {
@@ -1054,7 +1084,7 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
   test('the check for passwords and keys stays quick on a long text', async () => {
     const { holdsSecret } = await import(pathToFileURL(path.join(repo, 'mcp-server', 'build', 'secrets.js')).href);
     for (const [what, sample] of Object.entries(SECRETS)) assert.equal(holdsSecret(`Notes: ${sample}.`), true, what);
-    const long = ['a', '-', 'password = ', 'pwd: ', 'token:', 'api_key=', 'x ', 'a://a:', 'a.b@c ', '"', j('s', 'k-'), j('ey', 'J'), j('AK', 'IA'), j('gh', 'p_'), '-----BEGIN ', '= ', '\n']
+    const long = ['a', '-', 'password = ', 'pwd=a1(b ', 'pwd=<a1 ', 'pwd={{a1.', 'pwd=Assets/a1/', 'pwd=$A1_', 'a://<a>:<', 'pwd: ', 'token:', 'api_key=', 'x ', 'a://a:', 'a.b@c ', '"', j('s', 'k-'), j('ey', 'J'), j('AK', 'IA'), j('gh', 'p_'), '-----BEGIN ', '= ', '\n']
       .map((piece) => piece.repeat(30000).slice(0, 30000));
     long.push(run(30000), 'x '.repeat(14900) + SECRETS['a GitHub token']);
     for (const text of long) {

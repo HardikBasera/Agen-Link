@@ -36691,16 +36691,30 @@ var TOKENS = [
 var SK_KEY = /(?<![A-Za-z0-9_\-])sk[-_][A-Za-z0-9_\-]{32,200}/g;
 var NAME = /(pass(?:word|wd|phrase|code)|pwd|(?:keystore|keyalias|store|key)pass)|((?:api|access|private|secret)[ _\-]?key|secret|token)/gi;
 var AFTER = /["'`]?\s{0,3}(?:(:=|=>|={1,2}|:)|is\s)\s{0,3}["'`]?([^\s"'`]{1,200})/y;
-var WEB_PASSWORD = /[A-Za-z][A-Za-z0-9+.\-]{0,20}:\/\/[^\s\/:@'"<>]{0,64}:([^\s\/'"<>]{1,128})@[A-Za-z0-9\[]/g;
-var STAND_IN = /^(?:your|my|the|some|example|sample|test|dummy|fake|null|none|nil|undefined|true|false|string|redacted|removed|hidden|secret|password|pass|pwd|token|key|changeme|placeholder|todo|tbd|x{3,}|\*{3,}|\.{3,})/i;
-var CODE = /[()<>{}\[\]$%]|^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$/;
-var PATH = /^(?:[A-Za-z]:|\.{0,2}[\\/]|Assets[\\/]|Packages[\\/])|[\\/].*\.[A-Za-z0-9]{1,6}$/;
+var WEB_PASSWORD = /[A-Za-z][A-Za-z0-9+.\-]{0,20}:\/\/[^\s\/:@'"]{0,64}:([^\s\/'"]{1,128})@[A-Za-z0-9\[]/g;
+var HARMLESS = [
+  /(?:(?:your|my|the)[ _\-]?)?(?:example|sample|test|dummy|fake|null|none|nil|undefined|true|false|string|redacted|removed|hidden|secret|password|pass|pwd|token|key|changeme|placeholder|todo|tbd|x{3,64}|\*{3,64}|\.{3,64})(?=[.,;:)\]}]{0,3}(?:[\s"'`]|$))/iy,
+  // <...>, ${...}, $NAME, %NAME% and {{...}}, each with a name inside
+  /(?:<[A-Za-z][\w .\-]{0,60}>|\$\{[A-Za-z_][\w.:\-]{0,60}\}|\$[A-Z_][A-Z0-9_]{1,60}|%[A-Z_][A-Z0-9_]{1,60}%|\{\{ ?[A-Za-z_][\w.\-]{0,60} ?\}\})(?=[.,;:)\]}]{0,3}(?:[\s"'`]|$))/y,
+  // a call that fetches the value: name(...)
+  /[A-Za-z_][\w.]{0,100}\([^()\r\n]{0,200}\)(?=[.,;:)\]}]{0,3}(?:[\s"'`]|$))/y,
+  // a file of the Unity project, from its top folder to its extension
+  /(?:Assets|Packages|ProjectSettings)(?:[\\/][\w.\-]{1,80}){1,12}(?<=\.[a-z]{2,10})(?=[.,;:)\]}]{0,3}(?:[\s"'`]|$))/y
+];
+function harmless(text, start) {
+  return HARMLESS.some((shape) => {
+    shape.lastIndex = start;
+    return shape.test(text);
+  });
+}
 var digitsIn = (s) => s.replace(/[^0-9]/g, "").length;
 function realValue(raw, password) {
-  const v = raw.replace(/[.,;]+$/, "");
-  if (STAND_IN.test(v) || CODE.test(v) || PATH.test(v)) return false;
-  if (password) return v.length >= 6 && /[0-9!@#^&*+?~]/.test(v);
-  return v.length >= 16 && /^[A-Za-z0-9_\-+\/=.~]+$/.test(v) && /[A-Za-z]/.test(v) && digitsIn(v) >= 2;
+  if (password) {
+    const v2 = raw.replace(/[.,;)\]}]+$/, "");
+    return v2.length >= 6 && /[0-9!@#$%^&*+?~]/.test(v2);
+  }
+  const v = raw.replace(/^[(\[{<]+/, "").split(/[,;]/)[0].replace(/[.)\]}>]+$/, "");
+  return v.length >= 16 && /^[!-9<-~]+$/.test(v) && /[A-Za-z]/.test(v) && digitsIn(v) >= 2;
 }
 function holdsSecret(text) {
   if (KEY_BLOCK.test(text)) return true;
@@ -36714,9 +36728,10 @@ function holdsSecret(text) {
     if (!after) continue;
     const password = m[1] !== void 0;
     if (after[1] === void 0 && !password) continue;
-    if (realValue(after[2], password)) return true;
+    const start = after.index + after[0].length - after[2].length;
+    if (realValue(after[2], password) && !harmless(text, start)) return true;
   }
-  for (const m of text.matchAll(WEB_PASSWORD)) if (!STAND_IN.test(m[1]) && !/^[<{\[$%]/.test(m[1])) return true;
+  for (const m of text.matchAll(WEB_PASSWORD)) if (!harmless(m[1], 0)) return true;
   return false;
 }
 
@@ -37050,8 +37065,8 @@ function isRunning(id) {
   try {
     process.kill(pid, 0);
     return true;
-  } catch (err) {
-    return err.code === "EPERM";
+  } catch {
+    return false;
   }
 }
 var turn = Promise.resolve();
@@ -37110,7 +37125,7 @@ async function takePinned(port) {
   if (pinnedState !== "open") return [];
   pinnedState = "held";
   if (!pinnedRules) {
-    const data = await quietly(port, "memory_pinned", {});
+    const data = await quietly(port, "memory_pinned", { session: sessionId() });
     if (data === void 0) {
       pinnedState = "open";
       return [];

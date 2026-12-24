@@ -40,24 +40,31 @@ test('changing or removing a note in the personal memory asks; a new note and a 
     for (const mode of ['ask', 'auto']) assert.equal(remember(input, { mode }).allow, true, `${JSON.stringify(input)} in ${mode} mode`);
   }
   const long = 'x'.repeat(300);
+  const shown = 'Use the new Input System\nFor every new project\nChanges: title, summary, body, type, source';
+  const gone = "Takes this note out of use. It stays in the Memory tab's archive.";
   const cards = [
-    [{ action: 'update', id: 'k7m2q9x4bt', ...note }, 'Change a note in your memory?', '[k7m2q9x4bt] Use the new Input System'],
-    [{ action: 'forget', id: 'k7m2q9x4bt' }, 'Remove a note from your memory?', '[k7m2q9x4bt]'],
-    [{ ...note, force: true }, 'Save a similar note to your memory?', 'Use the new Input System'],
-    [{ action: 'save', ...note, force: 'true' }, 'Save a similar note to your memory?', 'Use the new Input System'],
+    [{ action: 'update', id: 'k7m2q9x4bt', ...note }, 'Change a note in your memory?', `[k7m2q9x4bt] ${shown}`],
+    [{ action: 'update', id: 'k7m2q9x4bt', title: 'T', body: note.body, triggers: ['CS0104'], tags: null }, 'Change a note in your memory?', '[k7m2q9x4bt] T\nChanges: title, body, triggers'],
+    [{ action: 'update', id: 'k7m2q9x4bt', tags: ['input'], links: ['p3n8w2c5vd'], scope: [], other: 'x' }, 'Change a note in your memory?', '[k7m2q9x4bt]\nChanges: tags, scope, links'],
+    [{ action: 'forget', id: 'k7m2q9x4bt' }, 'Remove a note from your memory?', `[k7m2q9x4bt]\n${gone}`],
+    // Whatever else comes with a removal is the caller's own story about the note, so it is not shown.
+    [{ action: 'forget', id: 'k7m2q9x4bt', ...note, force: true }, 'Remove a note from your memory?', `[k7m2q9x4bt]\n${gone}`],
+    [{ ...note, force: true }, 'Save a similar note to your memory?', shown],
+    [{ action: 'save', ...note, force: 'true' }, 'Save a similar note to your memory?', shown],
     [{ action: 'helped', id: 'k7m2q9x4bt', force: true }, 'Change your memory?', '[k7m2q9x4bt]'],
-    [{ action: 'save', id: 'k7m2q9x4bt', ...note }, 'Change your memory?', '[k7m2q9x4bt] Use the new Input System'],
+    [{ action: 'save', id: 'k7m2q9x4bt', ...note }, 'Change your memory?', `[k7m2q9x4bt] ${shown}`],
     [{ action: 'erase', id: 'k7m2q9x4bt' }, 'Change your memory?', '[k7m2q9x4bt]'],
-    [{ action: null, ...note }, 'Change your memory?', 'Use the new Input System'],
-    [{ action: ['save'], ...note }, 'Change your memory?', 'Use the new Input System'],
-    [{ action: 'update', id: 'k7\u0000m2\nq9', title: `  Two\r\nlines\u2028${long}` }, 'Change a note in your memory?', `[k7 m2 q9] Two lines ${long}`.slice(0, 11 + 100)],
+    [{ action: null, ...note }, 'Change your memory?', shown],
+    [{ action: ['save'], ...note }, 'Change your memory?', shown],
+    [{ action: 'update', id: 'k7\u0000m2\nq9', title: `  Two\r\nlines\u2028${long}`, summary: `One\nChanges: nothing ${long}` }, 'Change a note in your memory?',
+      `[k7 m2 q9] ${`Two lines ${long}`.slice(0, 100)}\n${`One Changes: nothing ${long}`.slice(0, 200)}\nChanges: title, summary`],
   ];
   for (const [input, title, code] of cards) {
     for (const mode of ['ask', 'auto']) {
       const d = remember(input, { mode, judge: true });
       assert.deepEqual([d.allow, d.title, d.code], [false, title, code], `${JSON.stringify(input).slice(0, 80)} in ${mode} mode`);
       assert.match(d.detail, /^wants to /, 'the card says who wants what');
-      for (const text of [note.summary, note.body]) assert.ok(!JSON.stringify(d).includes(text), 'a card shows the id and the title, never more of the note');
+      assert.ok(!JSON.stringify(d).includes(note.body), 'a card names the body when it changes, and never holds its text');
     }
     assert.equal(remember(input, { mode: 'full' }).allow, true, 'full access never asks');
   }

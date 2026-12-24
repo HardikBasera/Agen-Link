@@ -193,19 +193,20 @@ It is not the project notes (`AGENTS.md` and the `agen_memory_*` tools). Those l
 - **The AI saves a lesson when you correct it,** or when you state a lasting preference, with `agen_remember`. Each note is one small fact: a style rule, a way of working, a mistake with its fix, a technique, or a plain note.
 - **Nothing is loaded when a session starts.** No note is read until the AI looks one up, so the memory costs nothing until it is used. All a session carries is two short tool descriptions and one sentence of instructions. With the memory off, not even those.
 - **A known mistake comes back with its fix.** When a compile error or a Console error matches a mistake you saved, the AI gets a one-line pointer to that note.
-- **Notes the AI wrote on its own conclusion are marked unconfirmed.** They become normal notes when you press **Looks right**, or when one helped in a later session. The AI can archive a note. Only you can delete one.
+- **Only you approve a note.** Every note an AI saves starts as **unconfirmed**. The AI can still find it, below your approved notes and marked as unconfirmed. It becomes an approved note when you press **Looks right** or edit it yourself. An AI can correct or put away an unconfirmed note. It cannot change, archive or delete a note you approved.
+- **Your style comes along.** With the first lookup of a session the AI also gets the titles of up to five standing rules: your pinned notes first, then your approved style and workflow notes.
 - Agen-Link makes no AI calls of its own for the memory. All the thinking is done by the AI session you already have open.
 
 ### The Memory tab
 
 Everything in the memory is yours to see and change.
 
-- **See and search.** The search is the same one the AI uses, so you see what the AI would find. Filter by **To review**, **Style**, **Workflow**, **Mistakes**, **Techniques**, **Notes**, **Archived** or **Trash**.
+- **See and search.** The notes the AI would find come first, then every other note whose title, summary or tags hold what you typed. Filter by **To review**, **Style**, **Workflow**, **Mistakes**, **Techniques**, **Notes**, **Archived** or **Trash**.
 - **Edit** a note, or write one of your own.
-- **Pin** up to five notes. A pinned note is told to the AI at the start of every session, so pin only what should always apply.
+- **Pin** up to five approved notes. A pinned note is told to the AI once per session, the first time it looks at the project or at your memory. Pin only what should always apply.
 - **Looks right** approves an unconfirmed note. **Archive** puts a note aside without deleting it.
 - **Delete** moves a note to the Trash, where it stays for 30 days. The last five earlier versions of a note are kept, and you can restore one.
-- **Back up…** writes the whole memory to one file, protected by a passphrase you choose. **Restore…** reads such a file back, on this PC or on another one. Without the passphrase the backup cannot be opened.
+- **Back up…** writes the whole memory to one file, protected by a passphrase you choose. **Restore…** reads such a file back, on this PC or on another one. Without the passphrase the backup cannot be opened. A backup made by this memory keeps your approvals and pins. For any other file you say whether it is your own; if not, its notes come in as unconfirmed and replace nothing.
 - **Export a readable copy…** writes your notes as Markdown files that any text editor can open. That copy is plain text, not encrypted, and Agen-Link refuses to put it inside a Unity project or a git repository.
 
 ### Switching it on and off
@@ -213,7 +214,7 @@ Everything in the memory is yours to see and change.
 - **For one project**, at the bottom of the Memory tab: **Use and learn** (the default: the AI looks notes up and saves new ones), **Use only** (the AI looks notes up and saves nothing) or **Off** (the AI gets no memory tools in this project).
 - **For everything**, the main memory switch in **Settings**.
 
-A change takes effect for AI sessions you start afterwards.
+Switching off works at once: a running AI gets no more notes. After switching on, start a new AI session, because an AI learns about its tools when a session starts.
 
 ### What stays private
 

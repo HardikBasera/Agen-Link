@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mistakes with their fixes. It is shared by all your projects on this PC and by Claude, ChatGPT and Gemini. It lives
   in `%APPDATA%\AgenLink\memory`, outside every project, encrypted and tied to your Windows account. No note is loaded
   when a session starts. Keys, tokens and passwords are filtered out before a note is saved. Windows only.
-- **Memory tab.** See, search, edit, pin, approve and delete every note. Deleted notes stay in the Trash for 30 days.
+- **Memory tab.** See, search, edit, pin, approve and delete every note. What an AI saves stays unconfirmed until you
+  approve it here. Deleted notes stay in the Trash for 30 days.
   Each project has its own switch (**Use and learn**, **Use only**, **Off**), and Settings has a main switch.
 - **Two tools for the AI:** `agen_recall` (search the memory, then read a few notes in full) and `agen_remember` (save
   or correct a note, or report that one helped or was wrong). When a compile error or a Console error matches a saved
@@ -26,7 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Their search returns less text per call.
 
 ### Security
-- Memory commands on the local bridge need a per-session token. Other bridge commands are unchanged.
+- Memory commands on the local bridge need a token that is new every time the bridge starts. Other bridge commands are
+  unchanged.
+- The project-notes tool (`agen_memory_append`) refuses text that holds a password or a key.
 - A guard keeps looked-up notes out of commits Agen-Link makes: before **Commit now**, **Initialize repo** and
   **Push**, the GitHub tab checks the files for text from notes the AI looked up, names the file and asks first.
   The project-notes tool refuses such text too.

@@ -43,7 +43,9 @@ namespace AgenLink.UserMemory
         public Func<string, string> OpenFile = title => null;
         public Func<string, string> PickFolder = title => null;
         /// <summary>True asks twice (a new backup). Null when the user cancelled.</summary>
-        public Func<bool, MemoryLimits, string> AskPassphrase = (twice, limits) => null;
+        public Func<bool, MemoryLimits, PassphraseAnswer> AskPassphrase = (twice, limits) => null;
+        /// <summary>The memory, the backup file, its passphrase, and whether the user calls it their own backup. Any thread.</summary>
+        public Func<MemoryStore, string, string, bool, RestoredCounts> RestoreFile = RestoreFromFile;
         public Action<string> Reveal = path => { };
         public Action<string> Copy = text => { };
         public Action OpenSettings = () => { };
@@ -96,6 +98,34 @@ namespace AgenLink.UserMemory
             return new MemoryLimits { MaxPinned = MemoryService.MaxPinned, TrashDays = MemoryStore.TrashDays, MinPassphrase = MemoryBackup.MinPassphrase };
         }
 
+        // The restore with its fourth parameter (userSaysOwnBackup) and the report's SetAside come from another part of
+        // this feature. They are looked up by name, so the check box works from the moment that part is merged. After
+        // that, replace these two and RestoreFromFile by one plain call.
+        private static readonly Func<MemoryStore, string, string, bool, RestoreReport> OwnRestore = FindOwnRestore();
+        private static readonly System.Reflection.FieldInfo SetAsideField = typeof(RestoreReport).GetField("SetAside");
+
+        /// <summary>True when the backup code can be told that a backup is the user's own.</summary>
+        internal static bool KnowsOwnBackups { get { return OwnRestore != null; } }
+
+        private static Func<MemoryStore, string, string, bool, RestoreReport> FindOwnRestore()
+        {
+            const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+            System.Reflection.MethodInfo method = typeof(MemoryBackup).GetMethod("Restore", any, null,
+                new[] { typeof(MemoryStore), typeof(string), typeof(string), typeof(bool) }, null);
+            return method == null ? null : (Func<MemoryStore, string, string, bool, RestoreReport>)
+                Delegate.CreateDelegate(typeof(Func<MemoryStore, string, string, bool, RestoreReport>), method);
+        }
+
+        private static RestoredCounts RestoreFromFile(MemoryStore store, string path, string passphrase, bool ownBackup)
+        {
+            RestoreReport report = OwnRestore != null ? OwnRestore(store, path, passphrase, ownBackup) : MemoryBackup.Restore(store, path, passphrase);
+            return new RestoredCounts
+            {
+                Added = report.Added, Updated = report.Updated, Skipped = report.Skipped, Refused = report.Refused, Unconfirmed = report.Unconfirmed,
+                SetAside = SetAsideField == null ? 0 : Convert.ToInt32(SetAsideField.GetValue(report)),
+            };
+        }
+
         private static string Documents()
         {
             return Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
@@ -105,6 +135,12 @@ namespace AgenLink.UserMemory
         {
             return string.IsNullOrEmpty(path) ? null : path;
         }
+    }
+
+    /// <summary>What a restore did, as the tab reports it.</summary>
+    internal sealed class RestoredCounts
+    {
+        public int Added, Updated, Skipped, Refused, Unconfirmed, SetAside;
     }
 
     /// <summary>
@@ -845,6 +881,12 @@ namespace AgenLink.UserMemory
                 counts.name = "note-counts";
                 _detail.Add(counts);
             }
+            if (!string.IsNullOrEmpty(_openId))
+            {
+                Label id = Selectable(MemoryTexts.IdPrefix + _openId, "hint mem-id");   // an approval card in the Chat names notes by id
+                id.name = "note-id";
+                _detail.Add(id);
+            }
 
             VisualElement buttons = Box("buttons");
             foreach (string action in detail.Actions)
@@ -1243,6 +1285,8 @@ namespace AgenLink.UserMemory
                 Note note = store.Read(id);
                 if (note == null) return Gone();
                 if (note.Status != NoteStatus.Archived) return new Outcome { Then = () => Open(id) };   // already back
+                MemoryEditResult back = MemoryListModel.BringBack(note);
+                if (!back.Ok) return new Outcome { Said = back.Problem, Bad = true };
                 string said = MemoryListModel.RestoredText(note);
                 return store.SetStatus(id, MemoryListModel.RestoredStatus(note), Actor) ? new Outcome { Said = said, Then = () => Open(id) } : Gone();
             });
@@ -1266,7 +1310,29 @@ namespace AgenLink.UserMemory
         {
             if (id == null || !MemoryListModel.Writable(_snapshot)) return;
             if (!_ports.Confirm(MemoryTexts.DeleteForeverTitle, MemoryTexts.DeleteForeverQuestion, MemoryActions.Label(MemoryActions.DeleteForever), MemoryActions.Label(MemoryActions.Cancel))) return;
-            Run(store => store.DeleteForever(id) ? new Outcome { Said = MemoryTexts.DeletedForeverDone, Then = () => { if (_openId == id) CloseNote(); } } : Gone());
+            Run(store =>
+            {
+                try
+                {
+                    return store.DeleteForever(id) ? new Outcome { Said = MemoryTexts.DeletedForeverDone, Then = () => { if (_openId == id) CloseNote(); } } : Gone();
+                }
+                catch (IOException e)
+                {
+                    return new Outcome { Said = StoreSentence(e), Bad = true };   // a file in use: nothing is lost, the user can try again
+                }
+            });
+        }
+
+        /// <summary>
+        /// The store's own sentence when a file could not be deleted. It comes as a plain IOException; an error of the
+        /// system has the same type but names a path or something in quotes, and gets the general sentence instead.
+        /// </summary>
+        internal static string StoreSentence(Exception e)
+        {
+            if (e == null || e.GetType() != typeof(IOException)) return e == null ? MemoryTexts.Problem : Sentence(e);
+            string said = MemoryListModel.Plain(e.Message);
+            bool plain = said.Length > 0 && said.Length <= 200 && said.EndsWith(".", StringComparison.Ordinal) && said.IndexOfAny(new[] { '\\', '/', ':', '"' }) < 0;
+            return plain ? said : MemoryTexts.Problem;
         }
 
         private void RestoreVersion()
@@ -1318,8 +1384,9 @@ namespace AgenLink.UserMemory
                     _busy = false;
                     Say(problem, problem != null);
                     if (problem != null) return;
-                    string passphrase = ports.AskPassphrase(true, limits);
-                    if (string.IsNullOrEmpty(passphrase)) return;
+                    PassphraseAnswer answer = ports.AskPassphrase(true, limits);
+                    if (answer == null || string.IsNullOrEmpty(answer.Passphrase)) return;
+                    string passphrase = answer.Passphrase;
                     DateTime now = ports.Now();
                     Run(store =>
                     {
@@ -1341,14 +1408,14 @@ namespace AgenLink.UserMemory
             if (locked && !_ports.Confirm(MemoryTexts.RestoreTitle, MemoryTexts.RestoreIntoNewQuestion, MemoryActions.Label(MemoryActions.StartNew), cancel)) return;
             string path = _ports.OpenFile(MemoryTexts.RestoreTitle);
             if (string.IsNullOrEmpty(path)) return;
-            string passphrase = _ports.AskPassphrase(false, Limits);
-            if (string.IsNullOrEmpty(passphrase)) return;
+            PassphraseAnswer answer = _ports.AskPassphrase(false, Limits);
+            if (answer == null || string.IsNullOrEmpty(answer.Passphrase)) return;
             MemoryPorts ports = _ports;
             Run(store =>
             {
                 if (locked && store.State == StoreState.Locked) store.StartNew();
-                RestoreReport report = MemoryBackup.Restore(store, path, passphrase);
-                string said = MemoryListModel.RestoreDone(report.Added, report.Updated, report.Skipped, report.Refused);
+                RestoredCounts done = ports.RestoreFile(store, path, answer.Passphrase, answer.OwnBackup);
+                string said = MemoryListModel.RestoreDone(done.Added, done.Updated, done.Skipped, done.Refused, done.Unconfirmed, done.SetAside);
                 return new Outcome { Said = said, Then = () => ports.Tell(MemoryTexts.RestoreTitle, said) };
             });
         }

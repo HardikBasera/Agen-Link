@@ -7,14 +7,24 @@ using static AgenLink.Chat.ChatUi;
 
 namespace AgenLink.UserMemory
 {
+    /// <summary>What the user typed in the small window.</summary>
+    internal sealed class PassphraseAnswer
+    {
+        public string Passphrase;
+        /// <summary>Only for a restore: the user says it is their own backup, so approved and pinned notes stay as they are.</summary>
+        public bool OwnBackup;
+    }
+
     /// <summary>
     /// The small form that asks for the passphrase of a backup: once to restore, twice for a new backup. The characters
     /// are hidden. What was typed is handed over once and then wiped from the fields; it is never logged or kept.
+    /// A restore also asks whether the backup is the user's own; that box is never ticked by itself.
     /// </summary>
     internal sealed class PassphraseForm : VisualElement
     {
         private readonly TextField _first, _second;
-        private readonly Label _problem;
+        private readonly Label _problem, _ownLine;
+        private readonly Toggle _own;
         private readonly bool _twice;
         private readonly MemoryLimits _limits;
         private readonly Action<string> _done;
@@ -42,6 +52,15 @@ namespace AgenLink.UserMemory
                 Add(Text(MemoryTexts.PassphraseAgain, "hint mem-label"));
                 Add(_second);
             }
+            else
+            {
+                Add(_own = new Toggle { name = "own-backup", text = MemoryTexts.OwnBackup, value = false });
+                _own.AddToClassList("mem-own");
+                _own.RegisterValueChangedCallback(change => SetOwnBackup(change.newValue));
+                Add(_ownLine = Text(MemoryTexts.NotOwnBackup, "hint mem-hint wrap"));
+                _ownLine.name = "own-line";
+                SetOwnBackup(false);
+            }
             Add(_problem = Text("", "notice bad wrap"));
             _problem.name = "pass-problem";
             Button ok = Button(null, MemoryTexts.Ok, "btn primary", Accept);
@@ -53,6 +72,17 @@ namespace AgenLink.UserMemory
         }
 
         internal string ProblemText { get { return _problem.text; } }
+
+        /// <summary>True when the user ticked the box. Always false for a new backup, which has no such box.</summary>
+        internal bool OwnBackup { get { return _own != null && _own.value; } }
+
+        /// <summary>The line under the box says what happens while it is not ticked, so it goes away with the tick.</summary>
+        internal void SetOwnBackup(bool own)
+        {
+            if (_own == null) return;
+            _own.SetValueWithoutNotify(own);
+            _ownLine.style.display = own ? DisplayStyle.None : DisplayStyle.Flex;
+        }
 
         internal void FocusFirst()
         {
@@ -125,17 +155,17 @@ namespace AgenLink.UserMemory
         /// Asks for the passphrase of a backup in a small window that waits for its answer. Null when the user
         /// cancelled or closed the window. Call it on the UI thread.
         /// </summary>
-        internal static string AskPassphrase(bool twice, MemoryLimits limits)
+        internal static PassphraseAnswer AskPassphrase(bool twice, MemoryLimits limits)
         {
             var window = ScriptableObject.CreateInstance<PassphraseWindow>();
             window.titleContent = new GUIContent(twice ? MemoryTexts.BackupTitle : MemoryTexts.RestoreTitle);
             window.Twice = twice;
             window.Limits = limits;
-            window.minSize = window.maxSize = new Vector2(420, twice ? 250 : 200);
+            window.minSize = window.maxSize = new Vector2(420, 260);
             window.ShowModalUtility();   // returns when the window is closed
-            string answer = window.Answer;
+            string typed = window.Answer;
             window.Answer = null;
-            return string.IsNullOrEmpty(answer) ? null : answer;
+            return string.IsNullOrEmpty(typed) ? null : new PassphraseAnswer { Passphrase = typed, OwnBackup = window.OwnBackup };
         }
     }
 
@@ -145,12 +175,15 @@ namespace AgenLink.UserMemory
         [NonSerialized] internal bool Twice;
         [NonSerialized] internal MemoryLimits Limits;
         [NonSerialized] internal string Answer;
+        [NonSerialized] internal bool OwnBackup;
 
         private void CreateGUI()
         {
-            var form = new PassphraseForm(Twice, Limits, answer =>
+            PassphraseForm form = null;
+            form = new PassphraseForm(Twice, Limits, answer =>
             {
                 Answer = answer;
+                OwnBackup = answer != null && form.OwnBackup;
                 Close();
             });
             rootVisualElement.Add(form);

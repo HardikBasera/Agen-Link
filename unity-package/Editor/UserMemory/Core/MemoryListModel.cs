@@ -301,7 +301,7 @@ namespace AgenLink.UserMemory
         internal const string NoTitle = "(no title)";
 
         // The list.
-        internal const string NoMatch = "No note matches these words.";
+        internal const string NoMatch = "Nothing found in titles, summaries and tags.";
         internal const string NothingHere = "No notes here yet.";
         internal const string NothingToReview = "Nothing to review. Notes that an AI saves on its own show up here.";
         internal const string ReviewTip = "Notes an AI saved on its own. Check them, then press Looks right or delete them.";
@@ -344,6 +344,7 @@ namespace AgenLink.UserMemory
         internal const string LabelRelated = "Related";
         internal const string LabelVersions = "Earlier versions";
         internal const string WhenPrefix = "When: ";
+        internal const string IdPrefix = "Note id: ";
 
         // The edit form.
         internal const string NewNoteTitle = "New note";
@@ -365,6 +366,7 @@ namespace AgenLink.UserMemory
         internal const string ConfirmedDone = "Marked as right. It now counts like a note of your own.";
         internal const string ArchivedDone = "Archived. The AI no longer finds it.";
         internal const string RestoredDone = "Restored. The AI finds it again.";
+        internal const string CorrectFirst = "Edit the note first, then restore it.";
         internal const string RestoredUnconfirmedDone = "Restored. It is still unconfirmed. Press Looks right if it is correct.";
         internal const string DeletedDone = "Moved to the trash.";
         internal const string TrashRestoredDone = "Taken out of the trash.";
@@ -399,6 +401,8 @@ namespace AgenLink.UserMemory
         internal const string ExportPick = "Choose an empty folder for the readable copy";
         internal const string ExportWarning = "The copy is plain text that anyone can read, so keep it out of shared folders.";
         internal const string ExportGo = "Write the copy";
+        internal const string OwnBackup = "This is my own backup. Keep my approved and pinned notes as they are.";
+        internal const string NotOwnBackup = "Notes come in as unconfirmed. You can approve them one by one.";
         internal const string Passphrase = "Passphrase";
         internal const string PassphraseAgain = "Type it again";
         internal const string PassphraseDifferent = "The two passphrases are not the same.";
@@ -567,9 +571,9 @@ namespace AgenLink.UserMemory
         // ---- rows ---------------------------------------------------------------------------------------------------
 
         /// <summary>
-        /// The list under a chip. Without search words: newest change first. With search words: what the AI's own
-        /// search finds, in its order, kept to the chip. The archive and the trash, which that search never returns,
-        /// are looked through for the words as typed.
+        /// The list under a chip. Without search words: newest change first. With search words: first what the AI's own
+        /// search finds, in its order, then every other note that holds each typed word as typed, newest first. The AI's
+        /// search passes over everyday words and half-typed words, and never returns the archive or the trash.
         /// </summary>
         public static List<MemoryRow> Rows(MemorySnapshot snapshot, MemoryFilter filter, string query, SearchContext context, DateTime now)
         {
@@ -581,7 +585,7 @@ namespace AgenLink.UserMemory
             {
                 var trash = new List<MemoryTrashEntry>();
                 foreach (MemoryTrashEntry item in TrashOf(snapshot))
-                    if (item != null && (words.Length == 0 || Holds(words, item.Title, null, null))) trash.Add(item);
+                    if (item != null && (words.Length == 0 || Holds(words, item.Title, null, null, null, item.Type))) trash.Add(item);
                 trash.Sort((a, b) =>
                 {
                     int byTime = b.DeletedAt.CompareTo(a.DeletedAt);
@@ -592,6 +596,7 @@ namespace AgenLink.UserMemory
             }
 
             List<IndexEntry> entries = EntriesOf(snapshot);
+            var found = new HashSet<string>(StringComparer.Ordinal);
             if (words.Length > 0 && filter != MemoryFilter.Archived)
             {
                 List<IndexEntry> pool = entries;
@@ -602,15 +607,14 @@ namespace AgenLink.UserMemory
                         if (entry != null && entry.Status == NoteStatus.Candidate) pool.Add(entry);
                 }
                 foreach (SearchHit hit in SearchEngine.Search(pool, words, TypeOf(filter), SearchEngine.MaxLimit, context))
-                    rows.Add(Row(hit.Entry, snapshot));
-                return rows;
+                    if (found.Add(hit.Entry.Id)) rows.Add(Row(hit.Entry, snapshot));
             }
 
             var listed = new List<IndexEntry>();
             foreach (IndexEntry entry in entries)
             {
-                if (entry == null || !Matches(entry, filter)) continue;
-                if (words.Length > 0 && !Holds(words, entry.Title, entry.Summary, entry.Tags)) continue;
+                if (entry == null || !Matches(entry, filter) || (entry.Id != null && found.Contains(entry.Id))) continue;
+                if (words.Length > 0 && !Holds(words, entry.Title, entry.Summary, entry.Tags, entry.Triggers, entry.Type)) continue;
                 listed.Add(entry);
             }
             listed.Sort((a, b) =>
@@ -690,10 +694,10 @@ namespace AgenLink.UserMemory
             return when.Length == 0 ? TypeWord(item.Type) : TypeWord(item.Type) + Dot + "deleted " + when;
         }
 
-        /// <summary>True when every typed word occurs in the title, the summary or a tag, whatever the case.</summary>
-        private static bool Holds(string words, string title, string summary, List<string> tags)
+        /// <summary>True when every typed word is a part of the title, the summary, a tag, a trigger or the name of the type, whatever the case.</summary>
+        private static bool Holds(string words, string title, string summary, List<string> tags, List<string> triggers, string type)
         {
-            string text = (title ?? "") + "\n" + (summary ?? "") + "\n" + JoinList(tags);
+            string text = (title ?? "") + "\n" + (summary ?? "") + "\n" + JoinList(tags) + "\n" + JoinList(triggers) + "\n" + TypeName(type) + "\n" + TypeWord(type);
             foreach (string word in words.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
                 if (text.IndexOf(word, StringComparison.OrdinalIgnoreCase) < 0) return false;
             return true;
@@ -801,6 +805,8 @@ namespace AgenLink.UserMemory
                 if (archived) detail.Notices.Add(MemoryTexts.ArchivedNote);
                 if (note.Pinned && !archived) detail.Notices.Add(MemoryTexts.PinnedNote);
             }
+            if (note.Wrong > note.Helped)
+                detail.Notices.Add("An AI reported this note as wrong " + (note.Wrong == 1 ? "1 time." : Number(note.Wrong) + " times."));
 
             var self = new IndexEntry
             {
@@ -814,6 +820,7 @@ namespace AgenLink.UserMemory
                 if (archived)
                 {
                     detail.Actions.Add(MemoryActions.Restore);
+                    detail.Actions.Add(MemoryActions.Edit);   // a note that breaks the rules is corrected before it comes back
                 }
                 else
                 {
@@ -1001,6 +1008,19 @@ namespace AgenLink.UserMemory
         public static string RestoredStatus(Note note)
         {
             return note != null && note.Confirmed.HasValue ? NoteStatus.Active : NoteStatus.Candidate;
+        }
+
+        /// <summary>
+        /// May this archived note come back? Not when it breaks the rules for a note: a restored backup keeps such a note
+        /// in the archive, where no AI sees it, until the user has corrected it.
+        /// </summary>
+        public static MemoryEditResult BringBack(Note note)
+        {
+            if (note == null) return MemoryEditResult.Bad(MemoryTexts.NoteGone);
+            RuleResult safe = NoteRules.CheckSafe(note);
+            if (safe != null && safe.Ok) return new MemoryEditResult { Ok = true, Note = note };
+            string problem = safe == null || string.IsNullOrEmpty(safe.Problem) ? MemoryTexts.Problem : safe.Problem;
+            return MemoryEditResult.Bad(problem + " " + MemoryTexts.CorrectFirst);
         }
 
         /// <summary>What the tab says after Restore.</summary>
@@ -1298,7 +1318,8 @@ namespace AgenLink.UserMemory
         /// <summary>
         /// Puts what the form holds into a copy of the note and makes it ready to save: the note rules clean it and
         /// check the limits, then keys and passwords are cut out. The rules that keep an AI from planting instructions
-        /// are not applied: this is the user's own notebook. The opened note itself is never changed here.
+        /// hold here too: a note that breaks them would be refused later, when a backup is restored, so the user hears
+        /// it now, while the words can still be changed. The opened note itself is never changed here.
         /// With <paramref name="approvedAt"/> (the tab gives the time of the save) the note also counts as approved:
         /// words the user saved in the form are the user's own, so an unconfirmed note no longer waits for a review.
         /// </summary>
@@ -1360,6 +1381,8 @@ namespace AgenLink.UserMemory
             if (rules == null || !rules.Ok) return MemoryEditResult.Bad(Reword(rules == null ? null : rules.Problem));
             ScrubResult scrub = SecretScrubber.ScrubNote(note);
             if (scrub == null || scrub.Refuse) return MemoryEditResult.Bad(scrub == null ? SecretScrubber.CouldNotCheck : SecretScrubber.Describe(scrub));
+            RuleResult safe = NoteRules.CheckSafe(note);   // last, on the very text that would be stored
+            if (safe == null || !safe.Ok) return MemoryEditResult.Bad(safe == null ? null : safe.Problem);
             return new MemoryEditResult { Ok = true, Note = note, Notice = SecretScrubber.Describe(scrub) };
         }
 
@@ -1420,16 +1443,25 @@ namespace AgenLink.UserMemory
             return (notes == 1 ? "1 note went" : Number(notes) + " notes went") + " into the backup" + size + ". Keep the file and its passphrase in a safe place.";
         }
 
-        public static string RestoreDone(int added, int updated, int skipped, int refused)
+        /// <summary>
+        /// What a restore did. <paramref name="unconfirmed"/> of the added and updated notes wait for the user's
+        /// approval; <paramref name="setAside"/> notes of the user's own backup broke the rules and went to the archive.
+        /// </summary>
+        public static string RestoreDone(int added, int updated, int skipped, int refused, int unconfirmed = 0, int setAside = 0)
         {
-            if (added <= 0 && updated <= 0 && skipped <= 0 && refused <= 0) return "The backup held no notes.";
+            if (added <= 0 && updated <= 0 && skipped <= 0 && refused <= 0 && setAside <= 0) return "The backup held no notes.";
             string already = skipped == 1 ? "1 was already here." : Number(skipped) + " were already here.";
-            if (added <= 0 && updated <= 0 && refused <= 0) return "Nothing new: " + already;
+            if (added <= 0 && updated <= 0 && refused <= 0 && setAside <= 0) return "Nothing new: " + already;
             var parts = new List<string>();
             if (added > 0) parts.Add(added == 1 ? "1 note added." : Number(added) + " notes added.");
             if (updated > 0) parts.Add(Number(updated) + " updated.");
             if (skipped > 0) parts.Add(already);
             if (refused > 0) parts.Add(refused == 1 ? "1 was refused because it broke the rules for a note." : Number(refused) + " were refused because they broke the rules for a note.");
+            if (unconfirmed > 0) parts.Add(Number(unconfirmed) + " came in unconfirmed. Approve " + (unconfirmed == 1 ? "it" : "them") + " under To review.");
+            if (setAside > 0)
+                parts.Add(setAside == 1
+                    ? "1 was set aside in the archive because it broke the rules for a note. Correct it there before you restore it."
+                    : Number(setAside) + " were set aside in the archive because they broke the rules for a note. Correct them there before you restore them.");
             return string.Join(" ", parts);
         }
 

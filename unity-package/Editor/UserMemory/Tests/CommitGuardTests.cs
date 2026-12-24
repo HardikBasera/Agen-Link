@@ -311,4 +311,18 @@ public class CommitGuardTests
         StringAssert.Contains("Push anyway?", _questions[0], "It asks about the push");
         Assert.IsNotNull(stopped, "Cancel stops the push");
     }
+
+    // ---- linking an existing repository makes the first commit too ----
+
+    [Test]
+    public void Linking_SaysSoWhenTheUserStoppedTheFirstCommit()
+    {
+        string plain = GitIntegration.LinkMessage(GitIntegration.LinkOutcome.LinkedClean, null);
+        StringAssert.StartsWith("Linked.", plain, "Without a stopped commit the message is the usual one");
+
+        const string stopped = "Cancelled. Nothing was committed. Text from your private memory is in: Notes.md.";
+        string told = GitIntegration.LinkMessage(GitIntegration.LinkOutcome.LinkedClean, stopped);
+        StringAssert.StartsWith(plain, told, "The link itself still worked");
+        StringAssert.EndsWith(stopped, told, "The user reads that the first commit was not made, and why");
+    }
 }

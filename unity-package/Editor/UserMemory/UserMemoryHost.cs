@@ -214,7 +214,7 @@ namespace AgenLink.UserMemory
             try
             {
                 // The switch first: it must hold even when something further down fails.
-                mode = MemorySettings.EffectiveMode;
+                mode = MemorySettings.OwnMode;
                 modeKnown = true;
 
                 string folder = ProjectFolder();
@@ -270,7 +270,7 @@ namespace AgenLink.UserMemory
                 Load();
                 string folder = BridgeFolder();
                 // Never a relative path: that would put the token into the working folder, which is the project.
-                if (string.IsNullOrEmpty(folder) || !Path.IsPathRooted(folder)) throw new InvalidOperationException("no folder");
+                if (!MemoryFiles.IsFullPath(folder)) throw new InvalidOperationException("no folder");
                 string file = Path.Combine(folder, "port-" + port.ToString(CultureInfo.InvariantCulture) + ".token");
                 string old = _tokenFile;
                 if (old != null && !string.Equals(old, file, StringComparison.OrdinalIgnoreCase)) TryDelete(old);
@@ -479,7 +479,7 @@ namespace AgenLink.UserMemory
 
                 string root = Root();
                 // A path that is not a full one would be taken from the working folder, which is the project.
-                if (string.IsNullOrEmpty(root) || !Path.IsPathRooted(root))
+                if (!MemoryFiles.IsFullPath(root))
                 {
                     _problem = NoFolderSentence;
                     return false;
@@ -501,7 +501,12 @@ namespace AgenLink.UserMemory
                 var store = new MemoryStore(root, protector, Now);
                 _store = store;
                 _root = root;
-                _service = new MemoryService(store, CurrentContext, Now);
+                var service = new MemoryService(store, CurrentContext, Now);
+                // It is a new service, but not a new Editor session: it gets back the ids handed out before the reload.
+                string[] before;
+                lock (IdsGate) before = KeptIds.ToArray();
+                service.RestoreRecalledIds(before);
+                _service = service;   // only now, so no request meets a service that does not know them
                 EmptyTrashOnce(store);
                 return true;
             }

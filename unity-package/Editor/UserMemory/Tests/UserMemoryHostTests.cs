@@ -525,6 +525,33 @@ public class UserMemoryHostTests
     }
 
     [Test]
+    public void Switch_ThisEditorNeverRemovesTheOffFlagOfAnotherEditorByItself()
+    {
+        string id = Save("Prefer composition over deep inheritance trees");
+        string offFlag = Path.Combine(_root, "off.flag");
+        File.WriteAllBytes(offFlag, new byte[0]);   // switched off in another open Editor; this one still has "on" in its settings
+
+        Reload();   // a script change in THIS Editor
+        Assert.IsTrue(File.Exists(offFlag), "A script reload here does not switch the memory on again");
+        StringAssert.Contains("switched off", (string)RecallById(id)["data"]["text"], "It is still off");
+        MemorySettings.ProjectMode = "use";
+        Assert.IsTrue(File.Exists(offFlag), "Nor does changing what this project may do");
+        MemorySettings.ProjectMode = "learn";
+
+        Assert.IsFalse(MemorySettings.Enabled, "The switch the user sees here says off, as the memory is");
+        Assert.AreEqual("off", MemorySettings.EffectiveMode, "So does the mode");
+        Assert.AreEqual("", MemorySettings.Instructions, "An AI started now is not told about a memory it cannot use");
+
+        File.Delete(offFlag);   // switched on again over there
+        StringAssert.Contains("composition", (string)RecallById(id)["data"]["text"], "It works here again at once, without a reload");
+
+        File.WriteAllBytes(offFlag, new byte[0]);
+        MemorySettings.Enabled = true;   // the user switches it on in THIS Editor
+        Assert.IsFalse(File.Exists(offFlag), "The user's own click does remove the flag");
+        Assert.IsTrue(MemorySettings.Enabled, "The memory is on");
+    }
+
+    [Test]
     public void Switch_TheProjectsModeFileIsReadFreshToo()
     {
         string id = Save("Pool bullets instead of instantiating them");
@@ -588,6 +615,8 @@ public class UserMemoryHostTests
         File.WriteAllBytes(Path.Combine(_root, "off.flag"), new byte[0]);
         Assert.AreEqual("off", MemorySettings.ModeFromFiles(_root, key), "The flag for the whole memory comes first");
         Assert.AreEqual("off", MemorySettings.ModeFromFiles(null, key), "No folder to look in counts as off");
+        Assert.AreEqual("off", MemorySettings.ModeFromFiles("C:agenlink-memory", key), "A folder that depends on the current folder of a drive counts as off");
+        Assert.AreEqual("off", MemorySettings.ModeFromFiles("\\agenlink-memory", key), "So does one that depends on the current drive");
         Assert.AreEqual("off", MemorySettings.ModeFromFiles(_root, "..\\..\\elsewhere"), "A key that is not a plain name counts as off");
     }
 
@@ -737,6 +766,75 @@ public class UserMemoryHostTests
         {
             CommitGuard.Ask = savedAsk;
         }
+    }
+
+    [Test]
+    public void RecalledIds_AreGivenBackToTheServiceAfterAScriptReload()
+    {
+        string first = Save("Keep save data in one versioned file");
+        string second = Save("Give every pooled object a reset method");
+        RecallById(first);
+        RecallById(second);
+        Reload();
+
+        Assert.IsNotNull(UserMemoryHost.Service, "The first use after the reload builds a new service");
+        CollectionAssert.AreEqual(new[] { first, second }, UserMemoryHost.Service.RecalledIds,
+            "The new service knows what the one before the reload gave out, oldest first");
+        CollectionAssert.AreEqual(new[] { first, second }, UserMemoryHost.RecalledIds, "Each id is listed once");
+    }
+
+    [Test]
+    public void CommitGuard_ReadsNoNoteWhileAnotherEditorSwitchedTheMemoryOff()
+    {
+        string id = Save("Expose tunable values as private serialized fields");
+        RecallById(id);
+        int gitCalls = 0;
+        Func<Action<TextReader>, bool> git = read => { gitCalls++; read(new StringReader("")); return true; };
+
+        string offFlag = Path.Combine(_root, "off.flag");
+        File.WriteAllBytes(offFlag, new byte[0]);
+        Assert.IsNull(CommitGuard.Check(false, git), "The commit goes on");
+        Assert.AreEqual(0, gitCalls, "Off means off: no note is read and git is not asked");
+
+        File.Delete(offFlag);
+        Assert.IsNull(CommitGuard.Check(false, git), "Nothing private is in this commit");
+        Assert.AreEqual(1, gitCalls, "Switched on again, the guard looks");
+    }
+
+    // ---- the rules the user pinned ----
+
+    [Test]
+    public void Pinned_ASessionThatNamesItselfHearsEachRuleOnce()
+    {
+        const string rule = "Never rename a serialized field without the old name attribute";
+        Note note = UserMemoryHost.Store.Read(Save(rule));
+        note.Pinned = true;
+        note.Status = NoteStatus.Active;
+        UserMemoryHost.Store.Save(note, "user");   // the user approves and pins it in the Memory tab
+
+        // Told when it starts: its first lookup leaves the rule out.
+        Assert.AreEqual(1, Rules("s9"), "A session is told the pinned rule when it starts");
+        StringAssert.DoesNotContain(rule, LookUpSomethingElse("s9"), "Its first lookup does not repeat it");
+
+        // Told with its first lookup: asking for the pinned rules afterwards gives nothing.
+        StringAssert.Contains(rule, LookUpSomethingElse("s10"), "A session that was not told yet hears it with its first lookup");
+        Assert.AreEqual(0, Rules("s10"), "And is not told again");
+    }
+
+    private int Rules(string session)
+    {
+        var p = new JObject();
+        p["session"] = session;
+        return ((JArray)Ask("memory_pinned", p)["data"]["rules"]).Count;
+    }
+
+    private string LookUpSomethingElse(string session)
+    {
+        var p = new JObject();
+        p["query"] = "volumetric clouds raymarching";
+        p["session"] = session;
+        p["sessionChars"] = 0;
+        return (string)Ask("memory_recall", p)["data"]["text"];
     }
 
     // ---- the trash is emptied once per Editor session ----
@@ -946,6 +1044,20 @@ public class UserMemoryHostTests
         Assert.AreEqual(UserMemoryHost.NoFolderSentence, UserMemoryHost.Problem, "The reason is a plain sentence");
         JObject answer = Ask("memory_remember", SaveRequest("Never used"));
         Assert.AreEqual(UserMemoryHost.NoFolderSentence, (string)answer["error"], "The AI is told why");
+    }
+
+    [TestCase("C:agenlink-memory-test")]    // completed from the current folder of drive C
+    [TestCase("\\agenlink-memory-test")]    // completed from the current drive
+    public void Root_ThatDependsOnTheCurrentFolderIsRefused(string root)
+    {
+        UserMemoryHost.Forget();
+        UserMemoryHost.Root = () => root;
+        UserMemoryHost.OnBridgeListening(Port);
+
+        Assert.AreEqual(UserMemoryHost.NoFolderSentence, UserMemoryHost.Problem, "Only a path that says by itself where it is counts");
+        Assert.IsNull(UserMemoryHost.Store, "No store is built there");
+        MemorySettings.Enabled = false;
+        Assert.IsFalse(Directory.Exists(Path.GetFullPath(root)), "Not even a switch file is written there");
     }
 
     [Test]

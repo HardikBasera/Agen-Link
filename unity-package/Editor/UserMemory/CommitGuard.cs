@@ -47,7 +47,7 @@ namespace AgenLink.UserMemory
         /// </summary>
         internal static Func<IList<string>, List<KeyValuePair<string, string>>> ReadNotes = ids =>
         {
-            MemoryContext context = UserMemoryHost.Context;
+            MemoryContext context = UserMemoryHost.ContextNow();   // with the switch files: another Editor may have switched it off
             if (context == null || context.Mode == MemorySettings.Off) return null;
             MemoryStore store = UserMemoryHost.Store;
             if (store == null || store.State != StoreState.Ready) return null;

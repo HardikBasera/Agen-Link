@@ -316,7 +316,14 @@ namespace AgenLink
             RunBg(() =>
             {
                 string root = ConfigBuilder.ProjectRoot();
-                if (!IsGitRepo()) InitRepo(branch);
+                // The user may stop the first commit (the private memory check asked). Linking uploads nothing, so it
+                // goes on, and the message says that the commit was not made.
+                string stopped = null;
+                if (!IsGitRepo())
+                {
+                    var init = InitRepo(branch);
+                    if (init.cancelled) stopped = init.stderr;
+                }
                 int slash = nameWithOwner.IndexOf('/');
                 string owner = slash > 0 ? nameWithOwner.Substring(0, slash) : "";
                 string repo = slash > 0 ? nameWithOwner.Substring(slash + 1) : nameWithOwner;
@@ -338,20 +345,26 @@ namespace AgenLink
                     else if (!remoteIsAncestor && !localIsAncestor) o = LinkOutcome.LinkedDiverged;
                     else o = LinkOutcome.LinkedClean;
                 }
-                return new Result { ok = true, stdout = o.ToString() };
+                return new Result { ok = true, stdout = o.ToString(), stderr = stopped };
             }, r =>
             {
                 LinkOutcome oc; Enum.TryParse(r.stdout, out oc);
-                string msg = oc switch
-                {
-                    LinkOutcome.LinkedClean => "Linked. origin set; histories compatible.",
-                    LinkOutcome.LinkedRemoteAhead => "Linked. Remote has commits you don't — pull before pushing.",
-                    LinkOutcome.LinkedLocalAhead => "Linked. You have local commits to push.",
-                    LinkOutcome.LinkedDiverged => "Linked, but local and remote have DIVERGED. Reconcile manually (pull/rebase) before pushing — no auto-merge performed.",
-                    _ => "Link failed.",
-                };
-                done(new LinkResult { outcome = oc, message = msg });
+                done(new LinkResult { outcome = oc, message = LinkMessage(oc, r.ok ? r.stderr : null) });
             });
+        }
+
+        /// <param name="stopped">What to say about a first commit the user stopped, or null.</param>
+        internal static string LinkMessage(LinkOutcome outcome, string stopped)
+        {
+            string msg = outcome switch
+            {
+                LinkOutcome.LinkedClean => "Linked. origin set; histories compatible.",
+                LinkOutcome.LinkedRemoteAhead => "Linked. Remote has commits you don't — pull before pushing.",
+                LinkOutcome.LinkedLocalAhead => "Linked. You have local commits to push.",
+                LinkOutcome.LinkedDiverged => "Linked, but local and remote have DIVERGED. Reconcile manually (pull/rebase) before pushing — no auto-merge performed.",
+                _ => "Link failed.",
+            };
+            return string.IsNullOrEmpty(stopped) ? msg : msg + " " + stopped;
         }
 
         // ----- gh accounts -----

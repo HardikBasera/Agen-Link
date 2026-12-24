@@ -374,6 +374,74 @@ public partial class MemoryServiceTests
             _service.Recall(new RecallRequest { Type = "technique", Session = "s4" }).Text, "and when a type has no notes");
     }
 
+    // ---- a question about the user's own ways ----------------------------------------------------------------------------
+
+    /// <summary>A lookup of a session that has read from the memory before, so no rules ride on it.</summary>
+    private ServiceReply Later(string session, string query, string type = null, int limit = 0)
+    {
+        return _service.Recall(new RecallRequest { Query = query, Type = type, Limit = limit, Session = session, SessionChars = 700 });
+    }
+
+    [Test]
+    public void Ways_StandBelowWhatReallyMatches()
+    {
+        Note imported = SeedUnconfirmed(NoteTypes.Style, "Regions in long files", "", "", n => n.Source = NoteSource.Import);
+        Note guessed = SeedUnconfirmed(NoteTypes.Style, "Prefer small classes");
+        Note said = SeedUnconfirmed(NoteTypes.Style, "Braces around every body", "", "", n => n.Source = NoteSource.User);
+        Note approved = Seed(NoteTypes.Style, "Comments in plain English");
+        Seed(NoteTypes.Workflow, "Show a plan first");
+        Seed(NoteTypes.Style, "A style that was put away", "", "", n => n.Status = NoteStatus.Archived);
+        Note coin = Seed(NoteTypes.Technique, "Coin pickup with a trigger collider", "coins and other pickups", "Set isTrigger and use OnTriggerEnter.");
+
+        ServiceReply one = Later("s1", "coin pickup, C# style");
+        CollectionAssert.AreEqual(new[] { coin.Id, approved.Id, said.Id, guessed.Id }, one.Ids, "at most three; what the user said before what an AI concluded, somebody else's notes last");
+        StringAssert.Contains("\nSet isTrigger and use OnTriggerEnter.\n\n[" + approved.Id + "] style" + Dot + "Comments in plain English\n[" + said.Id + "] style" + Dot + "Braces around every body (unconfirmed)\n",
+            one.Text, "the one real match in full, the others as cards");
+        StringAssert.EndsWith("\nRead one in full: agen_recall with ids.", one.Text);
+        CollectionAssert.AreEqual(new[] { coin.Body }, one.Bodies);
+        CollectionAssert.IsSubsetOf(one.Ids, _service.RecalledIds);
+        Assert.AreEqual(1, Uses(coin.Id));
+        Assert.AreEqual(0, Uses(approved.Id), "a card is not a read");
+
+        CollectionAssert.AreEqual(new[] { coin.Id }, Later("s2", "coin pickup with a trigger collider").Ids, "without such a word nothing is added");
+
+        Note magnet = Seed(NoteTypes.Technique, "Coin pickup magnet", "pull pickups to the player", "Lerp towards the player.");
+        ServiceReply two = Later("s3", "coin pickup, C# style", null, 3);
+        CollectionAssert.AreEquivalent(new[] { coin.Id, magnet.Id }, two.Ids.GetRange(0, 2));
+        CollectionAssert.AreEqual(new[] { approved.Id }, two.Ids.GetRange(2, two.Ids.Count - 2), "the real matches come first, and the limit holds");
+        Assert.AreEqual(MemoryService.NoMatch, Later("s4", Nothing + ", naming", NoteTypes.Mistake).Text, "another type was asked for");
+        CollectionAssert.AreEqual(new[] { imported.Id }, Later("s1", Nothing + ", naming").Ids, "the next ones when the same session asks again");
+    }
+
+    [Test]
+    public void Ways_AreNotToldTwiceInASession()
+    {
+        var styles = new List<Note>();
+        for (int i = 1; i <= 9; i++) styles.Add(Seed(NoteTypes.Style, "Style rule " + i + ".", "", "It has a text."));
+        Note plan = Seed(NoteTypes.Workflow, "Show a plan first", "", "Then wait for a yes.");
+
+        // The first answer tells five of them as rules; the question asks for style, so three more come as cards.
+        ServiceReply first = _service.Recall(new RecallRequest { Query = Nothing + ", C# style", Session = "s1" });
+        CollectionAssert.AreEqual(new[] { styles[4].Id, styles[3].Id, styles[2].Id, plan.Id, styles[8].Id, styles[7].Id, styles[6].Id, styles[5].Id }, first.Ids);
+        foreach (string id in first.Ids) Assert.AreEqual(1, CountOf(first.Text, "[" + id + "]"), "no note stands in one answer twice");
+
+        ServiceReply second = _service.Recall(new RecallRequest { Query = Nothing + ", naming", Session = "s1" });
+        CollectionAssert.AreEqual(new[] { styles[1].Id, styles[0].Id }, second.Ids);
+
+        ServiceReply third = _service.Recall(new RecallRequest { Query = Nothing + ", formatting", Session = "s1" });
+        Assert.AreEqual(NothingElse, third.Text, "this session knows all of them, so 'No notes match' would not be true");
+        Assert.AreEqual(0, third.Chars);
+
+        ServiceReply habits = _service.Recall(new RecallRequest { Query = Nothing + ", habits", Session = "s1" });
+        Assert.AreEqual(NothingElse, habits.Text, "the plan was told with the first answer");
+        Assert.AreEqual(MemoryService.NoMatch, _service.Recall(new RecallRequest { Query = Nothing, Session = "s1" }).Text);
+
+        // Exactly one: in full, like any single match.
+        ServiceReply alone = Later("s2", Nothing + ", workflow");
+        StringAssert.StartsWith(MemoryService.Header + "\n[" + plan.Id + "] workflow" + Dot + "Show a plan first\nThen wait for a yes.", alone.Text);
+        Assert.AreEqual(2, Uses(plan.Id), "told as a rule once, and now read in full");
+    }
+
     // ---- what was told counts as read -----------------------------------------------------------------------------------
 
     [Test]

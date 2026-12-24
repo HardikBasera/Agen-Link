@@ -44,7 +44,10 @@ namespace AgenLink.UserMemory
     ///   4. it holds three or more telling words anywhere, also only in its body, and they are most of what the
     ///      question says, or
     ///   5. the question has no telling word at all and the title holds every one of its three or more plain words
-    ///      ("Start is not called").
+    ///      ("Start is not called"), or
+    ///   6. it is a style or workflow note, and an item of the question (its parts between commas) says nothing but one of
+    ///      its tags: "coin pickup, score, C# script" shares only that with a rule for all C# scripts. As a word inside
+    ///      a sentence a tag is not enough: it often means something else there ("server side rendering").
     /// One or two words that only a body holds are never enough, and neither is a trigger that fits any text
     /// ("error", "not found").
     ///
@@ -108,6 +111,18 @@ namespace AgenLink.UserMemory
         private static readonly HashSet<string> CompilerWords = AsSearchWords(
             "system", "reference", "namespace", "type", "assembly", "directive", "missing", "ambiguous");
 
+        /// <summary>
+        /// Words with which a question asks for the user's own ways. They count only as they are written here: a question
+        /// with "format" or "name" is about something else.
+        /// </summary>
+        private static readonly HashSet<string> StyleWords = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "style", "styles", "convention", "conventions", "preference", "preferences", "naming", "formatting",
+        };
+        private static readonly HashSet<string> WorkflowWords = new HashSet<string>(StringComparer.Ordinal) { "workflow", "workflows", "habit", "habits" };
+        private static readonly string[] HowILike = { "how", "i", "like" };
+        private static readonly char[] ItemEnds = { ',', ';', '\n' };
+
         /// <summary>The words as they are listed and as the tokenizer folds them, so that "called" and "call" are both known.</summary>
         private static HashSet<string> AsSearchWords(params string[] words)
         {
@@ -121,6 +136,22 @@ namespace AgenLink.UserMemory
         }
 
         // ---- search -------------------------------------------------------------------------------------------------
+
+        /// <summary>
+        /// The types of notes a question asks for by the name of their kind: style for "naming" or "how I like it",
+        /// workflow for "habits". Such a note answers the question although it seldom shares another word with it.
+        /// </summary>
+        public static List<string> WaysAskedFor(string query)
+        {
+            var types = new List<string>();
+            if (string.IsNullOrEmpty(query)) return types;
+            string[] words = Tokenizer.Words(StartOf(query));
+            var places = new WordPlaces();
+            places.Add(words);
+            if (places.Holds(HowILike) || Array.Exists(words, word => StyleWords.Contains(word))) types.Add(NoteTypes.Style);
+            if (Array.Exists(words, word => WorkflowWords.Contains(word))) types.Add(NoteTypes.Workflow);
+            return types;
+        }
 
         /// <summary>
         /// The notes that answer the question, best first; notes with the same score go by id. Archived notes are never
@@ -206,6 +237,7 @@ namespace AgenLink.UserMemory
 
             // Second pass: score, floor, adjustment.
             WordPlaces places = null;
+            HashSet<string> items = null;
             foreach (Candidate candidate in candidates)
             {
                 double text = 0, head = 0, body = 0;
@@ -243,6 +275,11 @@ namespace AgenLink.UserMemory
                         places.Add(Tokenizer.Words(query));
                     }
                     if (HoldsATriggerOf(candidate.Prepared, places)) rule = 1;
+                }
+                if (rule == 0 && candidate.Prepared.Subjects.Length > 0 && (candidate.Entry.Type == NoteTypes.Style || candidate.Entry.Type == NoteTypes.Workflow))
+                {
+                    if (items == null) items = ItemsOf(query);
+                    if (Array.Exists(candidate.Prepared.Subjects, items.Contains)) rule = 6;
                 }
                 if (explain != null)
                     explain.Add(candidate.Entry.Id + ": rule " + rule + ", head " + Number(head) + " in " + headWords + ", body " + Number(body) + " in " + bodyWords
@@ -620,6 +657,33 @@ namespace AgenLink.UserMemory
             return false;
         }
 
+        /// <summary>What each item of a question is about: "coin pickup, C# script" has the items "coin pickup" and "csharp".</summary>
+        private static HashSet<string> ItemsOf(string question)
+        {
+            var items = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string part in question.Split(ItemEnds))
+            {
+                string subject = SubjectOf(part);
+                if (subject.Length > 0) items.Add(subject);
+            }
+            return items;
+        }
+
+        /// <summary>The telling words of a text, each once and in a fixed order. Empty when it only has words that fit any note.</summary>
+        private static string SubjectOf(string text)
+        {
+            var words = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (string word in Tokenizer.Tokens(text))
+                if (!Ordinary.Contains(word)) words.Add(word);
+            return string.Join(" ", words);
+        }
+
+        /// <summary>The note rules write the tag C# as "c"; a question about C# holds the word csharp.</summary>
+        private static string TagText(string tag)
+        {
+            return tag == "c" ? "csharp" : tag;
+        }
+
         /// <summary>
         /// Where each word stands in one or more texts, so that a run of words is found without reading a text again for
         /// every trigger of every note.
@@ -784,6 +848,8 @@ namespace AgenLink.UserMemory
             public readonly string[][] TriggerWords;
             public readonly string[] TriggerTexts;
             public readonly bool[] TriggerIsCode;
+            /// <summary>What each tag says, as <see cref="SubjectOf"/> gives it. A tag that fits any note ("unity", "script") is not here.</summary>
+            public readonly string[] Subjects;
             /// <summary>The scope words as they were written, lower case.</summary>
             public readonly string[] Scope;
             /// <summary>The search words of the title alone.</summary>
@@ -819,8 +885,15 @@ namespace AgenLink.UserMemory
                 Head.UnionWith(summary);
                 NormalTitle = string.Join(" ", Tokenizer.Words(entry.Title));
 
+                var subjects = new List<string>();
                 if (entry.Tags != null)
-                    foreach (string tag in entry.Tags) Add(Tokenizer.Tokens(tag), TagWeight, true);
+                    foreach (string tag in entry.Tags)
+                    {
+                        Add(Tokenizer.Tokens(TagText(tag)), TagWeight, true);
+                        string subject = SubjectOf(TagText(tag));
+                        if (subject.Length > 0) subjects.Add(subject);
+                    }
+                Subjects = subjects.ToArray();
 
                 var triggerWords = new List<string[]>();
                 var triggerTexts = new List<string>();

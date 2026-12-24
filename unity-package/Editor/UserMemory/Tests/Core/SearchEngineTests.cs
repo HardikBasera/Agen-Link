@@ -53,6 +53,51 @@ public class SearchEngineTests
         return SearchEngine.Search(notes, query, null, 5, context);
     }
 
+    // ---- the user's own ways ----------------------------------------------------------------------------------------
+
+    [TestCase("coin pickup script, score, C# style, collision trigger", "style")]
+    [TestCase("Naming conventions for prefabs", "style")]
+    [TestCase("any preferences for formatting?", "style")]
+    [TestCase("build a menu HOW I LIKE it", "style")]
+    [TestCase("my usual workflow", "workflow")]
+    [TestCase("work habits and code styles", "style,workflow")]
+    [TestCase("a preference, a convention", "style")]
+    [TestCase("format a number in the score label", "")]
+    [TestCase("the name of the scene is empty", "")]
+    [TestCase("GUIStyle font size", "")]
+    [TestCase("I like how it looks, how do I like it more", "")]
+    [TestCase("coin pickup, collision trigger", "")]
+    [TestCase("", "")]
+    [TestCase(null, "")]
+    public void Ways_AQuestionNamesTheKindOfNoteItWants(string question, string types)
+    {
+        Assert.AreEqual(types, string.Join(",", SearchEngine.WaysAskedFor(question).ToArray()));
+    }
+
+    [Test]
+    public void Ways_AnItemOfTheQuestionThatIsATagIsEvidence()
+    {
+        List<IndexEntry> notes = With(
+            E("style", "Braces around every body", type: NoteTypes.Style, tags: "csharp"),
+            E("by-rule", "Methods stay short", type: NoteTypes.Style, tags: NoteRules.NormalizeTag("C#")),   // written as "c"
+            E("async", "Prefer one long fade to many short ones", type: NoteTypes.Workflow, tags: "coroutines"),
+            E("lesson", "Structs are copied", type: NoteTypes.Mistake, tags: "csharp"),
+            E("common", "Ask before a new package", type: NoteTypes.Workflow, tags: "script|unity|game"));
+
+        Assert.AreEqual("by-rule,style", Sorted(Find(notes, "coin pickup, score, C# script, collision trigger, unity game")),
+            "a rule for all scripts shares nothing else with a task; a lesson needs more than one of six words, and a tag that fits any note is no evidence");
+        Assert.AreEqual("async", Sorted(Find(notes, "enemy waves, coroutine, boss door, difficulty curve, lives")), "in another form of the word");
+        Assert.AreEqual("", Sorted(Find(notes, "enemy waves, coroutine scheduler, boss door, difficulty curve, lives")), "the item says more than the tag");
+        Assert.AreEqual("", Sorted(Find(notes, "Port a web server with five tables and a login page from Java to C#")), "a word inside a sentence may mean something else");
+    }
+
+    private static string Sorted(List<SearchHit> hits)
+    {
+        List<string> ids = hits.ConvertAll(hit => hit.Entry.Id);
+        ids.Sort(string.CompareOrdinal);
+        return string.Join(",", ids.ToArray());
+    }
+
     // ---- ranking by field -------------------------------------------------------------------------------------------
 
     [Test]

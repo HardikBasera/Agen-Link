@@ -145,6 +145,8 @@ namespace AgenLink.UserMemory
         internal const int MaxSessions = 64, MaxRecalledIds = 4000;
         /// <summary>What rides on a first lookup beside the pinned rules: how many other rules, how many notes nobody approved yet, and how many characters all of it may take.</summary>
         internal const int MaxStanding = 5, MaxUnapproved = 3, MaxStandingChars = 1600;
+        /// <summary>How many style and workflow notes a question gets that only asks for them by the name of their kind.</summary>
+        internal const int MaxWays = 3;
         internal const string ReadInFull = "Read one in full: agen_recall with ids.";
         internal const string SearchWithWords = "Search with a few words about your task.";
         internal const string PinnedStart = "Rules this user pinned:";
@@ -406,14 +408,21 @@ namespace AgenLink.UserMemory
                     }
                     int room = full - prefix.Length - (block.Length > 0 ? block.Length + 2 : 0);
 
+                    bool known = false;
                     if (!understood) found = Found.Sentence(UnknownType, false);
                     else if (asked != null) found = ByIds(asked, entries, actor, budgetLeft, room);
-                    else if (hits != null) found = ByQuery(hits, limit, beside, entries, actor, budgetLeft, room);
+                    else if (hits != null)
+                    {
+                        List<IndexEntry> ways = Ways(request.Query, type, hits, beside, session, entries, actor, out known);
+                        found = ByQuery(hits, ways, limit, beside, entries, actor, budgetLeft, room);
+                        foreach (IndexEntry way in ways)
+                            if (found.Ids.Contains(way.Id)) session.Heard.Add(way.Id);
+                    }
                     else if (hasType) found = ByType(type, limit, entries, session, beside, actor, budgetLeft, room);
                     else found = Overview(entries);
 
                     // Rules above the sentence that ends the matter, but below a result: what was asked for comes first.
-                    string result = Cut(found.Empty && beside.Count > 0 ? NothingElse : found.Text, room);
+                    string result = Cut(found.Empty && (beside.Count > 0 || known) ? NothingElse : found.Text, room);
                     text = prefix + (block.Length == 0 ? result : found.Empty ? block + "\n\n" + result : result + "\n\n" + block);
                     fromMemory = found.FromMemory || above.Count > 0 || rules.Count > 0;
                     session.Pinned.UnionWith(above); // what stands in the prefix has been told as a rule
@@ -620,13 +629,18 @@ namespace AgenLink.UserMemory
             });
         }
 
-        /// <summary>What the user said comes before what an AI concluded; of two equals the newer one.</summary>
+        /// <summary>What the user said comes before what an AI concluded, and notes out of somebody else's backup come last; of two equals the newer one.</summary>
         private static int SaidFirst(IndexEntry a, IndexEntry b)
         {
-            bool concludedA = a.Source == NoteSource.Agent, concludedB = b.Source == NoteSource.Agent;
-            if (concludedA != concludedB) return concludedA ? 1 : -1;
+            int bySource = Distance(a.Source).CompareTo(Distance(b.Source));
+            if (bySource != 0) return bySource;
             int byAge = b.Updated.CompareTo(a.Updated);
             return byAge != 0 ? byAge : string.CompareOrdinal(a.Id, b.Id);
+        }
+
+        private static int Distance(string source)
+        {
+            return source == NoteSource.Import ? 2 : source == NoteSource.Agent ? 1 : 0;
         }
 
         /// <summary>The note that helped more often than it was wrong comes first; of two equals the newer one.</summary>
@@ -721,21 +735,63 @@ namespace AgenLink.UserMemory
             return hits;
         }
 
-        /// <summary>One line for each hit, or the note in full when there is exactly one. What stands beside the result as a rule is not named again.</summary>
-        private Found ByQuery(List<IndexEntry> hits, int limit, ICollection<string> beside, IReadOnlyList<IndexEntry> entries, string actor, bool budgetLeft, int room)
+        /// <summary>
+        /// The style and workflow notes a question asks for by the name of their kind ("C# style", "my habits"). They match
+        /// although no other word is shared, but stand below the real matches. At most <see cref="MaxWays"/>: approved ones
+        /// first, then the others, and none that this answer or an earlier one has told the session.
+        /// </summary>
+        /// <param name="known">True when the session has been told at least one such note already.</param>
+        private List<IndexEntry> Ways(string query, string type, List<IndexEntry> hits, ICollection<string> beside, Session session, IReadOnlyList<IndexEntry> entries, string actor, out bool known)
         {
-            List<IndexEntry> shown = hits.Count == 1 ? hits : hits.FindAll(hit => !beside.Contains(hit.Id));
+            known = false;
+            var ways = new List<IndexEntry>();
+            List<string> types = SearchEngine.WaysAskedFor(query);
+            if (type.Length > 0) types.RemoveAll(other => other != type);
+            if (types.Count == 0) return ways;
+
+            var approved = new List<IndexEntry>();
+            var waiting = new List<IndexEntry>();
+            for (int e = 0; e < entries.Count; e++)
+            {
+                IndexEntry entry = entries[e];
+                if (entry == null || entry.Id == null || entry.Status == NoteStatus.Archived || !types.Contains(entry.Type)) continue;
+                if (hits.Exists(hit => hit.Id == entry.Id)) continue;
+                if (beside.Contains(entry.Id) || session.Heard.Contains(entry.Id) || session.Pinned.Contains(entry.Id)) known = true;
+                else if (entry.Status == NoteStatus.Active) approved.Add(entry);
+                else waiting.Add(entry);
+            }
+            LastUsedFirst(approved);
+            waiting.Sort(SaidFirst);
+            approved.AddRange(waiting);
+            for (int i = 0; i < approved.Count && ways.Count < MaxWays; i++)
+            {
+                IndexEntry entry = Shown(approved[i], actor);
+                if (entry != null) ways.Add(entry);
+            }
+            return ways;
+        }
+
+        /// <summary>
+        /// One line for each hit, or the note in full when there is exactly one. Below them the <paramref name="ways"/>, as
+        /// far as the limit goes. What stands beside the result as a rule is not named again.
+        /// </summary>
+        private Found ByQuery(List<IndexEntry> hits, List<IndexEntry> ways, int limit, ICollection<string> beside, IReadOnlyList<IndexEntry> entries, string actor, bool budgetLeft, int room)
+        {
+            List<IndexEntry> shown = hits.FindAll(hit => hits.Count == 1 || !beside.Contains(hit.Id));
+            bool one = shown.Count == 1;
+            shown.AddRange(ways);
             if (shown.Count > limit) shown.RemoveRange(limit, shown.Count - limit);
             if (shown.Count == 0) return Found.None();
             if (!budgetLeft) return TitlesOnly(shown);
 
-            if (shown.Count == 1)
+            if (one || shown.Count == 1)
             {
                 Note note = _store.Read(shown[0].Id);
                 if (note != null && note.Status != NoteStatus.Archived) note = Current(note, actor);
                 else note = null;
-                if (note == null) return Found.None();
-                return InFull(new List<Note> { note }, shown, entries, actor, room, null);
+                if (note != null) return InFullWithCards(note, shown, entries, actor, room);
+                shown.RemoveAt(0);
+                if (shown.Count == 0) return Found.None();
             }
 
             var cards = new List<string>();
@@ -746,6 +802,26 @@ namespace AgenLink.UserMemory
             var found = new Found { Text = text, FromMemory = true };
             for (int i = 0; i < kept; i++) found.Ids.Add(shown[i].Id);
             return found;
+        }
+
+        /// <summary>The first note in full and each of the others as one line below it. Lines that do not fit are left out from the end.</summary>
+        private Found InFullWithCards(Note first, List<IndexEntry> shown, IReadOnlyList<IndexEntry> entries, string actor, int room)
+        {
+            var notes = new List<Note> { first };
+            var cards = new List<string>();
+            for (int i = 1; i < shown.Count; i++) cards.Add(Card(shown[i]));
+            while (true)
+            {
+                string below = cards.Count == 0 ? null : string.Join("\n", cards.ToArray()) + "\n" + ReadInFull;
+                Found found = InFull(notes, shown, entries, actor, room, below);
+                if (cards.Count > 0 && found.Text.Length > room)
+                {
+                    cards.RemoveAt(cards.Count - 1);
+                    continue;
+                }
+                for (int i = 1; i <= cards.Count; i++) found.Ids.Add(shown[i].Id);
+                return found;
+            }
         }
 
         /// <summary>

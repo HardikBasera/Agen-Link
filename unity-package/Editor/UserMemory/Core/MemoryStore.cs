@@ -91,6 +91,7 @@ namespace AgenLink.UserMemory
     /// use counters, in one folder that every open Unity Editor of this Windows account shares.
     ///
     ///   keyring.alk             the key (see <see cref="Keyring"/>)
+    ///   keyring.bak             a spare copy of it, the same bytes; each of the two is made again from the other
     ///   index.alm               what a search needs of every note; a cache, rebuilt from the notes whenever needed
     ///   notes/(id).alm          one note
     ///   history/(id).(rev).alm  earlier versions, the newest five per note
@@ -124,6 +125,11 @@ namespace AgenLink.UserMemory
         public const int HistoryKept = 5;
         public const int TrashDays = 30;
         public const int ActivityKept = 300;
+        /// <summary>
+        /// The highest revision a note can have. Nobody changes a note that often, but a file made by hand can say
+        /// anything, and one more than the largest number there is would be a negative one: a note nobody can open.
+        /// </summary>
+        public const long MaxRev = 1000000000;
 
         private const int FileSchema = 1;
         private const int UsageDaysKept = 60;
@@ -141,7 +147,8 @@ namespace AgenLink.UserMemory
         private const string ReadOnly = "This memory was changed by a newer Agen-Link. This version can read it but cannot change it. Update Agen-Link to save notes.";
         private const string NoWindows = "The memory needs Windows: it is protected with your Windows account.";
         private const string NewerNote = "This note was made by a newer Agen-Link. Update Agen-Link to change it.";
-        private const string InTrash = "This note is in the trash. Restore it from the trash first.";
+        private const string NoMoreRevs = "This note cannot be changed any more. Make a new note with its text and delete this one.";
+        private const string InTrash ="This note is in the trash. Restore it from the trash first.";
         private const string NotLocked = "A new memory can only be started while the memory is locked.";
         private const string CannotSetAside = "The old memory could not be set aside. Close other programs that use its folder, then try again.";
         private const string CannotProtect = "The key for the memory could not be protected on this system, so nothing was saved.";
@@ -157,7 +164,8 @@ namespace AgenLink.UserMemory
             + "\r\n"
             + "Please do not edit, rename or delete anything in this folder.\r\n"
             + "A file that was changed is set aside in the folder \"quarantine\" and its note is lost.\r\n"
-            + "The file keyring.alk is the key to all notes. Without it the notes cannot be opened by anybody, ever.\r\n"
+            + "The file keyring.alk is the key to all notes, and keyring.bak is its spare copy.\r\n"
+            + "Without them the notes cannot be opened by anybody, ever.\r\n"
             + "\r\n"
             + "Back up and restore the memory from the Memory tab of the Agen-Link window in Unity.\r\n"
             + "Copying this folder to another PC does not work: the key only opens on this PC, for this Windows account.\r\n";
@@ -166,6 +174,9 @@ namespace AgenLink.UserMemory
         private static readonly Stopwatch Running = Stopwatch.StartNew();
 
         private enum Found { Ok, Gone, Bad, Busy }
+
+        /// <summary>Which of the two key files has to be made again from the other one.</summary>
+        private enum KeyRepair { None, KeyFile, Spare }
 
         /// <summary>Size and time of a file: enough to know whether it has to be read again.</summary>
         private struct FileStamp
@@ -210,6 +221,10 @@ namespace AgenLink.UserMemory
         /// <summary>True once a sealed file opened with the key, so a failing file means "damaged" and not "wrong key".</summary>
         private bool _keyProven;
         private FileStamp _keyStamp;
+        private FileStamp _spareStamp;
+        /// <summary>True when the open key came out of the spare copy, because the key file is missing or damaged.</summary>
+        private bool _keyFromSpare;
+        private KeyRepair _keyRepair;
 
         /// <summary>What Entries() gives. Never the same object as <see cref="_disk"/>.</summary>
         private Dictionary<string, Slot> _slots = new Dictionary<string, Slot>(StringComparer.Ordinal);
@@ -325,6 +340,7 @@ namespace AgenLink.UserMemory
         }
 
         private string KeyPath { get { return Path.Combine(_folder, "keyring.alk"); } }
+        private string SparePath { get { return Path.Combine(_folder, "keyring.bak"); } }
         private string IndexPath { get { return Path.Combine(_folder, "index" + Extension); } }
         private string ActivityPath { get { return Path.Combine(_folder, "activity" + Extension); } }
         private string UsagePath { get { return Path.Combine(_folder, "usage" + Extension); } }
@@ -513,7 +529,8 @@ namespace AgenLink.UserMemory
         /// <summary>
         /// Writes a note as it is given, with its id, revision and dates: for Restore. Over a note that is there the
         /// old version becomes an earlier version, and the revision is raised above the old one when it is not higher
-        /// already, so that nobody mistakes the new text for the old.
+        /// already, so that nobody mistakes the new text for the old. A revision below 0 or above <see cref="MaxRev"/>
+        /// is refused with an ArgumentException, like a note without a title.
         /// </summary>
         public Note Import(Note note, string actor)
         {
@@ -541,7 +558,7 @@ namespace AgenLink.UserMemory
 
                     string action = status == NoteStatus.Archived ? "archived" : (note.Status == NoteStatus.Archived ? "restored" : "updated");
                     note.Status = status;
-                    note.Rev++;
+                    note.Rev = NextRev(note.Rev);
                     note.Updated = now;
                     WriteNote(note);
                     events.Add(NewEvent(now, action, id, note.Title, actor, note.OriginLabel));
@@ -612,20 +629,22 @@ namespace AgenLink.UserMemory
 
         /// <summary>
         /// Deletes the notes that have been in the trash for more than <see cref="TrashDays"/> days, with their earlier
-        /// versions. Gives the number of notes that are gone completely. A note of which a file is in use right now
-        /// stays in the trash, is not counted and is tried again by the next purge.
+        /// versions and everything else <see cref="DeleteForever"/> removes. Gives the number of notes that are gone
+        /// completely. A note of which a file is in use right now stays in the trash, is not counted and is tried
+        /// again by the next purge.
         /// </summary>
         public int PurgeTrash()
         {
             lock (_gate)
             {
                 if (!Writable(false) || OldTrash(Now()).Count == 0) return 0;
-                return UnderLock(LockTimeoutMs, false, null, (now, events) => PurgeOldTrash(now));
+                return UnderLock(LockTimeoutMs, false, null, (now, events) => PurgeOldTrash(now, events));
             }
         }
 
         /// <summary>
-        /// Deletes a note in the trash for good, with every earlier version. False when it is not in the trash.
+        /// Deletes a note in the trash for good, with every earlier version, its copies in quarantine/ and its use
+        /// counters. Its lines in the activity list stay, without the title. False when it is not in the trash.
         /// Throws an IOException with a plain sentence when a file of the note could not be deleted: the note is then
         /// still in the trash, and asking again finishes the work.
         /// </summary>
@@ -638,8 +657,7 @@ namespace AgenLink.UserMemory
                 bool gone = UnderLock(LockTimeoutMs, false, null, (now, events) =>
                 {
                     if (!File.Exists(TrashPath(id))) return false;
-                    problem = RemoveForGood(id);
-                    return problem == null;
+                    return RemoveForGood(new[] { id }, now, events, out problem) == 1;
                 });
                 // Said after the change ended in the usual way: nothing is half-done that a repair would have to mend.
                 if (problem != null) throw new IOException(problem);
@@ -663,7 +681,7 @@ namespace AgenLink.UserMemory
                     MemoryFiles.DeleteStaleTemps(_folder, hour);
                     MemoryFiles.DeleteStaleTemps(NotesDir, hour);
                     MemoryFiles.DeleteStaleTemps(HistoryDir, hour);
-                    PurgeOldTrash(now);
+                    PurgeOldTrash(now, events);
                     RemoveOrphanHistory();
                     try
                     {
@@ -858,7 +876,7 @@ namespace AgenLink.UserMemory
             }
             else if (_state == StoreState.Ready)
             {
-                if (lookAtKey && !StampOf(KeyPath).Same(_keyStamp))
+                if (lookAtKey && KeyFilesChanged())
                 {
                     LoadState();
                 }
@@ -867,7 +885,7 @@ namespace AgenLink.UserMemory
                     FileStamp index = StampOf(IndexPath);
                     if (!_indexLoaded || !index.Same(_indexStamp))
                     {
-                        if (!StampOf(KeyPath).Same(_keyStamp)) LoadState();
+                        if (KeyFilesChanged()) LoadState();
                         else
                         {
                             LoadIndex(index);
@@ -878,7 +896,7 @@ namespace AgenLink.UserMemory
             }
             else if (_state != StoreState.Unavailable)
             {
-                if (!StampOf(KeyPath).Same(_keyStamp)) LoadState();
+                if (KeyFilesChanged()) LoadState();
             }
 
             TryRepair();
@@ -888,10 +906,25 @@ namespace AgenLink.UserMemory
             }
         }
 
-        /// <summary>Looks at the folder from the start and decides the state. Never writes.</summary>
+        /// <summary>
+        /// Is a key file another one than when the state was decided? One look at the key file. The spare is looked
+        /// at too where it matters: while the memory is not open, and while the spare is the only key there is.
+        /// </summary>
+        private bool KeyFilesChanged()
+        {
+            if (!StampOf(KeyPath).Same(_keyStamp)) return true;
+            return (_state != StoreState.Ready || _keyFromSpare) && !StampOf(SparePath).Same(_spareStamp);
+        }
+
+        /// <summary>
+        /// Looks at the folder from the start and decides the state. Never writes: a key file that has to be made
+        /// again is only noted, for <see cref="RepairKeyFiles"/>.
+        /// </summary>
         private void LoadState()
         {
             _loaded = true;
+            _keyRepair = KeyRepair.None;
+            _keyFromSpare = false;
             DropKeyring();
             _keyProven = false;
             _indexLoaded = false;
@@ -904,6 +937,7 @@ namespace AgenLink.UserMemory
             _usageLoaded = false;
             _usage = new UsageData();
             _keyStamp = StampOf(KeyPath);
+            _spareStamp = StampOf(SparePath);
 
             if (!_protector.Available)
             {
@@ -914,6 +948,30 @@ namespace AgenLink.UserMemory
             Keyring keyring = null;
             string problem = null;
             KeyringState found = _keyStamp.Exists ? Keyring.TryLoad(KeyPath, _protector, out keyring, out problem) : KeyringState.Missing;
+            // Only a key file that is lost: a newer one, or one of another account, may be fine and is left alone.
+            if ((found == KeyringState.Missing || found == KeyringState.Damaged) && _spareStamp.Exists)
+            {
+                Keyring spare;
+                string spareProblem;
+                KeyringState foundSpare = Keyring.TryLoad(SparePath, _protector, out spare, out spareProblem);
+                if (foundSpare == KeyringState.Newer)
+                {
+                    Close(StoreState.Newer, spareProblem, false);
+                    return;
+                }
+                if (foundSpare == KeyringState.Ready)
+                {
+                    bool sure;
+                    if (OpenWith(spare, out sure) && sure)
+                    {
+                        _keyFromSpare = true;
+                        if (_canWrite) _keyRepair = KeyRepair.KeyFile;
+                        Merge(false, false, default(DateTime), null, null);
+                        return;
+                    }
+                    DropKeyring();   // the spare of another memory: as good as none
+                }
+            }
             switch (found)
             {
                 case KeyringState.Ready:
@@ -931,6 +989,27 @@ namespace AgenLink.UserMemory
                     return;
             }
 
+            bool certain;
+            if (!OpenWith(keyring, out certain))
+            {
+                // A key that opens, but not one file here: it belongs to another memory. Setting every note aside as
+                // "damaged" would be the worst answer, so nothing is touched.
+                DropKeyring();
+                Close(StoreState.Locked, KeyForeign, false);
+                return;
+            }
+            // The spare is written over only when this is surely the right key: the spare could be the right one.
+            if (_canWrite && certain && Keyring.SpareNeedsWriting(KeyPath, SparePath, _protector)) _keyRepair = KeyRepair.Spare;
+            Merge(false, false, default(DateTime), null, null);
+        }
+
+        /// <summary>
+        /// Takes this key as the memory's key, reads the index with it and asks whether it belongs to the files here.
+        /// False when it does not; the caller then closes the memory. <paramref name="certain"/> is false when the
+        /// answer is yes only because no file could be read right now.
+        /// </summary>
+        private bool OpenWith(Keyring keyring, out bool certain)
+        {
             _keyring = keyring;
             _state = StoreState.Ready;
             _canWrite = keyring.WriteAllowed;
@@ -940,16 +1019,52 @@ namespace AgenLink.UserMemory
             LoadIndex(StampOf(IndexPath));
             _slots = new Dictionary<string, Slot>(StringComparer.Ordinal);
             _snapshot = null;
-            if (!_keyProven && !ProveKey())
-            {
-                // A key that opens, but not one file here: it belongs to another memory. Setting every note aside as
-                // "damaged" would be the worst answer, so nothing is touched.
-                DropKeyring();
-                Close(StoreState.Locked, KeyForeign, false);
-                return;
-            }
+            certain = true;
+            if (!_keyProven && !ProveKey(out certain)) return false;
             _keyProven = true;
-            Merge(false, false, default(DateTime), null, null);
+            return true;
+        }
+
+        /// <summary>
+        /// Under the writer lock: makes the key file again from its spare copy, or the spare from the key file. A
+        /// damaged key file is moved to quarantine/. Everything is looked at once more first, because another window
+        /// may have done it by now. Throws an IOException when the key file could not be put back: nothing is saved
+        /// with a key of which only one copy is left. A spare that cannot be written stops nobody; it is tried again
+        /// when the memory is opened the next time.
+        /// </summary>
+        private void RepairKeyFiles()
+        {
+            LoadState();
+            if (_state != StoreState.Ready || !_canWrite) return;
+            if (_keyRepair == KeyRepair.KeyFile)
+            {
+                try
+                {
+                    Keyring.Copy(SparePath, KeyPath, _protector, _keyring.StoreId, QuarantineDir);
+                }
+                catch (IOException)
+                {
+                    LoadState();
+                    if (_keyRepair == KeyRepair.KeyFile) throw new IOException(FileInUse);
+                    return;
+                }
+                LoadState();
+            }
+            if (_state == StoreState.Ready && _keyRepair == KeyRepair.Spare) WriteSpare();
+        }
+
+        private void WriteSpare()
+        {
+            _keyRepair = KeyRepair.None;
+            try
+            {
+                Keyring.Copy(KeyPath, SparePath, _protector, _keyring.StoreId, null);
+            }
+            catch (IOException)
+            {
+                // The key file itself is fine.
+            }
+            _spareStamp = StampOf(SparePath);
         }
 
         private void Close(StoreState state, string detail, bool canWrite)
@@ -991,9 +1106,11 @@ namespace AgenLink.UserMemory
         /// <summary>
         /// Asked when the index did not open: does this key belong to these files at all? One file with a fitting
         /// tag says yes. Files that all fail say no. No files at all: nothing can be lost, so yes.
+        /// <paramref name="certain"/> is false for a yes with files that are there but cannot be read right now.
         /// </summary>
-        private bool ProveKey()
+        private bool ProveKey(out bool certain)
         {
+            certain = true;
             if (Authentic(ActivityPath) == true || Authentic(UsagePath) == true) return true;
             bool anyFile = false;
             foreach (string folder in new[] { NotesDir, TrashDir, HistoryDir })
@@ -1005,6 +1122,7 @@ namespace AgenLink.UserMemory
                     if (authentic == false) anyFile = true;
                 }
             }
+            if (!anyFile) certain = !HasNoteFiles();
             return !anyFile;
         }
 
@@ -1456,14 +1574,14 @@ namespace AgenLink.UserMemory
             }
 
             bool known = exists || slot != null;
-            long before = exists ? old.Rev : (slot != null ? slot.Entry.Rev : 0);
+            long next = known ? NextRev(exists ? old.Rev : slot.Entry.Rev) : 1;
             if (import)
             {
-                saved.Rev = Math.Max(Math.Max(1, saved.Rev), known ? before + 1 : 1);
+                saved.Rev = Math.Max(saved.Rev, next);
             }
             else
             {
-                saved.Rev = before + 1;
+                saved.Rev = next;
                 saved.Updated = now;
                 saved.Created = exists ? old.Created : (slot != null ? slot.Entry.Created : now);
                 if (saved.Schema < Note.CurrentSchema) saved.Schema = Note.CurrentSchema;
@@ -1486,10 +1604,19 @@ namespace AgenLink.UserMemory
             return saved;
         }
 
-        private static void Check(Note note, bool idNeeded)
+        /// <summary>The revision after this one. Refuses the change when there is none: see <see cref="MaxRev"/>.</summary>
+        private static long NextRev(long rev)
+        {
+            if (rev >= MaxRev) throw new MemoryStateException(NoMoreRevs);
+            return Math.Max(0, rev) + 1;
+        }
+
+        private static void Check(Note note, bool import)
         {
             if (note == null) throw new ArgumentNullException(null, "A note is needed.");
-            if (note.Id == null ? idNeeded : !Note.IsValidId(note.Id)) throw new ArgumentException("The note has no valid id.");
+            if (note.Id == null ? import : !Note.IsValidId(note.Id)) throw new ArgumentException("The note has no valid id.");
+            // A save counts the revision itself; an import takes it from the file.
+            if (import && (note.Rev < 0 || note.Rev > MaxRev)) throw new ArgumentException("The note's revision is not one a note can have.");
             if (!note.IsNewer)
             {
                 if (!NoteTypes.IsValid(note.Type)) throw new ArgumentException("The note's type is not one of the kinds of note.");
@@ -1519,8 +1646,8 @@ namespace AgenLink.UserMemory
         }
 
         /// <summary>
-        /// One change, from taking the writer lock to giving it back. In this order: the key file is looked at again;
-        /// a memory that does not exist is made (when the change may do that); a marker left by a writer that died
+        /// One change, from taking the writer lock to giving it back. In this order: the key file is looked at again,
+        /// and made again from its spare copy (or the spare from it) when that is needed; a memory that does not exist is made (when the change may do that); a marker left by a writer that died
         /// has its temp files cleaned up and the whole folder compared with the index; the marker is set; the change
         /// runs; the index is written when it differs; the events go to the activity list; the marker is removed.
         /// A refusal (conflict, state, argument) comes before the change's first write and still ends cleanly. Any
@@ -1531,7 +1658,8 @@ namespace AgenLink.UserMemory
             DateTime now = Now();
             using (MemoryFiles.Lock(LockPath, timeoutMs))
             {
-                if (!_loaded || _state == StoreState.Empty || !StampOf(KeyPath).Same(_keyStamp)) LoadState();
+                if (!_loaded || _state == StoreState.Empty || KeyFilesChanged()) LoadState();
+                if (_keyRepair != KeyRepair.None) RepairKeyFiles();
                 if (_state == StoreState.Empty)
                 {
                     if (!mayCreate) return default(T);
@@ -1547,10 +1675,9 @@ namespace AgenLink.UserMemory
                     if (crashed)
                     {
                         // Only writers put temp files into these two folders, and no other writer is alive: every one
-                        // of them is dead, whatever its age. (Asking for "older than nothing" would keep a file
-                        // written in the current tick of the system clock.)
-                        DeleteTemps(NotesDir);
-                        DeleteTemps(HistoryDir);
+                        // of them is dead, whatever its age.
+                        MemoryFiles.DeleteStaleTemps(NotesDir, TimeSpan.Zero);
+                        MemoryFiles.DeleteStaleTemps(HistoryDir, TimeSpan.Zero);
                         // Other parts of Agen-Link keep small files in the main folder without this lock.
                         MemoryFiles.DeleteStaleTemps(_folder, TimeSpan.FromSeconds(10));
                     }
@@ -1653,6 +1780,7 @@ namespace AgenLink.UserMemory
             _keyring = keyring;
             _keyProven = true;
             _keyStamp = StampOf(KeyPath);
+            WriteSpare();
             _state = StoreState.Ready;
             _detail = "";
             _canWrite = true;
@@ -1684,9 +1812,9 @@ namespace AgenLink.UserMemory
         /// </summary>
         private void TryRepair()
         {
-            if (_state != StoreState.Ready || !_canWrite || !(_dirty || _repair)) return;
+            if (!SomethingToRepair()) return;
             if (Running.ElapsedMilliseconds < _repairPausedUntil) return;
-            if (!KeyStillThere()) return;
+            if (!KeyStillThere() || !SomethingToRepair()) return;
             try
             {
                 UnderLock(0, false, null, (now, events) => true);
@@ -1703,6 +1831,11 @@ namespace AgenLink.UserMemory
             }
         }
 
+        private bool SomethingToRepair()
+        {
+            return _state == StoreState.Ready && _canWrite && (_dirty || _repair || _keyRepair != KeyRepair.None);
+        }
+
         /// <summary>
         /// Asked before the writer lock is taken for something nobody asked for (a repair, the counters): is the key
         /// file the one this window opened, and may the memory be changed? Taking the lock makes the lock file, and
@@ -1711,7 +1844,7 @@ namespace AgenLink.UserMemory
         private bool KeyStillThere()
         {
             if (_state != StoreState.Ready || !_canWrite) return false;
-            if (StampOf(KeyPath).Same(_keyStamp)) return true;
+            if (!KeyFilesChanged()) return true;
             LoadState();
             return _state == StoreState.Ready && _canWrite;
         }
@@ -1759,32 +1892,73 @@ namespace AgenLink.UserMemory
         }
 
         /// <summary>
-        /// Every file in history/ that belongs to a note: its earlier versions "(id).(rev).alm", and whatever else has
-        /// a name that starts with "(id)." (the temp file of a writer that died, a copy somebody made). Throws when
-        /// the folder cannot be listed: "could not look" must never be taken for "nothing there".
+        /// The files in a folder whose name starts with this text, whatever comes after it (a copy somebody made, the
+        /// temp file of a writer that died). Throws when the folder cannot be listed: "could not look" must never be
+        /// taken for "nothing there".
         /// </summary>
-        private FileInfo[] HistoryFiles(string id)
+        private static List<FileInfo> FilesThatStartWith(string folder, string start)
         {
-            string start = id + ".";
             var files = new List<FileInfo>();
-            foreach (FileInfo file in List(HistoryDir, start + "*"))
+            foreach (FileInfo file in List(folder, start + "*"))
                 if (file.Name.StartsWith(start, StringComparison.OrdinalIgnoreCase)) files.Add(file);
-            return files.ToArray();
+            return files;
         }
 
         /// <summary>
-        /// Under the lock: removes a deleted note for good. First every file of the note in history/, then the file in
-        /// the trash. The trash file goes last on purpose: while anything of the note is left, the note is still in
-        /// the trash, where the user sees it and where deleting it can be asked for again. An earlier version must
-        /// never stay behind with nothing left that points to it. Gives null when everything is gone, else the
-        /// sentence that says why not.
+        /// Under the lock: removes deleted notes for good. First every file of a note in history/ and its copies in
+        /// quarantine/, then its titles in the activity list and its use counters, then the file in the trash. The
+        /// trash file goes last on purpose: while anything of the note is left, the note is still in the trash, where
+        /// the user sees it and where deleting it can be asked for again. An earlier version must never stay behind
+        /// with nothing left that points to it. Gives the number of notes that are gone completely and, when that is
+        /// not all of them, the sentence that says why not.
         /// </summary>
-        private string RemoveForGood(string id)
+        private int RemoveForGood(ICollection<string> ids, DateTime now, List<ActivityEvent> events, out string problem)
         {
-            FileInfo[] versions;
+            problem = null;
+            var ready = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string id in ids)
+            {
+                string why = RemoveCopies(id);
+                if (why == null) ready.Add(id);
+                else problem = why;
+            }
+            if (ready.Count == 0) return 0;
+
             try
             {
-                versions = HistoryFiles(id);
+                ForgetTitles(ready, events);
+                ForgetUsage(ready, now);
+            }
+            catch (IOException)
+            {
+                problem = FileInUse;
+                return 0;
+            }
+
+            int gone = 0;
+            foreach (string id in ready)
+            {
+                try
+                {
+                    DeleteFile(TrashPath(id));
+                    gone++;
+                }
+                catch (IOException)
+                {
+                    problem = FileInUse;
+                }
+            }
+            return gone;
+        }
+
+        /// <summary>The earlier versions of a note and its copies in quarantine/. Gives null when all are gone, else the reason.</summary>
+        private string RemoveCopies(string id)
+        {
+            List<FileInfo> copies;
+            try
+            {
+                copies = FilesThatStartWith(HistoryDir, id + ".");
+                copies.AddRange(FilesThatStartWith(QuarantineDir, id));
             }
             catch (IOException)
             {
@@ -1792,8 +1966,7 @@ namespace AgenLink.UserMemory
             }
             try
             {
-                foreach (FileInfo version in versions) DeleteFile(version.FullName);
-                DeleteFile(TrashPath(id));
+                foreach (FileInfo copy in copies) DeleteFile(copy.FullName);
             }
             catch (IOException)
             {
@@ -1876,15 +2049,13 @@ namespace AgenLink.UserMemory
             return old;
         }
 
-        private int PurgeOldTrash(DateTime now)
+        private int PurgeOldTrash(DateTime now, List<ActivityEvent> events)
         {
-            int purged = 0;
-            foreach (string path in OldTrash(now))
-            {
-                // A note of which a file cannot be deleted now stays in the trash, and the next purge tries again.
-                if (RemoveForGood(IdOf(Path.GetFileName(path))) == null) purged++;
-            }
-            return purged;
+            var ids = new List<string>();
+            foreach (string path in OldTrash(now)) ids.Add(IdOf(Path.GetFileName(path)));
+            // A note of which a file cannot be deleted now stays in the trash, and the next purge tries again.
+            string problem;
+            return RemoveForGood(ids, now, events, out problem);
         }
 
         // ---- the activity list -------------------------------------------------------------------------------------
@@ -1947,7 +2118,31 @@ namespace AgenLink.UserMemory
             var all = new List<ActivityEvent>(LoadActivity(true));
             all.AddRange(events);
             if (all.Count > ActivityKept) all.RemoveRange(0, all.Count - ActivityKept);
+            WriteActivity(all);
+        }
 
+        /// <summary>
+        /// Under the lock: empties the title in every event of these notes, in the file and in what this change is
+        /// about to add. The events stay. Throws an IOException when the list cannot be read or written now.
+        /// </summary>
+        private void ForgetTitles(HashSet<string> ids, List<ActivityEvent> events)
+        {
+            foreach (ActivityEvent e in events)
+                if (ids.Contains(e.NoteId)) e.Title = "";
+
+            bool any = false;
+            var all = new List<ActivityEvent>();
+            foreach (ActivityEvent e in LoadActivity(true))
+            {
+                bool forget = ids.Contains(e.NoteId) && e.Title.Length > 0;
+                any |= forget;
+                all.Add(forget ? NewEvent(e.Time, e.Action, e.NoteId, "", e.Actor, e.Project) : e);
+            }
+            if (any) WriteActivity(all);
+        }
+
+        private void WriteActivity(List<ActivityEvent> all)
+        {
             var array = new JArray();
             foreach (ActivityEvent e in all)
             {
@@ -2070,7 +2265,7 @@ namespace AgenLink.UserMemory
                 DateTime now = Now();
                 using (MemoryFiles.Lock(LockPath, timeoutMs))
                 {
-                    if (!StampOf(KeyPath).Same(_keyStamp))
+                    if (KeyFilesChanged())
                     {
                         LoadState();
                         if (_state != StoreState.Ready || !_canWrite) return;
@@ -2089,9 +2284,10 @@ namespace AgenLink.UserMemory
 
         /// <summary>
         /// Under the lock: reads the file as it is now, ADDS what this window counted, drops days older than 60 and
-        /// writes it. Fields a newer version added are kept.
+        /// writes it. Fields a newer version added are kept. The counters of the notes in <paramref name="forget"/>
+        /// are dropped, and with <paramref name="forgetDeleted"/> those of every note that is nowhere any more.
         /// </summary>
-        private void WriteUsage(DateTime now, bool forgetDeleted)
+        private void WriteUsage(DateTime now, bool forgetDeleted, ICollection<string> forget = null)
         {
             JObject root = ReadUsageFile(true) ?? new JObject();
             root["schema"] = FileSchema;
@@ -2102,6 +2298,8 @@ namespace AgenLink.UserMemory
 
             foreach (KeyValuePair<string, NoteUsage> counted in _countedNotes)
             {
+                // Another window may have deleted the note for good since it was counted here.
+                if (!File.Exists(NotePath(counted.Key)) && !File.Exists(TrashPath(counted.Key))) continue;
                 var o = notes[counted.Key] as JObject;
                 if (o == null) notes[counted.Key] = o = new JObject();
                 o["uses"] = Whole(o, "uses") + counted.Value.Uses;
@@ -2118,6 +2316,8 @@ namespace AgenLink.UserMemory
                 if (string.CompareOrdinal(day.Name, oldest) < 0) gone.Add(day.Name);
             foreach (string day in gone) days.Remove(day);
 
+            if (forget != null)
+                foreach (string id in forget) notes.Remove(id);
             if (forgetDeleted)
             {
                 gone.Clear();
@@ -2133,6 +2333,23 @@ namespace AgenLink.UserMemory
             _countedNotes.Clear();
             _countedDays.Clear();
             _countedChanges = 0;
+        }
+
+        /// <summary>
+        /// Under the lock: drops the use counters of these notes, from the file and from what waits to be written.
+        /// The characters per day stay. Throws an IOException when the file cannot be read or written now.
+        /// </summary>
+        private void ForgetUsage(HashSet<string> ids, DateTime now)
+        {
+            JObject root = ReadUsageFile(true);
+            var notes = root == null ? null : root["notes"] as JObject;
+            bool any = false;
+            foreach (string id in ids)
+            {
+                _countedNotes.Remove(id);
+                any |= notes != null && notes[id] != null;
+            }
+            if (any) WriteUsage(now, false, ids);
         }
 
         /// <summary>Part of the full check: counters of notes that are neither in the memory nor in the trash are dropped.</summary>
@@ -2250,13 +2467,6 @@ namespace AgenLink.UserMemory
             {
                 return new FileInfo[0];
             }
-        }
-
-        /// <summary>Deletes every temp file in a folder, not in the folders inside it. Never throws.</summary>
-        private static void DeleteTemps(string folder)
-        {
-            foreach (FileInfo file in ListQuietly(folder, "*.tmp"))
-                if (file.Name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) TryDelete(file.FullName);
         }
 
         private static bool TryDelete(string path)

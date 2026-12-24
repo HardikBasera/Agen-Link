@@ -367,7 +367,7 @@ public class MemoryStoreSafetyTests
     {
         Note first, second, deleted;
         Fill(out first, out second, out deleted);
-        File.Delete(_bed.PathOf("keyring.alk"));
+        _bed.DeleteBothKeyFiles();
         Dictionary<string, string> before = _bed.Snapshot();
 
         MemoryStore locked = _bed.Open();
@@ -393,7 +393,7 @@ public class MemoryStoreSafetyTests
     {
         Note first, second, deleted;
         Fill(out first, out second, out deleted);
-        File.Delete(_bed.PathOf("keyring.alk"));
+        _bed.DeleteBothKeyFiles();
         foreach (string folder in new[] { "notes", "history", "trash" })
             if (folder != folderWithAFile) Directory.Delete(_bed.PathOf(folder), true);
         Dictionary<string, string> before = _bed.Snapshot();
@@ -409,7 +409,7 @@ public class MemoryStoreSafetyTests
     {
         Note first, second, deleted;
         Fill(out first, out second, out deleted);
-        File.Delete(_bed.PathOf("keyring.alk"));
+        _bed.DeleteBothKeyFiles();
         foreach (string folder in new[] { "notes", "history", "trash" }) Directory.Delete(_bed.PathOf(folder), true);
 
         MemoryStore empty = _bed.Open();
@@ -472,7 +472,8 @@ public class MemoryStoreSafetyTests
     {
         Note first, second, deleted;
         Fill(out first, out second, out deleted);
-        File.WriteAllText(_bed.PathOf("keyring.alk"), "{ this is not a key file");
+        File.WriteAllText(_bed.KeyFile, "{ this is not a key file");
+        File.WriteAllText(_bed.SpareFile, "{ and neither is this");
         Dictionary<string, string> before = _bed.Snapshot();
 
         MemoryStore locked = _bed.Open();
@@ -490,6 +491,7 @@ public class MemoryStoreSafetyTests
         Fill(out first, out second, out deleted);
         string aside = Path.Combine(_bed.Dir, "keyring.kept");
         File.Move(_bed.PathOf("keyring.alk"), aside);
+        File.Delete(_bed.SpareFile);
 
         MemoryStore store = _bed.Open();
         Assert.AreEqual(StoreState.Locked, store.State);
@@ -504,7 +506,7 @@ public class MemoryStoreSafetyTests
     {
         MemoryStore store = _bed.Open();
         Note note = store.Save(NewNote("Saved while all was well"), "tester");
-        File.Delete(_bed.PathOf("keyring.alk"));
+        _bed.DeleteBothKeyFiles();
         Dictionary<string, string> before = _bed.Snapshot();
 
         // The window still holds the keys in memory. It must not go on writing notes that nobody could open later.
@@ -523,7 +525,7 @@ public class MemoryStoreSafetyTests
         MemoryStore store = _bed.Open();
         Note note = store.Save(NewNote("Saved while all was well"), "tester");
         store.CountUse(new[] { note.Id }, 100);
-        File.Delete(_bed.PathOf("keyring.alk"));
+        _bed.DeleteBothKeyFiles();
         File.Delete(_bed.PathOf("store.lock"));
         Dictionary<string, string> before = _bed.Snapshot();
 
@@ -535,6 +537,313 @@ public class MemoryStoreSafetyTests
         MemoryStoreTests.Bed.AssertSame(before, _bed.Snapshot(), "a memory whose key went missing while counts waited");
     }
 
+    // ---- the spare copy of the key file -------------------------------------------------------------------------------
+
+    private const string NotAKeyFile = "{ this is not a key file";
+
+    /// <summary>Changes one number or text in a key file, with everything else as it was.</summary>
+    private static void ChangeKeyFile(string path, Action<JObject> change)
+    {
+        JObject file = MemoryJson.ParseObject(File.ReadAllText(path));
+        change(file);
+        File.WriteAllText(path, file.ToString(Formatting.None));
+    }
+
+    /// <summary>The key file of another memory of the same Windows account.</summary>
+    private byte[] ForeignKey()
+    {
+        string folder = Path.Combine(_bed.Dir, "other");
+        _bed.Open(null, folder).Save(NewNote("A note in another memory"), "tester");
+        return File.ReadAllBytes(Path.Combine(folder, "keyring.alk"));
+    }
+
+    [TestCase("deleted")]
+    [TestCase("text")]
+    [TestCase("empty")]
+    [TestCase("zeros")]
+    [TestCase("cut short")]
+    [TestCase("check value")]
+    public void Spare_TheKeyFileIsLost_TheSpareOpensTheMemoryAndPutsItBack(string damage)
+    {
+        Note first, second, deleted;
+        Fill(out first, out second, out deleted);
+        byte[] key = File.ReadAllBytes(_bed.KeyFile);
+        switch (damage)
+        {
+            case "deleted": File.Delete(_bed.KeyFile); break;
+            case "text": File.WriteAllText(_bed.KeyFile, NotAKeyFile); break;
+            case "empty": File.WriteAllBytes(_bed.KeyFile, new byte[0]); break;
+            case "zeros": File.WriteAllBytes(_bed.KeyFile, new byte[key.Length]); break;
+            case "cut short": File.WriteAllBytes(_bed.KeyFile, key.Take(key.Length / 2).ToArray()); break;
+            default: ChangeKeyFile(_bed.KeyFile, o => ((JObject)((JArray)o["keys"])[0])["check"] = Convert.ToBase64String(new byte[32])); break;
+        }
+        byte[] damaged = damage == "deleted" ? null : File.ReadAllBytes(_bed.KeyFile);
+
+        MemoryStore store = _bed.Open();
+        Assert.AreEqual(StoreState.Ready, store.State);
+        Assert.IsTrue(store.CanWrite);
+        Assert.AreEqual("", store.StateDetail);
+        Assert.AreEqual("First note, edited", store.Read(first.Id).Title);
+        Assert.AreEqual(2, store.Entries().Count);
+        CollectionAssert.AreEqual(key, File.ReadAllBytes(_bed.KeyFile), "the key file is back, byte for byte");
+        CollectionAssert.AreEqual(key, File.ReadAllBytes(_bed.SpareFile));
+        if (damaged == null)
+        {
+            Assert.AreEqual(0, _bed.Quarantined().Length);
+        }
+        else
+        {
+            CollectionAssert.AreEqual(new[] { "keyring.alk" }, _bed.Quarantined(), "the damaged file is set aside, not deleted");
+            CollectionAssert.AreEqual(damaged, File.ReadAllBytes(_bed.PathOf("quarantine", "keyring.alk")));
+        }
+        Assert.AreEqual(1, store.Save(NewNote("Saved with the same key"), "tester").Rev);
+        Assert.AreEqual(3, _bed.Open().Entries().Count);
+        Assert.AreEqual(0, _bed.Temps().Length);
+    }
+
+    [Test]
+    public void Spare_TheKeyFileIsLostUnderAnOpenWindow_TheNextSavePutsItBack()
+    {
+        MemoryStore store = _bed.Open();
+        store.Save(NewNote("Saved while all was well"), "tester");
+        byte[] key = File.ReadAllBytes(_bed.KeyFile);
+        File.Delete(_bed.KeyFile);
+
+        store.Save(NewNote("Saved after the key file was lost"), "tester");
+        CollectionAssert.AreEqual(key, File.ReadAllBytes(_bed.KeyFile));
+        Assert.AreEqual(2, _bed.Open().Entries().Count);
+    }
+
+    [TestCase("missing")]
+    [TestCase("damaged")]
+    [TestCase("foreign")]
+    public void Spare_IsWrittenAgainFromAGoodKeyFile(string what)
+    {
+        Note first, second, deleted;
+        Fill(out first, out second, out deleted);
+        byte[] key = File.ReadAllBytes(_bed.KeyFile);
+        if (what == "missing") File.Delete(_bed.SpareFile);
+        else if (what == "damaged") File.WriteAllText(_bed.SpareFile, NotAKeyFile);
+        else File.WriteAllBytes(_bed.SpareFile, ForeignKey());
+
+        MemoryStore store = _bed.Open();
+        Assert.AreEqual(StoreState.Ready, store.State);
+        CollectionAssert.AreEqual(key, File.ReadAllBytes(_bed.SpareFile));
+        CollectionAssert.AreEqual(key, File.ReadAllBytes(_bed.KeyFile));
+        Assert.AreEqual(0, _bed.Quarantined().Length);
+    }
+
+    [Test]
+    public void Spare_ThatIsNewer_IsNotWrittenOver()
+    {
+        Note first, second, deleted;
+        Fill(out first, out second, out deleted);
+        foreach (string field in new[] { "minReader", "minWriter" })
+        {
+            File.Copy(_bed.KeyFile, _bed.SpareFile, true);
+            ChangeKeyFile(_bed.SpareFile, o => o[field] = Keyring.CurrentFormat + 1);
+            byte[] spare = File.ReadAllBytes(_bed.SpareFile);
+            MemoryStore store = _bed.Open();
+            Assert.AreEqual(StoreState.Ready, store.State);
+            store.Save(NewNote("Saved beside a newer spare"), "tester");
+            CollectionAssert.AreEqual(spare, File.ReadAllBytes(_bed.SpareFile), field);
+        }
+    }
+
+    [Test]
+    public void Spare_ThatCannotBeWritten_DoesNotStopASave()
+    {
+        // A folder in its place is the plainest way to make every write of the spare fail.
+        MemoryStore store = _bed.Open();
+        Directory.CreateDirectory(_bed.SpareFile);
+        store.Save(NewNote("Saved without a spare"), "tester");
+        store.Save(NewNote("And one more"), "tester");
+        Assert.AreEqual(2, _bed.Open().Entries().Count);
+        Directory.Delete(_bed.SpareFile);
+        Assert.AreEqual(2, _bed.Open().Entries().Count);
+        CollectionAssert.AreEqual(File.ReadAllBytes(_bed.KeyFile), File.ReadAllBytes(_bed.SpareFile), "the next window makes it");
+    }
+
+    [TestCase("missing")]
+    [TestCase("damaged")]
+    public void Spare_OfAnotherMemory_IsNeverUsed(string mainFile)
+    {
+        Note first, second, deleted;
+        Fill(out first, out second, out deleted);
+        if (mainFile == "missing") File.Delete(_bed.KeyFile);
+        else File.WriteAllText(_bed.KeyFile, NotAKeyFile);
+        File.WriteAllBytes(_bed.SpareFile, ForeignKey());
+        Dictionary<string, string> before = _bed.Snapshot();
+
+        MemoryStore locked = _bed.Open();
+        Assert.AreEqual(StoreState.Locked, locked.State);
+        StringAssert.Contains(mainFile, locked.StateDetail);
+        TryEverything(locked, first.Id, deleted.Id);
+        locked.Dispose();
+        MemoryStoreTests.Bed.AssertSame(before, _bed.Snapshot(), "a memory with the spare of another one");
+    }
+
+    [Test]
+    public void Spare_AKeyFileThatIsNewerOrOfAnotherAccount_IsNotRepaired()
+    {
+        Note first, second, deleted;
+        Fill(out first, out second, out deleted);
+        byte[] key = File.ReadAllBytes(_bed.KeyFile);
+        var cases = new Dictionary<string, StoreState> { { "newer", StoreState.Newer }, { "another account", StoreState.Locked }, { "another memory", StoreState.Locked } };
+        foreach (KeyValuePair<string, StoreState> one in cases)
+        {
+            File.WriteAllBytes(_bed.KeyFile, key);
+            if (one.Key == "newer") ChangeKeyFile(_bed.KeyFile, o => o["minReader"] = Keyring.CurrentFormat + 1);
+            else if (one.Key == "another memory") File.WriteAllBytes(_bed.KeyFile, ForeignKey());
+            else ChangeKeyFile(_bed.KeyFile, o => ((JObject)((JArray)o["keys"])[0])["wrapped"] = Convert.ToBase64String(new MemoryStoreTests.StandIn(2).Protect(new byte[32])));
+            Dictionary<string, string> before = _bed.Snapshot();
+
+            MemoryStore store = _bed.Open();
+            Assert.AreEqual(one.Value, store.State, one.Key);
+            TryEverything(store, first.Id, deleted.Id);
+            store.Dispose();
+            MemoryStoreTests.Bed.AssertSame(before, _bed.Snapshot(), one.Key);
+        }
+    }
+
+    [Test]
+    public void Spare_ThatIsNewer_CountsLikeANewerKeyFile()
+    {
+        Note first, second, deleted;
+        Fill(out first, out second, out deleted);
+        File.Delete(_bed.KeyFile);
+        ChangeKeyFile(_bed.SpareFile, o => o["minReader"] = Keyring.CurrentFormat + 1);
+        Dictionary<string, string> before = _bed.Snapshot();
+        MemoryStore store = _bed.Open();
+        Assert.AreEqual(StoreState.Newer, store.State);
+        TryEverything(store, first.Id, deleted.Id);
+        store.Dispose();
+        MemoryStoreTests.Bed.AssertSame(before, _bed.Snapshot(), "a memory with only a newer spare");
+    }
+
+    [TestCase("key file lost")]
+    [TestCase("spare lost")]
+    public void Spare_AReadOnlyMemoryRepairsNothing(string what)
+    {
+        Note first, second, deleted;
+        Fill(out first, out second, out deleted);
+        ChangeKeyFile(_bed.KeyFile, o => o["minWriter"] = Keyring.CurrentFormat + 1);
+        File.Copy(_bed.KeyFile, _bed.SpareFile, true);
+        File.Delete(what == "key file lost" ? _bed.KeyFile : _bed.SpareFile);
+        Dictionary<string, string> before = _bed.Snapshot();
+
+        MemoryStore store = _bed.Open();
+        Assert.AreEqual(StoreState.Ready, store.State);
+        Assert.IsFalse(store.CanWrite);
+        Assert.AreEqual("First note, edited", store.Read(first.Id).Title, "reading works");
+        TryEverything(store, first.Id, deleted.Id);
+        store.Dispose();
+        MemoryStoreTests.Bed.AssertSame(before, _bed.Snapshot(), "a memory this version may only read");
+    }
+
+    [Test]
+    public void Spare_WhileSomebodyElseIsWriting_ReadingWorksAndTheRepairWaits()
+    {
+        Note first, second, deleted;
+        Fill(out first, out second, out deleted);
+        File.Delete(_bed.KeyFile);
+        MemoryStore store = _bed.Open();
+        using (MemoryFiles.Lock(_bed.PathOf("store.lock")))
+        {
+            Assert.AreEqual(StoreState.Ready, store.State);
+            Assert.AreEqual("First note, edited", store.Read(first.Id).Title);
+            Assert.IsFalse(File.Exists(_bed.KeyFile), "the repair needs the lock");
+        }
+        Assert.AreEqual(2, store.Entries().Count);
+        Assert.IsTrue(File.Exists(_bed.KeyFile), "and is done at the next call after that");
+
+        // With the repair still waiting, the spare is all there is: when it goes too, nothing more may be written.
+        File.Delete(_bed.KeyFile);
+        MemoryStore other = _bed.Open();
+        using (MemoryFiles.Lock(_bed.PathOf("store.lock"))) Assert.AreEqual(StoreState.Ready, other.State);
+        File.Delete(_bed.SpareFile);
+        Assert.Throws<MemoryStateException>(() => other.Save(NewNote("Must not be saved"), "tester"));
+        Assert.AreEqual(StoreState.Locked, other.State);
+    }
+
+    [TestCase("deleted")]
+    [TestCase("damaged")]
+    public void Spare_SeveralWindowsRepairAtOnce_TheKeyIsPutBackOnce(string what)
+    {
+        Note first, second, deleted;
+        Fill(out first, out second, out deleted);
+        byte[] key = File.ReadAllBytes(_bed.KeyFile);
+        for (int round = 0; round < 5; round++)
+        {
+            if (what == "deleted") File.Delete(_bed.KeyFile);
+            else File.WriteAllText(_bed.KeyFile, NotAKeyFile);
+
+            var problems = new List<string>();
+            var start = new ManualResetEvent(false);
+            var threads = new List<Thread>();
+            for (int t = 0; t < 6; t++)
+            {
+                MemoryStore store = _bed.Open();
+                store.LockTimeoutMs = 60000;
+                string title = "Round " + round + ", window " + t;
+                var thread = new Thread(() =>
+                {
+                    try
+                    {
+                        start.WaitOne();
+                        if (store.State != StoreState.Ready) lock (problems) problems.Add("a window found the memory " + store.State);
+                        store.Save(NewNote(title), "tester");
+                    }
+                    catch (Exception e)
+                    {
+                        lock (problems) problems.Add(e.ToString());
+                    }
+                });
+                thread.IsBackground = true;
+                threads.Add(thread);
+                thread.Start();
+            }
+            start.Set();
+            foreach (Thread thread in threads) Assert.IsTrue(thread.Join(60000), "a window hangs");
+            Assert.AreEqual(0, problems.Count, problems.Count > 0 ? problems[0] : "");
+            CollectionAssert.AreEqual(key, File.ReadAllBytes(_bed.KeyFile));
+            CollectionAssert.AreEqual(key, File.ReadAllBytes(_bed.SpareFile));
+            Assert.AreEqual(what == "deleted" ? 0 : round + 1, _bed.Quarantined().Length, "the damaged file is set aside once, and never a good one");
+        }
+        Assert.AreEqual(2 + 5 * 6, _bed.Open().Entries().Count, "no note was lost");
+    }
+
+    [Test]
+    public void Spare_StartNewMovesItAwayWithTheOldMemory()
+    {
+        Note first, second, deleted;
+        Fill(out first, out second, out deleted);
+        File.WriteAllText(_bed.KeyFile, NotAKeyFile);
+        File.WriteAllText(_bed.SpareFile, NotAKeyFile);
+        MemoryStore store = _bed.Open();
+        Assert.AreEqual(StoreState.Locked, store.State);
+        store.StartNew();
+        Assert.AreEqual(StoreState.Empty, store.State);
+        Assert.IsFalse(File.Exists(_bed.SpareFile));
+        Assert.IsTrue(File.Exists(Path.Combine(Directory.GetDirectories(_bed.Dir, "memory.locked-*").Single(), "keyring.bak")));
+        store.Save(NewNote("A new start"), "tester");
+        CollectionAssert.AreEqual(File.ReadAllBytes(_bed.KeyFile), File.ReadAllBytes(_bed.SpareFile), "the new memory has a spare of its own");
+    }
+
+    [Test]
+    public void Spare_PutBackWhileLocked_IsNoticedAtTheNextCall()
+    {
+        Note first, second, deleted;
+        Fill(out first, out second, out deleted);
+        byte[] spare = File.ReadAllBytes(_bed.SpareFile);
+        _bed.DeleteBothKeyFiles();
+        MemoryStore store = _bed.Open();
+        Assert.AreEqual(StoreState.Locked, store.State);
+        File.WriteAllBytes(_bed.SpareFile, spare);
+        Assert.AreEqual(StoreState.Ready, store.State);
+        Assert.AreEqual(2, store.Entries().Count);
+    }
+
     // ---- starting again -----------------------------------------------------------------------------------------------
 
     [Test]
@@ -542,7 +851,7 @@ public class MemoryStoreSafetyTests
     {
         Note first, second, deleted;
         Fill(out first, out second, out deleted);
-        File.Delete(_bed.PathOf("keyring.alk"));
+        _bed.DeleteBothKeyFiles();
         Dictionary<string, string> before = _bed.Contents(_bed.Folder);
 
         MemoryStore store = _bed.Open();
@@ -564,7 +873,7 @@ public class MemoryStoreSafetyTests
         MemoryStoreTests.Bed.AssertSame(before, _bed.Contents(kept), "the old memory, after the new one was used");
 
         // A second new start in the same second gets a name of its own.
-        File.Delete(_bed.PathOf("keyring.alk"));
+        _bed.DeleteBothKeyFiles();
         Assert.AreEqual(StoreState.Locked, store.State);
         store.StartNew();
         Assert.IsTrue(Directory.Exists(kept + "-2"));
@@ -1249,6 +1558,126 @@ public class MemoryStoreSafetyTests
         Assert.AreEqual(0, store.PurgeTrash());
     }
 
+    /// <summary>The use counters as they are on the disk, opened by hand.</summary>
+    private string UsageText()
+    {
+        SealedHeader header;
+        return Encoding.UTF8.GetString(MemoryCrypto.Open(_bed.Keys(), File.ReadAllBytes(_bed.PathOf("usage.alm")), RecordType.Usage, "usage", out header));
+    }
+
+    private string ActivityText()
+    {
+        SealedHeader header;
+        return Encoding.UTF8.GetString(MemoryCrypto.Open(_bed.Keys(), File.ReadAllBytes(_bed.PathOf("activity.alm")), RecordType.Activity, "activity", out header));
+    }
+
+    /// <summary>
+    /// Two notes with everything a note can leave behind: earlier versions, events, counters and copies in
+    /// quarantine/. The first one is in the trash.
+    /// </summary>
+    private void FillWithTraces(MemoryStore store, out Note gone, out Note stays)
+    {
+        gone = WithHistory(store, "Private words", 2);
+        stays = WithHistory(store, "Stays");
+        store.CountUse(new[] { gone.Id, stays.Id }, 100);
+        store.CountRecurrence(gone.Id);
+        store.Flush();
+        store.CountUse(new[] { gone.Id, stays.Id }, 100);   // counted, not written yet
+        Directory.CreateDirectory(_bed.PathOf("quarantine"));
+        foreach (string name in new[] { gone.Id + ".alm", gone.Id + ".alm.1", gone.Id + " - Copy.alm", stays.Id + ".alm" })
+            File.Copy(_bed.NoteFile(name.Substring(0, Note.IdLength)), _bed.PathOf("quarantine", name));
+        store.Delete(gone.Id, "tester");
+    }
+
+    private void AssertNoTrace(MemoryStore store, Note gone, Note stays)
+    {
+        Assert.AreEqual(0, HistoryFiles(gone.Id).Length);
+        Assert.IsFalse(File.Exists(_bed.PathOf("trash", gone.Id + ".alm")));
+        CollectionAssert.AreEqual(new[] { stays.Id + ".alm" }, _bed.Quarantined(), "copies set aside earlier are gone too, another note's are not");
+
+        List<ActivityEvent> events = store.Activity(1000).Where(e => e.NoteId == gone.Id).ToList();
+        CollectionAssert.AreEqual(new[] { "deleted", "updated", "updated", "saved" }, events.Select(e => e.Action).ToArray(), "the events stay");
+        Assert.IsTrue(events.All(e => e.Title == ""), "without the title");
+        Assert.IsTrue(events.All(e => e.Actor == "tester" && e.Project == "MyGame"), "and otherwise as they were");
+        StringAssert.DoesNotContain("Private words", ActivityText(), "on the disk as well");
+        Assert.AreEqual("Stays", store.Activity(1000).Last(e => e.NoteId == stays.Id).Title);
+
+        Assert.AreEqual(0, store.Usage(gone.Id).Uses);
+        Assert.AreEqual(0, store.Usage(gone.Id).Recurrences);
+        StringAssert.DoesNotContain(gone.Id, UsageText());
+        Assert.AreEqual(2, store.Usage(stays.Id).Uses, "another note's counters stay, also those not written before");
+        Assert.AreEqual(200, store.CharsServedSince(DateTime.MinValue), "and so do the characters per day");
+    }
+
+    [Test]
+    public void DeleteForever_LeavesNoTitleNoCountersAndNoCopies()
+    {
+        MemoryStore store = _bed.Open();
+        Note gone, stays;
+        FillWithTraces(store, out gone, out stays);
+        Assert.IsTrue(store.DeleteForever(gone.Id));
+        AssertNoTrace(store, gone, stays);
+        store.Dispose();
+        AssertNoTrace(_bed.Open(), gone, stays);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void PurgeTrash_LeavesNoTitleNoCountersAndNoCopies(bool byTheFullCheck)
+    {
+        MemoryStore store = _bed.Open();
+        Note gone, stays;
+        FillWithTraces(store, out gone, out stays);
+        _bed.Now = _bed.Now.AddDays(TrashDaysPlusOne);
+        if (byTheFullCheck) store.CheckAll();
+        else Assert.AreEqual(1, store.PurgeTrash());
+        AssertNoTrace(store, gone, stays);
+    }
+
+    private const int TrashDaysPlusOne = MemoryStore.TrashDays + 1;
+
+    [TestCase("quarantine")]
+    [TestCase("activity.alm")]
+    [TestCase("usage.alm")]
+    public void DeleteForever_ATraceThatCannotBeRemoved_FailsAndCanBeRepeated(string held)
+    {
+        MemoryStore store = _bed.Open();
+        Note gone, stays;
+        FillWithTraces(store, out gone, out stays);
+        Action<int> realSleep = MemoryFiles.Sleep;
+        MemoryFiles.Sleep = ms => { };   // this test is not about waiting
+        try
+        {
+            using (Hold(held == "quarantine" ? _bed.PathOf("quarantine", gone.Id + ".alm.1") : _bed.PathOf(held)))
+            {
+                var failure = Assert.Throws<IOException>(() => store.DeleteForever(gone.Id));
+                StringAssert.Contains("in use", failure.Message);
+                Assert.IsTrue(File.Exists(_bed.PathOf("trash", gone.Id + ".alm")), "the note stays in the trash");
+            }
+        }
+        finally
+        {
+            MemoryFiles.Sleep = realSleep;
+        }
+        Assert.IsTrue(store.DeleteForever(gone.Id));
+        AssertNoTrace(store, gone, stays);
+    }
+
+    [Test]
+    public void DeleteForever_CountsWaitingInAnotherWindowDoNotBringTheNoteBack()
+    {
+        MemoryStore a = _bed.Open();
+        MemoryStore b = _bed.Open();
+        Note gone, stays;
+        FillWithTraces(a, out gone, out stays);
+        b.CountUse(new[] { gone.Id, stays.Id }, 0);
+        Assert.IsTrue(a.DeleteForever(gone.Id));
+        b.Flush();
+        StringAssert.DoesNotContain(gone.Id, UsageText());
+        Assert.AreEqual(3, _bed.Open().Usage(stays.Id).Uses);
+        Assert.IsTrue(b.Activity(1000).Where(e => e.NoteId == gone.Id).All(e => e.Title == ""), "the other window forgets the title too");
+    }
+
     [Test]
     public void CheckAll_RemovesEarlierVersionsOfNotesThatAreGone_AndKeepsAllOthers()
     {
@@ -1303,7 +1732,7 @@ public class MemoryStoreSafetyTests
         Note bad = NewNote("PRIVATE-TITLE");
         bad.Type = "PRIVATE-TYPE";
         messages.Add(Assert.Throws<ArgumentException>(() => store.Save(bad, "tester")).Message);
-        File.Delete(_bed.PathOf("keyring.alk"));
+        _bed.DeleteBothKeyFiles();
         messages.Add(Assert.Throws<MemoryStateException>(() => store.Save(note, "tester")).Message);
         messages.Add(store.StateDetail);
 

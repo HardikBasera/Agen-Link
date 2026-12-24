@@ -15,13 +15,13 @@ namespace AgenLink.UserMemory
         Ready,
         /// <summary>
         /// A key file is there, but its key cannot be opened here: it was made by another Windows account or on another
-        /// PC, it holds no key for this system's kind of protection, the key does not pass its check, or the file
-        /// cannot be read right now.
+        /// PC, it holds no key for this system's kind of protection, or the file cannot be read right now. The file
+        /// itself may be fine, so it is never replaced by its spare copy.
         /// </summary>
         Locked,
         /// <summary>A newer Agen-Link wrote it and says that this version must not read it.</summary>
         Newer,
-        /// <summary>Not a key file, or one with parts missing or broken.</summary>
+        /// <summary>Not a key file, or one with parts missing or broken, or its key opens here but does not pass its check.</summary>
         Damaged,
     }
 
@@ -41,6 +41,10 @@ namespace AgenLink.UserMemory
     ///
     /// There is only ever the first key file: <see cref="Create"/> never replaces one, and <see cref="TryLoad"/> never
     /// writes. Whoever finds the file missing must make sure there are no notes before making a new one.
+    ///
+    /// Without this one small file every note is lost, so a spare copy with the same bytes lies beside it. It is
+    /// wrapped the same way and gives nothing away. When to use it and when to write it again is the store's
+    /// decision: <see cref="SpareNeedsWriting"/> only looks, and <see cref="Copy"/> is the one that writes.
     /// </summary>
     internal sealed class Keyring : IDisposable
     {
@@ -58,6 +62,7 @@ namespace AgenLink.UserMemory
         private const string CannotUnwrap = "The memory's key could not be opened.";
         private const string CheckFailed = "The memory's key did not pass its check, so the key file was changed or is damaged.";
         private const string Unreadable = "The memory's key file could not be read.";
+        private const string NotCopied = "The memory's key file could not be copied.";
 
         private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
 
@@ -193,7 +198,75 @@ namespace AgenLink.UserMemory
                 problem = NoFile;
                 return KeyringState.Missing;
             }
+            return Open(bytes, protector, out keyring, out problem);
+        }
 
+        /// <summary>
+        /// Looks at the key file and its spare copy: does the spare have to be written again from the key file? Yes
+        /// when it is missing or does not hold the same bytes. No when a newer Agen-Link made the spare and says
+        /// that this version must not read or write the memory, and no when one of the two cannot be read right now.
+        /// Ask only for a key file that opened. Never throws and never writes.
+        /// </summary>
+        internal static bool SpareNeedsWriting(string path, string sparePath, IKeyProtector protector)
+        {
+            Keyring spare = null;
+            try
+            {
+                byte[] main, copy;
+                if (!File.Exists(path) || !MemoryFiles.TryReadShared(path, out main)) return false;
+                if (!File.Exists(sparePath) || !MemoryFiles.TryReadShared(sparePath, out copy)) return true;
+                if (MemoryCrypto.FixedTimeEquals(main, copy)) return false;
+
+                string problem;
+                KeyringState state = Open(copy, protector, out spare, out problem);
+                return state != KeyringState.Newer && (spare == null || spare.WriteAllowed);
+            }
+            catch (Exception)
+            {
+                return false;   // could not look: nothing is decided on a guess
+            }
+            finally
+            {
+                if (spare != null) spare.Dispose();
+            }
+        }
+
+        /// <summary>
+        /// Writes a key file again from its other copy, byte for byte. The bytes are checked first: they have to open
+        /// here, belong to the memory with this id and allow this version to write; otherwise nothing is changed.
+        /// With a folder in <paramref name="setAsideInto"/> a file that is in the way is moved there and never
+        /// deleted; without one it is replaced. Call it under the store's lock. Throws IOException when the copy was
+        /// not made.
+        /// </summary>
+        internal static void Copy(string from, string to, IKeyProtector protector, byte[] storeId, string setAsideInto)
+        {
+            byte[] bytes;
+            if (!MemoryFiles.TryReadShared(from, out bytes)) throw new IOException(NotCopied);
+
+            Keyring keyring = null;
+            try
+            {
+                string problem;
+                if (Open(bytes, protector, out keyring, out problem) != KeyringState.Ready || !keyring.WriteAllowed
+                    || !MemoryCrypto.FixedTimeEquals(keyring.StoreId, storeId)) throw new IOException(NotCopied);
+            }
+            finally
+            {
+                if (keyring != null) keyring.Dispose();
+            }
+
+            if (setAsideInto == null)
+            {
+                MemoryFiles.WriteAtomic(to, bytes);
+                return;
+            }
+            MemoryFiles.MoveAside(to, setAsideInto);
+            MemoryFiles.WriteNew(to, bytes);
+        }
+
+        private static KeyringState Open(byte[] bytes, IKeyProtector protector, out Keyring keyring, out string problem)
+        {
+            keyring = null;
             JObject file;
             long format, minReader, minWriter;
             if (!TryParse(bytes, out file) || Text(file, "magic") != Magic
@@ -261,16 +334,17 @@ namespace AgenLink.UserMemory
                     return KeyringState.Locked;
                 }
 
+                // This account can unwrap it, so it is ours, but it is not the key that was written: the file is damaged.
                 if (master == null || master.Length != MemoryCrypto.KeyLength)
                 {
                     problem = CheckFailed;
-                    return KeyringState.Locked;
+                    return KeyringState.Damaged;
                 }
                 opened = MemoryCrypto.DeriveKeys(master, storeId, (uint)id);
                 if (!MemoryCrypto.FixedTimeEquals(opened.Check(), check))
                 {
                     problem = CheckFailed;
-                    return KeyringState.Locked;
+                    return KeyringState.Damaged;
                 }
 
                 keyring = new Keyring(storeId, opened, (int)Math.Min(format, int.MaxValue), minWriter <= CurrentFormat);

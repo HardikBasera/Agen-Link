@@ -722,19 +722,19 @@ public class KeyringTests
     }
 
     [Test]
-    public void Load_WhenTheKeyDoesNotPassItsCheck_IsLocked()
+    public void Load_WhenTheKeyDoesNotPassItsCheck_IsDamaged()
     {
         Create();
         string intact = File.ReadAllText(_path);
 
-        AssertNotReady(LoadAfter(intact, o => Key(o)["check"] = FlipOneBit((string)Key(o)["check"], 5)), KeyringState.Locked, "the check value was changed");
-        AssertNotReady(LoadAfter(intact, o => Key(o)["check"] = CutOneByte((string)Key(o)["check"])), KeyringState.Locked, "the check value is too short");
-        AssertNotReady(LoadAfter(intact, o => Key(o)["wrapped"] = FlipOneBit((string)Key(o)["wrapped"], 9)), KeyringState.Locked, "the wrapped key unwraps to another key");
-        AssertNotReady(LoadAfter(intact, o => Key(o)["wrapped"] = CutOneByte((string)Key(o)["wrapped"])), KeyringState.Locked, "the wrapped key unwraps to a key of the wrong size");
+        AssertNotReady(LoadAfter(intact, o => Key(o)["check"] = FlipOneBit((string)Key(o)["check"], 5)), KeyringState.Damaged, "the check value was changed");
+        AssertNotReady(LoadAfter(intact, o => Key(o)["check"] = CutOneByte((string)Key(o)["check"])), KeyringState.Damaged, "the check value is too short");
+        AssertNotReady(LoadAfter(intact, o => Key(o)["wrapped"] = FlipOneBit((string)Key(o)["wrapped"], 9)), KeyringState.Damaged, "the wrapped key unwraps to another key");
+        AssertNotReady(LoadAfter(intact, o => Key(o)["wrapped"] = CutOneByte((string)Key(o)["wrapped"])), KeyringState.Damaged, "the wrapped key unwraps to a key of the wrong size");
 
         _protector.GivesBackAnotherKey = true;
         File.WriteAllText(_path, intact);
-        AssertNotReady(Load(), KeyringState.Locked, "the protector gives back another key");
+        AssertNotReady(Load(), KeyringState.Damaged, "the protector gives back another key");
     }
 
     [Test]
@@ -913,6 +913,64 @@ public class KeyringTests
             Assert.AreEqual(new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc), File.GetLastWriteTimeUtc(_path), state.Key);
             CollectionAssert.AreEqual(new[] { _path }, Directory.GetFileSystemEntries(_dir), state.Key);
         }
+    }
+
+    // ---- the spare copy ------------------------------------------------------------------------------------------------
+
+    [Test]
+    public void SpareNeedsWriting_SaysWhenTheSpareIsNoGoodCopy()
+    {
+        Create();
+        string spare = Path.Combine(_dir, "keyring.bak");
+        string intact = File.ReadAllText(_path);
+        Func<bool> needed = () => Keyring.SpareNeedsWriting(_path, spare, _protector);
+        Func<Action<JObject>, bool> neededAfter = change =>
+        {
+            JObject file = MemoryJson.ParseObject(intact);
+            change(file);
+            File.WriteAllText(spare, file.ToString(Formatting.None));
+            return needed();
+        };
+
+        Assert.IsTrue(needed(), "there is none");
+        File.Copy(_path, spare);
+        Assert.IsFalse(needed(), "it is the same");
+        Assert.IsTrue(neededAfter(o => o.Remove("magic")), "it is damaged");
+        Assert.IsTrue(neededAfter(o => Key(o)["check"] = FlipOneBit((string)Key(o)["check"], 5)), "it does not pass its check");
+        Assert.IsTrue(neededAfter(o => o["created"] = "2020-01-02T03:04:05Z"), "it opens but is not the same");
+        Assert.IsFalse(neededAfter(o => o["minReader"] = 2), "a newer version made it: hands off");
+        Assert.IsFalse(neededAfter(o => o["minWriter"] = 2), "a newer version says that this one may not write");
+        File.Delete(_path);
+        Assert.IsFalse(needed(), "nothing to copy from");
+    }
+
+    [Test]
+    public void Copy_WritesTheSameBytes_AndOnlyFromAKeyFileOfThatMemory()
+    {
+        Keyring made = Create();
+        byte[] key = File.ReadAllBytes(_path);
+        string spare = Path.Combine(_dir, "keyring.bak");
+        string aside = Path.Combine(_dir, "quarantine");
+        Keyring.Copy(_path, spare, _protector, made.StoreId, null);
+        CollectionAssert.AreEqual(key, File.ReadAllBytes(spare));
+
+        // The way back: what is in the way is set aside.
+        File.WriteAllText(_path, "damaged");
+        Keyring.Copy(spare, _path, _protector, made.StoreId, aside);
+        CollectionAssert.AreEqual(key, File.ReadAllBytes(_path));
+        Assert.AreEqual("damaged", File.ReadAllText(Path.Combine(aside, "keyring.alk")));
+
+        // A source that is not this memory's key changes nothing at all.
+        File.WriteAllText(_path, "damaged again");
+        Assert.Throws<IOException>(() => Keyring.Copy(spare, _path, _protector, new byte[16], aside), "another memory's id");
+        File.WriteAllText(spare, "damaged too");
+        Assert.Throws<IOException>(() => Keyring.Copy(spare, _path, _protector, made.StoreId, aside));
+        File.Delete(spare);
+        IOException missing = Assert.Throws<IOException>(() => Keyring.Copy(spare, _path, _protector, made.StoreId, aside));
+        AssertPlainSentence(missing.Message);
+        Assert.AreEqual("damaged again", File.ReadAllText(_path));
+        Assert.AreEqual(1, Directory.GetFiles(aside).Length);
+        Assert.AreEqual(0, Directory.GetFiles(_dir, "*.tmp").Length);
     }
 
     [Test]

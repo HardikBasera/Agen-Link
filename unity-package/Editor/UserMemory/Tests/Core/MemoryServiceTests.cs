@@ -125,6 +125,13 @@ public class MemoryServiceTests
 
     private string KeyFile { get { return Path.Combine(_folder, "keyring.alk"); } }
 
+    /// <summary>Takes the key away for good: the key file and its spare copy.</summary>
+    private void DeleteBothKeyFiles()
+    {
+        File.Delete(KeyFile);
+        File.Delete(Path.Combine(_folder, "keyring.bak"));
+    }
+
     /// <summary>Raises one number in the key file, as a newer Agen-Link would have left it.</summary>
     private void RaiseInKeyFile(string field)
     {
@@ -313,7 +320,7 @@ public class MemoryServiceTests
     public void Recall_LockedStoreSaysLocked()
     {
         Note note = SeedCs0104();
-        Reopen(() => File.Delete(KeyFile));
+        Reopen(DeleteBothKeyFiles);
         Assert.AreEqual(StoreState.Locked, _store.State, "notes without their key");
         foreach (ServiceReply reply in new[] { Search("CS0104"), ByIds(note.Id), _service.Recall(new RecallRequest()) })
         {
@@ -987,7 +994,7 @@ public class MemoryServiceTests
         Reopen(() => RaiseInKeyFile("minReader"));
         Assert.AreEqual("This memory was made by a newer Agen-Link. Update Agen-Link to use it." + Elsewhere, _service.Remember(request).Text);
 
-        Reopen(() => File.Delete(KeyFile));
+        Reopen(DeleteBothKeyFiles);
         ServiceReply locked = _service.Remember(request);
         Assert.IsFalse(locked.Ok);
         Assert.AreEqual("The memory is locked on this PC. Open the Memory tab in Agen-Link." + Elsewhere, locked.Text);
@@ -1854,7 +1861,7 @@ public class MemoryServiceTests
         Assert.AreEqual(1, _service.Hints(L(Cs0104Error), null, 2).Lines.Count, "a project that only reads still gets hints");
 
         _context.Mode = "learn";
-        Reopen(() => File.Delete(KeyFile));
+        Reopen(DeleteBothKeyFiles);
         HintsReply locked = _service.Hints(L(Cs0104Error), null, 2);
         Assert.AreEqual(0, locked.Lines.Count);
         Assert.AreEqual(0, locked.Ids.Count);
@@ -1929,7 +1936,7 @@ public class MemoryServiceTests
         _context.Mode = "use";
         Assert.AreEqual(1, _service.Pinned().Count);
 
-        Reopen(() => File.Delete(KeyFile));
+        Reopen(DeleteBothKeyFiles);
         Assert.AreEqual(0, _service.Pinned().Count);
 
         List<string> broken = null;

@@ -100,11 +100,12 @@ namespace AgenLink.UserMemory
         /// <summary>
         /// Writes the file so that readers never see a part of it. The folder is made if it is missing. An existing
         /// file is replaced. When the file stays in use through all tries, the old file is still there untouched,
-        /// the temp file is removed and an IOException says so.
+        /// the temp file is removed and an IOException says so. The tries take up to 6 seconds; with
+        /// <paramref name="once"/> there is only one, for work that nobody asked for and that can wait.
         /// </summary>
-        public static void WriteAtomic(string path, byte[] bytes)
+        public static void WriteAtomic(string path, byte[] bytes, bool once = false)
         {
-            Write(path, bytes, true);
+            Write(path, bytes, true, once ? 0 : MoveRetries);
         }
 
         /// <summary>
@@ -114,10 +115,10 @@ namespace AgenLink.UserMemory
         /// </summary>
         internal static void WriteNew(string path, byte[] bytes)
         {
-            Write(path, bytes, false);
+            Write(path, bytes, false, MoveRetries);
         }
 
-        private static void Write(string path, byte[] bytes, bool replace)
+        private static void Write(string path, byte[] bytes, bool replace, int retries)
         {
             string full = FileToChange(path, nameof(path));
             if (bytes == null) throw new ArgumentNullException(nameof(bytes));
@@ -158,7 +159,7 @@ namespace AgenLink.UserMemory
                     throw CouldNotSave(name, ErrorOf(e), e.HResult);
                 }
 
-                PutInPlace(temp, full, name, replace);
+                PutInPlace(temp, full, name, replace, retries);
                 placed = true;
             }
             finally
@@ -177,7 +178,7 @@ namespace AgenLink.UserMemory
             return new IOException("Could not save " + name + Code(error) + ".", hresult == AlreadyThereHResult ? HResultOf(UnknownError) : hresult);
         }
 
-        private static void PutInPlace(string temp, string target, string name, bool replace)
+        private static void PutInPlace(string temp, string target, string name, bool replace, int retries)
         {
             for (int attempt = 0; ; attempt++)
             {
@@ -187,7 +188,7 @@ namespace AgenLink.UserMemory
                 if (!IsBusy(error)) throw CouldNotSave(name, error, HResultOf(error));
                 // Windows gives the same answer for a file that is marked read-only. Waiting does not change that.
                 if (error == ERROR_ACCESS_DENIED && IsReadOnly(target)) throw new IOException("Could not save " + name + ". The file is read-only.", HResultOf(error));
-                if (attempt >= MoveRetries) throw new IOException("Could not save " + name + InUse, HResultOf(error));
+                if (attempt >= retries) throw new IOException("Could not save " + name + InUse, HResultOf(error));
                 WaitLonger(attempt);
             }
         }
@@ -324,6 +325,31 @@ namespace AgenLink.UserMemory
             return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         }
 
+        /// <summary>
+        /// One quick look: would reading this file still fail because another program has it? Never waits and never
+        /// throws. False when the file can be read, and also when it is gone: the answer to that is not to wait.
+        /// </summary>
+        internal static bool CannotBeReadNow(string path)
+        {
+            try
+            {
+                using (FileStream stream = OpenForRead(path)) stream.ReadByte();
+                return false;
+            }
+            catch (FileNotFoundException)
+            {
+                return false;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return false;
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                return true;
+            }
+        }
+
         private static byte[] ReadOnce(string full)
         {
             using (FileStream stream = OpenForRead(full))
@@ -412,9 +438,10 @@ namespace AgenLink.UserMemory
         /// <summary>
         /// Moves a file into another folder (made if it is missing) under its own name. It never overwrites: when the
         /// name is taken there, ".1", ".2" ... is added. Gives the new full path, or null when the file is not there
-        /// (any more). For files that failed their check, deleted notes and earlier versions.
+        /// (any more). For files that failed their check, deleted notes and earlier versions. A file in use is tried
+        /// again for up to 6 seconds, with <paramref name="once"/> not at all.
         /// </summary>
-        public static string MoveAside(string path, string folder)
+        public static string MoveAside(string path, string folder, bool once = false)
         {
             string full = FileToChange(path, nameof(path));
             string into = PathToChange(folder, nameof(folder));
@@ -443,7 +470,7 @@ namespace AgenLink.UserMemory
                 }
                 if (!File.Exists(full)) return null;   // somebody else moved or deleted it meanwhile
                 if (!IsBusy(error)) throw new IOException("Could not move " + name + Code(error) + ".", HResultOf(error));
-                if (waits >= MoveRetries) throw new IOException("Could not move " + name + InUse, HResultOf(error));
+                if (waits >= (once ? 0 : MoveRetries)) throw new IOException("Could not move " + name + InUse, HResultOf(error));
                 WaitLonger(waits++);
             }
         }

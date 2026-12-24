@@ -549,6 +549,41 @@ public class MemoryStoreSafetyTests
         File.WriteAllText(path, file.ToString(Formatting.None));
     }
 
+    /// <summary>Puts a key into a key file that this account cannot unwrap. A damaged one looks the same: Windows only says no.</summary>
+    private static void WrapForAnotherAccount(string path)
+    {
+        ChangeKeyFile(path, o => ((JObject)((JArray)o["keys"])[0])["wrapped"] = Convert.ToBase64String(new MemoryStoreTests.StandIn(2).Protect(new byte[32])));
+    }
+
+    /// <summary>Opens a file so that nobody else can even read it meanwhile.</summary>
+    private static FileStream HoldAlone(string path)
+    {
+        return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+    }
+
+    /// <summary>Opens a file so that everybody can read it, but nobody can move, replace or delete it.</summary>
+    private static FileStream HoldInPlace(string path)
+    {
+        return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+    }
+
+    /// <summary>Runs something and gives the milliseconds that the file code would have waited in it. Nobody really waits.</summary>
+    private static long Waited(Action action)
+    {
+        Action<int> realSleep = MemoryFiles.Sleep;
+        long waited = 0;
+        MemoryFiles.Sleep = ms => waited += ms;
+        try
+        {
+            action();
+        }
+        finally
+        {
+            MemoryFiles.Sleep = realSleep;
+        }
+        return waited;
+    }
+
     /// <summary>The key file of another memory of the same Windows account.</summary>
     private byte[] ForeignKey()
     {
@@ -563,6 +598,8 @@ public class MemoryStoreSafetyTests
     [TestCase("zeros")]
     [TestCase("cut short")]
     [TestCase("check value")]
+    [TestCase("wrapped key")]
+    [TestCase("protector name")]
     public void Spare_TheKeyFileIsLost_TheSpareOpensTheMemoryAndPutsItBack(string damage)
     {
         Note first, second, deleted;
@@ -575,6 +612,8 @@ public class MemoryStoreSafetyTests
             case "empty": File.WriteAllBytes(_bed.KeyFile, new byte[0]); break;
             case "zeros": File.WriteAllBytes(_bed.KeyFile, new byte[key.Length]); break;
             case "cut short": File.WriteAllBytes(_bed.KeyFile, key.Take(key.Length / 2).ToArray()); break;
+            case "wrapped key": WrapForAnotherAccount(_bed.KeyFile); break;
+            case "protector name": ChangeKeyFile(_bed.KeyFile, o => ((JObject)((JArray)o["keys"])[0])["protector"] = "stand-im"); break;
             default: ChangeKeyFile(_bed.KeyFile, o => ((JObject)((JArray)o["keys"])[0])["check"] = Convert.ToBase64String(new byte[32])); break;
         }
         byte[] damaged = damage == "deleted" ? null : File.ReadAllBytes(_bed.KeyFile);
@@ -599,6 +638,163 @@ public class MemoryStoreSafetyTests
         Assert.AreEqual(1, store.Save(NewNote("Saved with the same key"), "tester").Rev);
         Assert.AreEqual(3, _bed.Open().Entries().Count);
         Assert.AreEqual(0, _bed.Temps().Length);
+    }
+
+    [Test]
+    public void Spare_OneChangedByteAnywhereInTheKeyFile_IsRepaired_WithWindowsOwnProtection()
+    {
+        if (!KeyProtector.ForThisSystem().Available) Assert.Ignore("Windows only");
+        MemoryStore store = _bed.Open(new DpapiKeyProtector());
+        Note note = store.Save(NewNote("Saved while all was well"), "tester");
+        store.Dispose();
+        byte[] key = File.ReadAllBytes(_bed.KeyFile);
+
+        // Most of the file is the wrapped key, and Windows says the same about a damaged one as about another account's.
+        for (int at = 0; at < key.Length; at += 13)
+        {
+            byte[] damaged = (byte[])key.Clone();
+            damaged[at] ^= 0x01;
+            File.WriteAllBytes(_bed.KeyFile, damaged);
+            File.WriteAllBytes(_bed.SpareFile, key);
+
+            MemoryStore later = _bed.Open(new DpapiKeyProtector());
+            Assert.AreEqual(StoreState.Ready, later.State, "byte " + at + ": " + later.StateDetail);
+            Assert.AreEqual("Saved while all was well", later.Read(note.Id).Title, "byte " + at);
+            later.Dispose();
+            CollectionAssert.AreEqual(File.ReadAllBytes(_bed.KeyFile), File.ReadAllBytes(_bed.SpareFile), "byte " + at + ": both are good again");
+        }
+    }
+
+    [TestCase("the key file")]
+    [TestCase("the spare, and the key file is missing")]
+    [TestCase("the spare, and the key file is damaged")]
+    [TestCase("the only note, and nothing else tells whose key the spare is")]
+    public void Spare_AFileThatAnotherProgramHolds_LocksTheMemoryOnlyForThatLong(string held)
+    {
+        MemoryStore first = _bed.Open();
+        Note note = first.Save(NewNote("Saved while all was well"), "tester");
+        first.Dispose();
+        string path = held == "the key file" ? _bed.KeyFile : held.StartsWith("the spare", StringComparison.Ordinal) ? _bed.SpareFile : _bed.NoteFile(note.Id);
+        if (held.EndsWith("damaged", StringComparison.Ordinal)) File.WriteAllText(_bed.KeyFile, NotAKeyFile);
+        else if (path != _bed.KeyFile) File.Delete(_bed.KeyFile);
+        if (path == _bed.NoteFile(note.Id))
+            foreach (string name in new[] { "index.alm", "activity.alm" }) File.Delete(_bed.PathOf(name));
+
+        MemoryStore store = _bed.Open();
+        MemoryStore other = _bed.Open();
+        using (HoldAlone(path))
+        {
+            Waited(() => Assert.AreEqual(StoreState.Locked, store.State));
+            Waited(() => Assert.AreEqual(0, other.Entries().Count));
+            StringAssert.Contains(path == _bed.NoteFile(note.Id) ? "in use" : "could not be read", store.StateDetail);
+            StringAssert.DoesNotContain("start a new memory", store.StateDetail, "nothing is lost, so nobody is told to start again");
+            Assert.AreEqual(0, Waited(() => Assert.AreEqual(StoreState.Locked, store.State)), "while it is held, a look costs nothing");
+        }
+        Assert.AreEqual(StoreState.Ready, store.State, "the next call finds it free");
+        Assert.AreEqual("Saved while all was well", store.Read(note.Id).Title);
+        Assert.AreEqual(1, other.Entries().Count, "also a call that does not ask for the state");
+        Assert.AreEqual(1, store.Save(NewNote("And one more"), "tester").Rev);
+        CollectionAssert.AreEqual(File.ReadAllBytes(_bed.KeyFile), File.ReadAllBytes(_bed.SpareFile));
+    }
+
+    [Test]
+    public void Key_OfAnotherMemory_WhileTheOnlyNoteIsHeld_IsFoundOutWhenItIsFree()
+    {
+        MemoryStore first = _bed.Open();
+        Note note = first.Save(NewNote("Saved while all was well"), "tester");
+        first.Dispose();
+        foreach (string name in new[] { "index.alm", "activity.alm", "keyring.bak", "store.lock" }) File.Delete(_bed.PathOf(name));
+        File.WriteAllBytes(_bed.KeyFile, ForeignKey());
+
+        MemoryStore store = _bed.Open();
+        using (HoldAlone(_bed.NoteFile(note.Id)))
+        {
+            Waited(() =>
+            {
+                store.Entries();
+                Assert.IsFalse(File.Exists(_bed.PathOf("store.lock")), "nothing is written while nobody can say whose key it is");
+                Assert.Throws<IOException>(() => store.Save(NewNote("Must not be saved with this key"), "tester"));
+            });
+            Assert.AreEqual(1, Directory.GetFiles(_bed.PathOf("notes")).Length);
+            Assert.IsFalse(File.Exists(_bed.PathOf("index.alm")));
+        }
+        store.Entries();
+        Assert.AreEqual(StoreState.Locked, store.State, "the key opens, but not this note");
+        Assert.AreEqual(0, _bed.Quarantined().Length, "the note is not set aside because of the wrong key");
+        Assert.IsFalse(File.Exists(_bed.SpareFile), "and the wrong key gets no spare copy here");
+    }
+
+    [TestCase("key file")]
+    [TestCase("spare")]
+    public void Spare_ADamagedCopyThatCannotBeReplacedNow_DoesNotKeepAReaderWaiting(string damaged)
+    {
+        Note first, second, deleted;
+        Fill(out first, out second, out deleted);
+        byte[] key = File.ReadAllBytes(_bed.KeyFile);
+        string path = damaged == "spare" ? _bed.SpareFile : _bed.KeyFile;
+        File.WriteAllText(path, NotAKeyFile);
+
+        MemoryStore store = _bed.Open();
+        using (HoldInPlace(path))
+        {
+            long waited = Waited(() => Assert.AreEqual(2, store.Entries().Count));
+            Assert.Less(waited, 200, "a repair that nobody asked for is tried once");
+            waited = Waited(() =>
+            {
+                if (damaged == "spare") store.Save(NewNote("Saved beside a damaged spare"), "tester");
+                else Assert.Throws<IOException>(() => store.Save(NewNote("Must not be saved with one key file"), "tester"));
+            });
+            Assert.Greater(waited, 2000, "a save gives the other program time to let go");
+        }
+        store.Save(NewNote("Saved afterwards"), "tester");
+        store.Dispose();
+        _bed.Open().Entries();
+        CollectionAssert.AreEqual(key, File.ReadAllBytes(_bed.KeyFile));
+        CollectionAssert.AreEqual(key, File.ReadAllBytes(_bed.SpareFile));
+    }
+
+    /// <summary>Counts how often a key is unwrapped: every try to repair a key file does that again.</summary>
+    private sealed class Counting : IKeyProtector
+    {
+        private readonly IKeyProtector _inner = new MemoryStoreTests.StandIn(1);
+        public int Unwrapped;
+
+        public string Name { get { return _inner.Name; } }
+        public bool Available { get { return true; } }
+        public byte[] Protect(byte[] key) { return _inner.Protect(key); }
+        public byte[] Unprotect(byte[] wrapped) { Unwrapped++; return _inner.Unprotect(wrapped); }
+    }
+
+    [TestCase("key file")]
+    [TestCase("spare")]
+    public void Spare_ARepairThatKeepsFailing_IsTriedLessAndLessOften(string damaged)
+    {
+        Note first, second, deleted;
+        Fill(out first, out second, out deleted);
+        string path = damaged == "spare" ? _bed.SpareFile : _bed.KeyFile;
+        File.WriteAllText(path, NotAKeyFile);
+
+        var protector = new Counting();
+        MemoryStore store = _bed.Open(protector);
+        store.RepairPauseMs = 40;
+        using (HoldInPlace(path))
+        {
+            store.Entries();
+            int before = protector.Unwrapped, tries = 0;
+            Stopwatch watch = Stopwatch.StartNew();
+            while (watch.ElapsedMilliseconds < 1000)
+            {
+                store.Entries();
+                if (protector.Unwrapped != before) tries++;
+                before = protector.Unwrapped;
+                Thread.Sleep(2);
+            }
+            // Pauses of 40, 80, 160, 320 and 640 ms: the fifth try would come after 600 ms, the sixth after 1240 ms.
+            Assert.LessOrEqual(tries, 4);
+            Assert.GreaterOrEqual(tries, 1, "it does not give up");
+        }
+        store.Save(NewNote("A real save does not wait for the pause to end"), "tester");
+        CollectionAssert.AreEqual(File.ReadAllBytes(_bed.KeyFile), File.ReadAllBytes(_bed.SpareFile));
     }
 
     [Test]
@@ -689,13 +885,23 @@ public class MemoryStoreSafetyTests
         Note first, second, deleted;
         Fill(out first, out second, out deleted);
         byte[] key = File.ReadAllBytes(_bed.KeyFile);
-        var cases = new Dictionary<string, StoreState> { { "newer", StoreState.Newer }, { "another account", StoreState.Locked }, { "another memory", StoreState.Locked } };
+        var cases = new Dictionary<string, StoreState>
+        {
+            { "newer", StoreState.Newer }, { "another account", StoreState.Locked }, { "another memory", StoreState.Locked },
+            { "another account's other memory", StoreState.Locked }, { "another account, newer writer", StoreState.Locked },
+        };
         foreach (KeyValuePair<string, StoreState> one in cases)
         {
             File.WriteAllBytes(_bed.KeyFile, key);
+            File.WriteAllBytes(_bed.SpareFile, key);
             if (one.Key == "newer") ChangeKeyFile(_bed.KeyFile, o => o["minReader"] = Keyring.CurrentFormat + 1);
             else if (one.Key == "another memory") File.WriteAllBytes(_bed.KeyFile, ForeignKey());
-            else ChangeKeyFile(_bed.KeyFile, o => ((JObject)((JArray)o["keys"])[0])["wrapped"] = Convert.ToBase64String(new MemoryStoreTests.StandIn(2).Protect(new byte[32])));
+            else WrapForAnotherAccount(_bed.KeyFile);
+            // A memory of another account has a spare of that account too. With a spare that opens here, the key file
+            // still has to be the same memory's, and one this version may write.
+            if (one.Key == "another account") File.Copy(_bed.KeyFile, _bed.SpareFile, true);
+            else if (one.Key == "another account's other memory") ChangeKeyFile(_bed.KeyFile, o => o["storeId"] = new string('0', 32));
+            else if (one.Key == "another account, newer writer") ChangeKeyFile(_bed.KeyFile, o => o["minWriter"] = Keyring.CurrentFormat + 1);
             Dictionary<string, string> before = _bed.Snapshot();
 
             MemoryStore store = _bed.Open();
@@ -1661,6 +1867,78 @@ public class MemoryStoreSafetyTests
         }
         Assert.IsTrue(store.DeleteForever(gone.Id));
         AssertNoTrace(store, gone, stays);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void DeleteForever_AnIndexThatCannotBeWritten_FailsAndTheTitleNeverComesBack(bool byThePurge)
+    {
+        MemoryStore store = _bed.Open();
+        Note stays = store.Save(NewNote("Stays"), "tester");
+        Note gone = store.Save(NewNote("Private words"), "tester");
+        string trash = _bed.PathOf("trash", gone.Id + ".alm");
+        using (HoldInPlace(_bed.PathOf("index.alm")))
+        {
+            Waited(() =>
+            {
+                Assert.IsTrue(store.Delete(gone.Id, "tester"));
+                if (byThePurge)
+                {
+                    _bed.Now = _bed.Now.AddDays(TrashDaysPlusOne);
+                    Assert.AreEqual(0, store.PurgeTrash());
+                }
+                else
+                {
+                    var failure = Assert.Throws<IOException>(() => store.DeleteForever(gone.Id));
+                    StringAssert.Contains("in use", failure.Message);
+                }
+            });
+            StringAssert.Contains("Private words", IndexText(), "the index still says it");
+            Assert.IsTrue(File.Exists(trash), "so the note stays in the trash, where deleting it can be asked for again");
+        }
+        if (byThePurge) Assert.AreEqual(1, store.PurgeTrash());
+        else Assert.IsTrue(store.DeleteForever(gone.Id));
+        Assert.IsFalse(File.Exists(trash));
+        StringAssert.DoesNotContain("Private words", IndexText());
+
+        store.Save(NewNote("One more"), "tester");
+        StringAssert.DoesNotContain("Private words", IndexText());
+        StringAssert.DoesNotContain("Private words", ActivityText());
+        Assert.IsFalse(Actions(store).Contains("missing"));
+        Assert.AreEqual("Stays", store.Read(stays.Id).Title);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void DeleteForever_AnOldTrashFileOfANoteThatIsThere_TakesNothingFromTheNote(bool byThePurge)
+    {
+        MemoryStore store = _bed.Open();
+        Note note = WithHistory(store, "Put back from a file backup");
+        store.CountUse(new[] { note.Id }, 100);
+        store.Flush();
+        byte[] file = File.ReadAllBytes(_bed.NoteFile(note.Id));
+        Directory.CreateDirectory(_bed.PathOf("quarantine"));
+        File.WriteAllBytes(_bed.PathOf("quarantine", note.Id + ".alm"), file);
+        store.Delete(note.Id, "tester");
+        File.WriteAllBytes(_bed.NoteFile(note.Id), file);
+        store.Refresh();
+        Assert.AreEqual(1, store.Trash().Count);
+
+        if (byThePurge)
+        {
+            _bed.Now = _bed.Now.AddDays(TrashDaysPlusOne);
+            Assert.AreEqual(1, store.PurgeTrash());
+        }
+        else
+        {
+            Assert.IsTrue(store.DeleteForever(note.Id));
+        }
+        Assert.AreEqual(0, store.Trash().Count, "the old file is gone from the trash");
+        Assert.AreEqual(note.Title, store.Read(note.Id).Title);
+        Assert.AreEqual(1, store.History(note.Id).Count, "the note keeps its earlier version");
+        Assert.AreEqual(1, store.Usage(note.Id).Uses, "its counters");
+        Assert.AreEqual(1, _bed.Quarantined().Length, "its copy that was set aside");
+        Assert.IsTrue(store.Activity(1000).Where(e => e.NoteId == note.Id).All(e => e.Title.Length > 0), "and its titles");
     }
 
     [Test]

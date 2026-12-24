@@ -16,7 +16,9 @@ namespace AgenLink.UserMemory
         /// <summary>
         /// A key file is there, but its key cannot be opened here: it was made by another Windows account or on another
         /// PC, it holds no key for this system's kind of protection, or the file cannot be read right now. The file
-        /// itself may be fine, so it is never replaced by its spare copy.
+        /// itself may be fine. It may also be damaged: Windows says the same about a damaged key as about one of
+        /// another account. Only a spare copy that opens here and names the same memory tells the two apart, see
+        /// <see cref="Keyring.NamesMemory"/>.
         /// </summary>
         Locked,
         /// <summary>A newer Agen-Link wrote it and says that this version must not read it.</summary>
@@ -173,7 +175,18 @@ namespace AgenLink.UserMemory
         /// </summary>
         public static KeyringState TryLoad(string path, IKeyProtector protector, out Keyring keyring, out string problem)
         {
+            bool unreadable;
+            return TryLoad(path, protector, out keyring, out problem, out unreadable);
+        }
+
+        /// <summary>
+        /// The same, and in <paramref name="unreadable"/> whether the answer is Locked only because the file could not
+        /// be read just now. It says nothing about the file then, and a later look can give another answer.
+        /// </summary>
+        internal static KeyringState TryLoad(string path, IKeyProtector protector, out Keyring keyring, out string problem, out bool unreadable)
+        {
             keyring = null;
+            unreadable = false;
             try
             {
                 return Load(path, protector, out keyring, out problem);
@@ -184,7 +197,33 @@ namespace AgenLink.UserMemory
                 if (keyring != null) keyring.Dispose();
                 keyring = null;
                 problem = Unreadable;
+                unreadable = true;
                 return KeyringState.Locked;
+            }
+        }
+
+        /// <summary>
+        /// Is this a key file that names the memory with this id and that this version may replace? Asked about a key
+        /// file whose key does not open, when a spare copy of that memory does. Not a proof of anything: the id is no
+        /// secret. No for a file that a newer Agen-Link says must not be read or written, and when it cannot be read
+        /// now. Never throws and never writes.
+        /// </summary>
+        internal static bool NamesMemory(string path, byte[] storeId)
+        {
+            try
+            {
+                byte[] bytes;
+                JObject file;
+                long format, minReader, minWriter;
+                return MemoryFiles.TryReadShared(path, out bytes) && TryParse(bytes, out file) && Text(file, "magic") == Magic
+                    && Number(file, "format", out format)
+                    && NumberOr(file, "minReader", format, out minReader) && minReader <= CurrentFormat
+                    && NumberOr(file, "minWriter", format, out minWriter) && minWriter <= CurrentFormat
+                    && MemoryCrypto.FixedTimeEquals(FromHex(Text(file, "storeId")), storeId);
+            }
+            catch (Exception)
+            {
+                return false;
             }
         }
 
@@ -236,9 +275,9 @@ namespace AgenLink.UserMemory
         /// here, belong to the memory with this id and allow this version to write; otherwise nothing is changed.
         /// With a folder in <paramref name="setAsideInto"/> a file that is in the way is moved there and never
         /// deleted; without one it is replaced. Call it under the store's lock. Throws IOException when the copy was
-        /// not made.
+        /// not made. A file in the way that another program holds is waited for, with <paramref name="once"/> not.
         /// </summary>
-        internal static void Copy(string from, string to, IKeyProtector protector, byte[] storeId, string setAsideInto)
+        internal static void Copy(string from, string to, IKeyProtector protector, byte[] storeId, string setAsideInto, bool once = false)
         {
             byte[] bytes;
             if (!MemoryFiles.TryReadShared(from, out bytes)) throw new IOException(NotCopied);
@@ -257,11 +296,11 @@ namespace AgenLink.UserMemory
 
             if (setAsideInto == null)
             {
-                MemoryFiles.WriteAtomic(to, bytes);
+                MemoryFiles.WriteAtomic(to, bytes, once);
                 return;
             }
-            MemoryFiles.MoveAside(to, setAsideInto);
-            MemoryFiles.WriteNew(to, bytes);
+            MemoryFiles.MoveAside(to, setAsideInto, once);
+            MemoryFiles.WriteNew(to, bytes);   // nothing is in the way any more
         }
 
         private static KeyringState Open(byte[] bytes, IKeyProtector protector, out Keyring keyring, out string problem)

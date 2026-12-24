@@ -406,6 +406,22 @@ namespace AgenLink.UserMemory
             }
         }
 
+        /// <summary>
+        /// How many notes wait for the user's approval, as far as this store knows them now. For a label that is drawn
+        /// often: it opens no file and never waits. -1 while the store is busy.
+        /// </summary>
+        public int WaitingForReview()
+        {
+            if (!Monitor.TryEnter(_gate)) return -1;
+            try
+            {
+                int waiting = 0;
+                foreach (IndexEntry entry in View()) if (entry.Status == NoteStatus.Candidate) waiting++;
+                return waiting;
+            }
+            finally { Monitor.Exit(_gate); }
+        }
+
         /// <summary>The note, or null when there is none or its file failed the check.</summary>
         public Note Read(string id)
         {

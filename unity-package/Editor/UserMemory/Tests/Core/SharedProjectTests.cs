@@ -89,6 +89,7 @@ public class SharedProjectTests
         public override bool FolderExists(string path) { return Inside(path) && base.FolderExists(path); }
         public override bool FileExists(string path) { return Inside(path) && base.FileExists(path); }
         public override bool HasEntries(string folder) { return Inside(folder) && base.HasEntries(folder); }
+        public override bool IsLink(string path) { return Inside(path) && base.IsLink(path); }
         public override Stream OpenRead(string path)
         {
             if (!Inside(path)) throw new FileNotFoundException();
@@ -101,13 +102,23 @@ public class SharedProjectTests
     {
         public readonly Dictionary<string, string> FilesByPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public readonly List<string> Touched = new List<string>();
+        /// <summary>The entries that are links. What a link leads to is whatever FilesByPath holds below it.</summary>
+        public readonly HashSet<string> Links = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Every path of a call that goes where a link leads. Asking whether an entry is a link is not one of them.</summary>
+        public readonly List<string> Followed = new List<string>();
         public bool Throws;
         private string Seen(string path)
+        {
+            Followed.Add(path);
+            return Asked(path);
+        }
+        private string Asked(string path)
         {
             Touched.Add(path);
             if (Throws) throw new IOException("the disk is gone");
             return path.Replace('/', '\\').TrimEnd('\\');
         }
+        public override bool IsLink(string path) { return Links.Contains(Asked(path)); }
         public override bool FileExists(string path) { return FilesByPath.ContainsKey(Seen(path)); }
         public override bool FolderExists(string path)
         {
@@ -227,6 +238,132 @@ public class SharedProjectTests
         Assert.IsTrue(SharedProject.IsElsewhere("\\\\?\\UNC\\localhost\\agenlink-test\\x", Share + "\\Game"), "A device form is never followed.");
     }
 
+    // ---------------------------------------------------------------- never through a link
+
+    private const string Store = "C:\\work\\store";
+    private const string MainGit = "C:\\work\\main\\.git";
+
+    /// <summary>A project whose .git is a file, as a worktree has it: the git folder is in a store, the config in the main repository.</summary>
+    private static Fake Worktree()
+    {
+        var files = new Fake();
+        files.FilesByPath[Local + "\\.git"] = "gitdir: C:/work/store/wt\n";
+        files.FilesByPath[Store + "\\wt\\commondir"] = "C:/work/main/.git\n";
+        files.FilesByPath[MainGit + "\\config"] = LocalConfig;
+        return files;
+    }
+
+    private static void AssertNotFollowed(Fake files, string link)
+    {
+        string start = link + "\\";
+        Assert.IsFalse(files.Followed.Exists(p => (p.Replace('/', '\\').TrimEnd('\\') + "\\").StartsWith(start, StringComparison.OrdinalIgnoreCase)),
+            "No file call may go to a link or through it: it may lead to another computer.");
+    }
+
+    [Test]
+    public void Detect_ARepositoryWithoutLinksIsStillReadAsBefore()
+    {
+        SharedInfo info = SharedProject.Detect(Local, Worktree());
+        Assert.IsTrue(info.IsGitRepo);
+        Assert.IsFalse(info.HasRemote, "With no link anywhere the config is read and it names no remote.");
+
+        var plain = new Fake();
+        plain.FilesByPath[Local + "\\.git\\config"] = LocalConfig;
+        info = SharedProject.Detect(Local, plain);
+        Assert.IsTrue(info.IsGitRepo);
+        Assert.IsFalse(info.HasRemote, "The same for a plain .git folder.");
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void Detect_ALinkAsTheGitFolderIsNotFollowed(bool gitIsAFile)
+    {
+        var files = new Fake();
+        if (gitIsAFile) files.FilesByPath[Local + "\\.git"] = "gitdir: C:/work/store/wt\n";
+        else files.FilesByPath[Local + "\\.git\\config"] = LocalConfig;   // what lies behind the link says "no remote"
+        files.Links.Add(Local + "\\.git");
+        SharedInfo info = SharedProject.Detect(Local, files);
+        AssertCareful(info, "A .git that is a link may lead to another computer, so the project counts as shared.");
+        AssertSameFolder(Local, info.GitFolder);
+        AssertNotFollowed(files, Local + "\\.git");
+    }
+
+    [TestCase("config")]
+    [TestCase("remotes")]
+    [TestCase("branches")]
+    public void Detect_ALinkInsideTheGitFolderIsNotFollowed(string name)
+    {
+        var files = new Fake();
+        files.FilesByPath[Local + "\\.git\\HEAD"] = "ref: refs/heads/main\n";
+        files.FilesByPath[Local + "\\.git\\config"] = LocalConfig;
+        string link = Local + "\\.git\\" + name;
+        files.Links.Add(link);
+        SharedInfo info = SharedProject.Detect(Local, files);
+        AssertCareful(info, "A link in the git folder is not followed, so the project counts as shared.");
+        AssertSameFolder(Local, info.GitFolder);
+        AssertNotFollowed(files, link);
+    }
+
+    [TestCase(Store)]                        // a folder on the way to the git folder
+    [TestCase(Store + "\\wt")]               // the git folder that the .git file names
+    [TestCase(Store + "\\wt\\commondir")]    // the file that names the common folder
+    [TestCase("C:\\work\\main")]             // a folder on the way to the common folder
+    [TestCase(MainGit)]                      // the common folder
+    [TestCase(MainGit + "\\config")]         // the config file
+    [TestCase(MainGit + "\\remotes")]
+    [TestCase(MainGit + "\\branches")]
+    public void Detect_ALinkOnTheWayToTheConfigIsNotFollowed(string link)
+    {
+        Fake files = Worktree();
+        files.Links.Add(link);
+        SharedInfo info = SharedProject.Detect(Local, files);
+        AssertCareful(info, "A link on the way to the config is not followed, so the project counts as shared.");
+        AssertSameFolder(Local, info.GitFolder);
+        AssertNotFollowed(files, link);
+    }
+
+    [Test]
+    public void Detect_ALinkInsideTheProjectIsNotFollowed()
+    {
+        var files = new Fake();
+        files.FilesByPath[Local + "\\.git"] = "gitdir: tools/store/wt\n";
+        files.FilesByPath[Local + "\\tools\\store\\wt\\config"] = LocalConfig;
+        Assert.IsFalse(SharedProject.Detect(Local, files).HasRemote, "Without a link this git folder is read.");
+        files.Followed.Clear();
+        files.Links.Add(Local + "\\tools\\store");
+        AssertCareful(SharedProject.Detect(Local, files), "A link below the project folder came with the project and is not followed.");
+        AssertNotFollowed(files, Local + "\\tools\\store");
+    }
+
+    [TestCase("C:\\work")]
+    [TestCase(Local)]
+    public void Detect_AProjectThatSitsBehindALinkIsStillRead(string link)
+    {
+        Fake files = Worktree();
+        files.FilesByPath[Store + "\\wt\\commondir"] = "..\n";
+        files.FilesByPath[Store + "\\config"] = LocalConfig;
+        files.Links.Add(link);   // a cloud folder, for one: the user opened the project there
+        SharedInfo info = SharedProject.Detect(Local, files);
+        Assert.IsTrue(info.IsGitRepo);
+        Assert.IsFalse(info.HasRemote, "The folders that lead to the project itself may be links.");
+
+        var plain = new Fake();
+        plain.FilesByPath[Local + "\\.git\\config"] = LocalConfig;
+        plain.Links.Add(link);
+        Assert.IsFalse(SharedProject.Detect(Local, plain).HasRemote, "The same for a plain .git folder.");
+    }
+
+    [Test]
+    public void Detect_AnEntryThatIsNotThereIsNoLink()
+    {
+        string missing = Path.Combine(_root, "nothing-here", "config");
+        Assert.IsFalse(GitFiles.Real.IsLink(missing), "A file that is not there is no link.");
+        Assert.IsFalse(GitFiles.Real.IsLink(Path.Combine(_root, "nothing")), "A folder that is not there is no link.");
+        Assert.IsFalse(GitFiles.Real.IsLink(_root), "An ordinary folder is no link.");
+        Write(Path.Combine(_root, "plain.txt"), "x");
+        Assert.IsFalse(GitFiles.Real.IsLink(Path.Combine(_root, "plain.txt")), "An ordinary file is no link.");
+    }
+
     // ---------------------------------------------------------------- the search goes to the top
 
     [Test]
@@ -316,7 +453,7 @@ public class SharedProjectTests
     {
         var files = new Fake();
         AssertNotARepo(SharedProject.Detect(Deep(SharedProject.MaxParents), files));
-        Assert.AreEqual(2 * (SharedProject.MaxParents + 1), files.Touched.Count, "Every folder up to the top is looked at once.");
+        Assert.AreEqual(2 * (SharedProject.MaxParents + 1), files.Followed.Count,"Every folder up to the top is looked at once.");
 
         SharedInfo info = SharedProject.Detect(Deep(SharedProject.MaxParents + 5), new Fake());
         AssertCareful(info, "When the search stops before the top of the drive, nothing is known, so the project counts as shared.");

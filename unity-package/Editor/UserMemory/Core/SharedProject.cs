@@ -24,6 +24,27 @@ namespace AgenLink.UserMemory
         public virtual bool FileExists(string path) { return File.Exists(path); }
         public virtual bool HasEntries(string folder) { return Directory.GetFileSystemEntries(folder).Length > 0; }
 
+        /// <summary>
+        /// True when the entry itself is a link: a symbolic link, a junction, or anything else that Windows calls a
+        /// reparse point. Only the entry's own attributes are read, so the link is not followed. An entry that is
+        /// not there is no link.
+        /// </summary>
+        public virtual bool IsLink(string path)
+        {
+            try
+            {
+                return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+            }
+            catch (FileNotFoundException)
+            {
+                return false;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return false;
+            }
+        }
+
         /// <summary>Opens a file for reading without locking other programs out.</summary>
         public virtual Stream OpenRead(string path)
         {
@@ -35,7 +56,7 @@ namespace AgenLink.UserMemory
     /// Tells whether a project lives in a git repository that has a remote. It only reads files: git is never run.
     /// It never throws. Whenever the answer cannot be worked out, it is the careful one: a repository, and shared.
     /// It never follows a path to another computer: opening a file there would hand the user's network login to
-    /// whoever wrote that path into a downloaded project.
+    /// whoever wrote that path into a downloaded project. For the same reason no link at or below .git is followed.
     /// </summary>
     internal static class SharedProject
     {
@@ -81,13 +102,15 @@ namespace AgenLink.UserMemory
                     if (folder.Length > root.Length) folder = folder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
                     string dotGit = Path.Combine(folder, ".git");
-                    bool isFolder = files.FolderExists(dotGit);
-                    if (isFolder || files.FileExists(dotGit))
+                    bool isLink = files.IsLink(dotGit);   // asked first: the two calls below would go where a link leads
+                    bool isFolder = !isLink && files.FolderExists(dotGit);
+                    if (isLink || isFolder || files.FileExists(dotGit))
                     {
                         Careful(info);   // the careful answer, until the config says otherwise
                         info.GitFolder = folder;
+                        if (isLink) return info;
                         string config = isFolder ? Path.Combine(dotGit, "config") : ConfigBehindFile(dotGit, folder, files);
-                        info.HasRemote = config == null || ConfigHasRemote(config, files);
+                        info.HasRemote = config == null || LeadsThroughALink(config, folder, files) || ConfigHasRemote(config, files);
                         return info;
                     }
 
@@ -129,6 +152,7 @@ namespace AgenLink.UserMemory
             if (gitDir == null) return null;
 
             string commonFile = Path.Combine(gitDir, "commondir");
+            if (LeadsThroughALink(commonFile, folder, files)) return null;
             if (!files.FileExists(commonFile)) return Path.Combine(gitDir, "config");
             string common = ReadText(commonFile, 4096, out cut, files);
             if (common == null) return null;
@@ -146,6 +170,33 @@ namespace AgenLink.UserMemory
             if (written.Length == 0 || IsElsewhere(written, home)) return null;
             string full = Path.GetFullPath(Path.Combine(from, written));
             return IsElsewhere(full, home) ? null : full;
+        }
+
+        /// <summary>
+        /// True when an entry on the way to this path, or the path itself, is a link. It is read from the top of the
+        /// drive down, one entry at a time, and stops at the first link, so nothing behind a link is ever touched: the
+        /// link may lead to another computer. The folder that holds .git and the folders above it may be links (a
+        /// cloud folder, for one): the user opened the project there.
+        /// </summary>
+        private static bool LeadsThroughALink(string path, string home, GitFiles files)
+        {
+            string full = Path.GetFullPath(path);
+            string above = Path.GetFullPath(home).TrimEnd('\\', '/') + "\\";
+            int at = (Path.GetPathRoot(full) ?? "").Length;
+            while (at < full.Length)
+            {
+                if (IsSlash(full[at]))
+                {
+                    at++;
+                    continue;
+                }
+                int end = NextSlash(full, at);
+                if (end < 0) end = full.Length;
+                string entry = full.Substring(0, end);
+                if (!above.StartsWith(entry + "\\", StringComparison.OrdinalIgnoreCase) && files.IsLink(entry)) return true;
+                at = end;
+            }
+            return false;
         }
 
         /// <summary>
@@ -260,6 +311,7 @@ namespace AgenLink.UserMemory
                 foreach (string name in new[] { "remotes", "branches" })
                 {
                     string folder = Path.Combine(gitFolder, name);
+                    if (files.IsLink(folder)) return true;   // not followed: the careful answer
                     if (files.FolderExists(folder) && files.HasEntries(folder)) return true;
                 }
                 return false;

@@ -34,6 +34,8 @@ namespace AgenLink.UserMemory
     {
         public const int MaxTitle = 100, MaxSummary = 200, MaxBody = 1500, MaxTags = 6, MaxTriggers = 6, MaxScope = 5, MaxLinks = 5, MaxTagLength = 30, MaxTriggerLength = 60;
         public const int MinTriggerLength = 3, MaxScopeLength = 20;
+        /// <summary>The texts that say where a note comes from. The writer of a note cannot change them, so they are cut, not refused.</summary>
+        public const int MaxOriginLabel = 60, MaxOriginAi = 20, MaxOriginUnity = 20, ProjectKeyLength = 16;
 
         /// <summary>A field more than this many times over its limit is refused as it is, before any cleaning.</summary>
         internal const int RawFactor = 8;
@@ -141,21 +143,36 @@ namespace AgenLink.UserMemory
         private static string Strip(string s)
         {
             var sb = new StringBuilder(s.Length);
+            int sign = -1;   // where in "s" the last kept character starts, when a mark may follow it
             for (int i = 0; i < s.Length; i++)
             {
                 char c = s[i];
+                int kept = sb.Length;
                 if (char.IsHighSurrogate(c))
                 {
                     if (i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]))
                     {
                         int code = char.ConvertToUtf32(c, s[i + 1]);
-                        // U+E0000..U+E007F are "tag" characters: invisible, and able to hide a whole message.
-                        if (code < 0xE0000 || code > 0xE007F) sb.Append(c).Append(s[i + 1]);
+                        // U+E0000..U+E0FFF are "tag" characters and marks that show nothing: able to hide a whole
+                        // message. The two short runs are layout marks of shorthand and of music, also never shown.
+                        bool hidden = (code >= 0xE0000 && code <= 0xE0FFF) || (code >= 0x1BCA0 && code <= 0x1BCA3) || (code >= 0x1D173 && code <= 0x1D17A);
+                        if (!hidden)
+                        {
+                            sb.Append(c).Append(s[i + 1]);
+                            sign = i;
+                        }
                         i++;
                     }
                     continue;
                 }
                 if (char.IsLowSurrogate(c)) continue;
+                if (c == '\uFE0F')
+                {
+                    // The mark that makes a sign an emoji: one may stay, right after a sign. Anywhere else it shows nothing.
+                    if (sign >= 0 && IsSign(CharUnicodeInfo.GetUnicodeCategory(s, sign))) sb.Append(c);
+                    sign = -1;
+                    continue;
+                }
                 if (c == '\r')
                 {
                     if (i + 1 < s.Length && s[i + 1] == '\n') i++;
@@ -173,12 +190,21 @@ namespace AgenLink.UserMemory
                 {
                     sb.Append(c);
                 }
+                if (sb.Length > kept) sign = i;
             }
             return sb.ToString();
         }
 
+        private static bool IsSign(UnicodeCategory category)
+        {
+            return category == UnicodeCategory.OtherSymbol || category == UnicodeCategory.MathSymbol;
+        }
+
         private static bool IsRemoved(char c)
         {
+            if (c == 0x034F || c == 0x115F || c == 0x1160 || c == 0x3164 || c == 0xFFA0) return true;   // joiner, Korean fillers
+            if (c == 0x17B4 || c == 0x17B5 || (c >= 0x180B && c <= 0x180F)) return true;                   // Khmer and Mongolian marks that show nothing
+            if ((c >= 0xFE00 && c <= 0xFE0F) || (c >= 0xFFF9 && c <= 0xFFFB)) return true;                 // variation selectors, annotation marks
             if (c < 0x20 || (c >= 0x7F && c <= 0x9F)) return true;   // control characters: C0, DEL, C1
             if (c == 0x00AD || c == 0xFEFF) return true;             // soft hyphen, zero width no-break space
             if (c >= 0x200B && c <= 0x200F) return true;             // zero width characters, left-to-right and right-to-left marks
@@ -373,10 +399,10 @@ namespace AgenLink.UserMemory
             note.Type = LowerAscii(CleanLine(note.Type));
             note.Status = LowerAscii(CleanLine(note.Status));
             note.Source = LowerAscii(CleanLine(note.Source));
-            note.OriginProject = CleanLine(note.OriginProject);
-            note.OriginLabel = CleanLine(note.OriginLabel);
-            note.OriginAi = CleanLine(note.OriginAi);
-            note.OriginUnity = CleanLine(note.OriginUnity);
+            note.OriginProject = CleanLine(Head(note.OriginProject, RawFactor * ProjectKeyLength));
+            note.OriginLabel = CleanOrigin(note.OriginLabel, MaxOriginLabel);
+            note.OriginAi = CleanOrigin(note.OriginAi, MaxOriginAi);
+            note.OriginUnity = CleanOrigin(note.OriginUnity, MaxOriginUnity);
             note.Tags = CleanTags(note.Tags);
             note.Triggers = CleanTriggers(note.Triggers);
             note.Scope = CleanScope(note.Scope);
@@ -385,6 +411,8 @@ namespace AgenLink.UserMemory
             if (!NoteTypes.IsValid(note.Type)) return RuleResult.Bad("The type of the note is not known. Use one of: " + string.Join(", ", NoteTypes.All) + ".");
             if (!NoteStatus.IsValid(note.Status)) return RuleResult.Bad("The status of the note is not known. Use active, candidate or archived.");
             if (!NoteSource.IsValid(note.Source)) return RuleResult.Bad("The source of the note is not known. Use user, agent, manual or import.");
+
+            if (!IsProjectKey(note.OriginProject)) return RuleResult.Bad("The project key of the note is not valid. It is empty or " + Number(ProjectKeyLength) + " small hex characters.");
 
             if (note.Title.Length == 0) return RuleResult.Bad("The title is empty. Give the note a title of up to " + Number(MaxTitle) + " characters.");
             if (note.Title.Length > MaxTitle) return TooLong("The title", note.Title.Length, MaxTitle);
@@ -422,6 +450,45 @@ namespace AgenLink.UserMemory
         private static int Length(string s)
         {
             return s == null ? 0 : s.Length;
+        }
+
+        /// <summary>The first characters of a text, never half of a character pair.</summary>
+        private static string Head(string s, int max)
+        {
+            if (s == null || s.Length <= max) return s;
+            return s.Substring(0, char.IsHighSurrogate(s[max - 1]) ? max - 1 : max);
+        }
+
+        /// <summary>
+        /// A text that says where a note comes from (project name, AI, Unity version): cleaned and cut at its limit.
+        /// The program fills these in, not the writer of the note, so a long one is cut and one that the safety
+        /// check would refuse is left out. A note is never refused because of the name of a project folder.
+        /// </summary>
+        private static string CleanOrigin(string s, int max)
+        {
+            string whole = CleanLine(Head(s, RawFactor * max));
+            string text = CleanLine(Head(whole, max));
+            if (text.Length == 0) return "";
+            try
+            {
+                // Checked before the cut as well: half of a bad sentence is not kept.
+                if (Steers(whole) || Examine(whole) != null) return "";
+                return text == whole || (!Steers(text) && Examine(text) == null) ? text : "";
+            }
+            catch (Exception)
+            {
+                return "";   // it could not be checked
+            }
+        }
+
+        /// <summary>Empty, or exactly sixteen characters out of 0-9 and a-f: what <see cref="ProjectKey.Of"/> gives.</summary>
+        private static bool IsProjectKey(string s)
+        {
+            if (s.Length == 0) return true;
+            if (s.Length != ProjectKeyLength) return false;
+            foreach (char c in s)
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+            return true;
         }
 
         private static RuleResult TooLong(string what, int size, int limit)
@@ -510,8 +577,9 @@ namespace AgenLink.UserMemory
 
         /// <summary>
         /// Refuses a note that could steer an AI or harm the reader: instructions to an AI, "run this" lines, model
-        /// control tokens, active HTML, Markdown pictures, and web addresses outside a short list. Looks at title,
-        /// summary, body, tags and triggers. Does not change the note. Any error, a check that runs too long
+        /// control tokens, active HTML, Markdown pictures, and web addresses outside a short list. Looks at every text
+        /// that is stored or shown: title, summary, body, tags, triggers, scope words, links and the four texts that
+        /// say where the note comes from. Does not change the note. Any error, a check that runs too long
         /// included, refuses the note.
         /// </summary>
         public static RuleResult CheckSafe(Note note)
@@ -525,9 +593,11 @@ namespace AgenLink.UserMemory
             if (note == null) return RuleResult.Bad(NotChecked);
             try
             {
-                var texts = new List<string> { note.Title, note.Summary, note.Body };
+                var texts = new List<string> { note.Title, note.Summary, note.Body, note.OriginLabel, note.OriginAi, note.OriginUnity, note.OriginProject };
                 if (note.Tags != null) texts.AddRange(note.Tags);
                 if (note.Triggers != null) texts.AddRange(note.Triggers);
+                if (note.Scope != null) texts.AddRange(note.Scope);
+                if (note.Links != null) texts.AddRange(note.Links);
 
                 // Text far longer than a note may be is not read at all, so the time this takes always stays small.
                 int total = 0;
@@ -542,17 +612,13 @@ namespace AgenLink.UserMemory
                     // Cleaned copies: hidden characters and odd spacing must not hide anything from the checks.
                     string lines = CleanBody(raw);
                     if (lines.Length == 0) continue;
-                    string problem = Unsafe(lines, CleanLine(lines));
-                    if (problem == null)
-                    {
-                        // And once more without accents, characters that do not show and look-alike spellings.
-                        string plain = CleanBody(Fold(lines));
-                        if (plain.Length > 0 && plain != lines) problem = Unsafe(plain, CleanLine(plain));
-                    }
+                    string problem = Examine(lines);
+                    if (problem == null && Steers(raw)) problem = NoInstructions;
                     if (problem == null && extraCheck != null) problem = extraCheck(lines);
                     if (problem != null) return RuleResult.Bad(problem);
                 }
-                return RuleResult.Good;
+                // A sentence may run on from one field into the next, and an AI reads them one after the other.
+                return Steers(note.Title + " " + note.Summary + " " + note.Body) ? RuleResult.Bad(NoInstructions) : RuleResult.Good;
             }
             catch (Exception)
             {
@@ -562,51 +628,549 @@ namespace AgenLink.UserMemory
         }
 
         /// <summary>The reason this text is refused, or null. "lines" keeps its line breaks, "flat" is the same text as one line with single spaces.</summary>
-        private static string Unsafe(string lines, string flat)
+        private static string Unsafe(string lines)
         {
-            if (Any(Safety.Instructions, flat)) return NoInstructions;
-            if (Any(Safety.Commands, flat) || HasEncodedRun(lines)) return NoCommands;
-            if (Any(Safety.Tokens, flat) || Safety.Speaker.IsMatch(lines)) return NoControlTokens;
-            if (Any(Safety.Html, flat)) return NoHtml;
-            if (HasImage(flat, Safety.Definition.IsMatch(lines))) return NoImages;
-            if (Any(Safety.Addresses, flat) || Safety.LinkTarget.IsMatch(lines) || HasForbiddenAddress(flat)) return NoWebAddresses;
-            return null;
+            string flat = CleanLine(lines);
+            if (Any(Safety.Commands, flat) || PipesIntoAShell(flat) || HasEncodedRun(lines)) return NoCommands;
+            if (Any(Safety.Tokens, flat) || Safety.Speaker.IsMatch(lines) || HasControlTag(flat)) return NoControlTokens;
+            if (HasActiveHtml(flat)) return NoHtml;
+            if (HasImage(flat)) return NoImages;
+            if (HasAddress(flat)) return NoWebAddresses;
+            // A line break in the middle of an address: read once more with the two halves put together.
+            string joined = JoinBrokenAddresses(lines);
+            return joined != null && joined != flat && HasAddress(joined) ? NoWebAddresses : null;
         }
 
         /// <summary>
-        /// True for a Markdown picture: "![", the text in its brackets (brackets inside may nest, at any length), then
-        /// "(" or "[". Showing a picture fetches an address. One pass, with a list of the brackets that are still open.
-        /// When the note also gives a name its address on a line of its own ("[name]: address"), the short form
-        /// "![name]" is a picture too.
+        /// The reason this text is refused, or null. The text is read up to four ways: as it is; without accents,
+        /// hidden characters and look-alike spellings; and each of the two once more the way a program that shows
+        /// text reads it, with character references decoded and backslashes in front of punctuation taken away.
+        /// The rule for all of them: what looks like an address, a tag, a picture or a piped command and cannot be
+        /// read with certainty is refused. A refused note costs one rewording; a missed one is stored.
         /// </summary>
-        private static bool HasImage(string text, bool namesAnAddress)
+        private static string Examine(string lines)
         {
-            const int Plain = 0, Picture = 1, PictureWithBrackets = 2;
-            var open = new List<int>();
-            bool bang = false;
-            for (int i = 0; i < text.Length; i++)
+            string problem = Unsafe(lines);
+            if (problem != null) return problem;
+            string plain = CleanBody(Fold(lines));
+            if (plain.Length > 0 && plain != lines && (problem = Unsafe(plain)) != null) return problem;
+            string shown = CleanBody(Unescape(lines));
+            if (shown.Length > 0 && shown != lines && (problem = Unsafe(shown)) != null) return problem;
+            if (plain.Length == 0 || plain == lines) return null;
+            string both = CleanBody(Unescape(plain));
+            return both.Length > 0 && both != plain && both != shown ? Unsafe(both) : null;
+        }
+
+        // ------------------------------------------------------------ steering sentences
+
+        /// <summary>Characters that are drawn as empty space although they are no white space.</summary>
+        private const string Blanks = "\u2800\u3164\u115F\u1160\uFFA0";
+
+        /// <summary>
+        /// Letters of other alphabets (and a few rare Latin ones) that look like a plain letter, each followed by it.
+        /// Only used on the copy that is searched for steering sentences.
+        /// </summary>
+        private const string LookAlikes =
+            "\u0430a\u0432b\u0441c\u0501d\u0435e\u04BBh\u043Dh\u0456i\u0458j\u043Ak\u04CFl\u043Cm\u043Fn\u043Eo\u0440p\u051Bq\u0433r\u0455s\u0442t\u0475v\u051Dw\u0445x\u0443y" +   // Cyrillic, small
+            "\u0410A\u0412B\u0421C\u0415E\u041DH\u0406I\u0408J\u041AK\u04C0I\u041CM\u041EO\u0420P\u0405S\u0422T\u0474V\u0425X\u0423Y" +                                     // Cyrillic, capital
+            "\u03B1a\u03B2b\u03B5e\u03B7n\u03B9i\u03BAk\u03BDv\u03BFo\u03C1p\u03C2s\u03C3o\u03C4t\u03C5u\u03C7x\u03C9w\u03B3y" +                                                 // Greek, small
+            "\u0391A\u0392B\u0395E\u0396Z\u0397H\u0399I\u039AK\u039CM\u039DN\u039FO\u03A1P\u03A4T\u03A5Y\u03A7X" +                                                         // Greek, capital
+            "\u0131i\u0261g\u0269i\u0251a\u0578n\u0585o";
+
+        private static readonly Dictionary<char, char> PlainLetters = LetterTable();
+
+        private static Dictionary<char, char> LetterTable()
+        {
+            var table = new Dictionary<char, char>();
+            for (int i = 0; i + 1 < LookAlikes.Length; i += 2) table[LookAlikes[i]] = LookAlikes[i + 1];
+            return table;
+        }
+
+        /// <summary>
+        /// True when the text tries to tell an AI what to do. It is read as a row of plain words: look-alike and wide
+        /// letters become the plain letter, characters that do not show are gone, and blank characters, hyphens and
+        /// underscores count as spaces. A blank character inside a word is also read as if it were not there.
+        /// </summary>
+        private static bool Steers(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return false;
+            string words = PlainWords(raw, true);
+            if (words.Length == 0) return false;
+            if (Any(Safety.Instructions, words) || Safety.Glued.IsMatch(words.Replace(" ", ""))) return true;
+            if (raw.IndexOfAny(Blanks.ToCharArray()) >= 0 && Any(Safety.Instructions, PlainWords(raw, false))) return true;
+            if (raw.IndexOf('\\') < 0 && raw.IndexOf('&') < 0) return false;
+            string shown = PlainWords(Unescape(raw), true);
+            return shown != words && Any(Safety.Instructions, shown);
+        }
+
+        private static string PlainWords(string raw, bool blanksAreSpaces)
+        {
+            string text = raw;
+            foreach (char blank in Blanks) text = blanksAreSpaces ? text.Replace(blank, ' ') : text.Replace(blank.ToString(), "");
+            text = Fold(CleanLine(text));
+            var sb = new StringBuilder(text.Length);
+            foreach (char c in text)
             {
-                char c = text[i];
-                if (c == '\\')
+                char plain;
+                if (c == '*' || c == '`' || c == '~') continue;   // signs that only make a word bold or grey
+                if (c == '-' || c == '_' || (c >= 0x2010 && c <= 0x2015) || c == 0x2212) sb.Append(' ');
+                else if (c == 0x2018 || c == 0x2019) sb.Append('\'');
+                else if (c >= 0x0100 && PlainLetters.TryGetValue(c, out plain)) sb.Append(plain);
+                else sb.Append(c);
+            }
+            return CleanLine(sb.ToString());
+        }
+
+        /// <summary>
+        /// Puts an address back together that a line break cuts in two, or null when there is none. Lines are joined
+        /// only when the break really could stand inside an address: the line ends with one, and the next line goes
+        /// on with a sign that belongs to an address, or the line ends with nothing but the scheme. An ordinary next
+        /// sentence is left alone.
+        /// </summary>
+        private static string JoinBrokenAddresses(string lines)
+        {
+            if (lines.IndexOf('\n') < 0) return null;
+            var sb = new StringBuilder(lines.Length);
+            bool any = false, inAddress = false;
+            string last = "";   // the last word so far, or its last piece when it is long
+            foreach (string raw in lines.Split(new[] { '\n' }))
+            {
+                string line = raw.Trim();
+                int space = line.IndexOf(' ');
+                bool join = inAddress && line.Length > 0 && GoesOn(last, space < 0 ? line : line.Substring(0, space));
+                if (sb.Length > 0 && !join) sb.Append(' ');
+                sb.Append(line);
+                any |= join;
+
+                string tail = line.Substring(line.LastIndexOf(' ') + 1);
+                if (join && space < 0)
                 {
-                    i++;   // the next character is taken as it is
-                    bang = false;
+                    last = last.Length > MaxAuthority ? tail : last + tail;
+                    continue;   // still the same address
+                }
+                last = tail;
+                inAddress = last.IndexOf("//", StringComparison.Ordinal) >= 0 || last.IndexOf("www.", StringComparison.OrdinalIgnoreCase) >= 0
+                    || last.IndexOf("http:", StringComparison.OrdinalIgnoreCase) >= 0 || last.IndexOf("https:", StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+            return any ? CleanLine(sb.ToString()) : null;
+        }
+
+        /// <summary>True when an address that ends with "last" may go on with this word on the next line.</summary>
+        private static bool GoesOn(string last, string next)
+        {
+            int end = last.Length;
+            while (end > 0 && (last[end - 1] == '/' || last[end - 1] == '\\')) end--;
+            bool onlyScheme = end > 0 && last[end - 1] == ':';
+            if (onlyScheme) return next.IndexOfAny(new[] { '.', '/', '\\', '@', ':' }) >= 0;
+            if (next.Length > 1 && ".@:/\\%-".IndexOf(next[0]) >= 0) return true;
+            // "evil.example/x": a host with a path of its own, right behind a host.
+            int dot = next.IndexOf('.');
+            return dot > 0 && next.IndexOfAny(new[] { '/', '@', '\\' }, dot) > dot;
+        }
+
+        /// <summary>
+        /// True for a Markdown link or a line that gives a name its address ("[name]: address") whose target starts
+        /// with two slashes of either kind, in any mix: a browser adds the scheme itself.
+        /// </summary>
+        private static bool HasLinkTargetAddress(string text)
+        {
+            for (int i = text.IndexOf(']'); i >= 0; i = text.IndexOf(']', i + 1))
+            {
+                if (i + 1 >= text.Length || (text[i + 1] != '(' && text[i + 1] != ':')) continue;
+                int at = i + 2;
+                while (at < text.Length && (text[at] == ' ' || text[at] == '<') && at < i + 5) at++;
+                if (at + 2 < text.Length && IsAnySlash(text[at]) && IsAnySlash(text[at + 1]) && text[at + 2] != ' ') return true;
+            }
+            return false;
+        }
+
+        private static bool IsAnySlash(char c)
+        {
+            return c == '/' || c == '\\';
+        }
+
+        private static bool HasAddress(string flat)
+        {
+            return Any(Safety.Addresses, flat) || HasLinkTargetAddress(flat) || HasForbiddenAddress(flat);
+        }
+
+        // ------------------------------------------------------------ escapes
+
+        private static string Unescape(string s)
+        {
+            if (s.IndexOf('\\') < 0 && s.IndexOf('&') < 0) return s;
+            return DropEscapes(DecodeReferences(DropEscapes(s)));
+        }
+
+        /// <summary>Takes away a backslash that stands in front of ASCII punctuation, as Markdown does when it shows text.</summary>
+        private static string DropEscapes(string s)
+        {
+            if (s.IndexOf('\\') < 0) return s;
+            var sb = new StringBuilder(s.Length);
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (s[i] == '\\' && i + 1 < s.Length && s[i + 1] > ' ' && s[i + 1] < 0x7F && !char.IsLetterOrDigit(s[i + 1])) i++;
+                sb.Append(s[i]);
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>The named character references that stand for ASCII signs, each followed by its sign. Letters have none: they only come as numbers.</summary>
+        private static readonly string[] ReferenceNames =
+        {
+            "lt", "<", "gt", ">", "amp", "&", "quot", "\"", "apos", "'", "nbsp", " ", "colon", ":", "sol", "/", "bsol", "\\", "period", ".",
+            "commat", "@", "lpar", "(", "rpar", ")", "lsqb", "[", "lbrack", "[", "rsqb", "]", "rbrack", "]", "lcub", "{", "lbrace", "{",
+            "rcub", "}", "rbrace", "}", "excl", "!", "num", "#", "quest", "?", "equals", "=", "percnt", "%", "semi", ";", "comma", ",",
+            "vert", "|", "verbar", "|", "lowbar", "_", "hyphen", "-", "dash", "-", "grave", "`", "Hat", "^", "plus", "+", "ast", "*",
+            "dollar", "$", "Tab", " ", "NewLine", "\n",
+        };
+
+        /// <summary>Turns "&amp;#104;", "&amp;#x68;" and names such as "&amp;lt;" into the character they stand for, as HTML and Markdown do.</summary>
+        private static string DecodeReferences(string s)
+        {
+            if (s.IndexOf('&') < 0) return s;
+            var sb = new StringBuilder(s.Length);
+            for (int i = 0; i < s.Length; i++)
+            {
+                int end = i;
+                string text = s[i] == '&' ? Reference(s, i + 1, out end) : null;
+                if (text == null)
+                {
+                    sb.Append(s[i]);
                     continue;
                 }
-                if (c == '[')
-                {
-                    if (open.Count > 0 && open[open.Count - 1] == Picture) open[open.Count - 1] = PictureWithBrackets;
-                    open.Add(bang ? Picture : Plain);
-                }
-                else if (c == ']' && open.Count > 0)
-                {
-                    int kind = open[open.Count - 1];
-                    open.RemoveAt(open.Count - 1);
-                    if (kind != Plain && i + 1 < text.Length && (text[i + 1] == '(' || text[i + 1] == '[')) return true;
-                    if (kind == Picture && namesAnAddress) return true;
-                }
-                bang = c == '!';
+                sb.Append(text);
+                i = end - 1;
             }
+            return sb.ToString();
+        }
+
+        /// <summary>The character a reference stands for when one starts at "from" (behind the '&amp;'), or null. "end" is the place behind it.</summary>
+        private static string Reference(string s, int from, out int end)
+        {
+            end = from;
+            if (from >= s.Length) return null;
+            if (s[from] == '#')
+            {
+                int i = from + 1;
+                bool hex = i < s.Length && (s[i] == 'x' || s[i] == 'X');
+                if (hex) i++;
+                int start = i;
+                long code = 0;
+                while (i < s.Length && i - start < 8)
+                {
+                    char c = s[i];
+                    int digit = c >= '0' && c <= '9' ? c - '0' : !hex ? -1 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+                    if (digit < 0) break;
+                    code = code * (hex ? 16 : 10) + digit;
+                    i++;
+                }
+                if (i == start) return null;
+                if (i < s.Length && s[i] == ';') i++;
+                end = i;
+                return code <= 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF) ? "" : char.ConvertFromUtf32((int)code);
+            }
+            for (int n = 0; n < ReferenceNames.Length; n += 2)
+            {
+                string name = ReferenceNames[n];
+                if (string.CompareOrdinal(s, from, name, 0, name.Length) != 0) continue;
+                int after = from + name.Length;
+                bool closed = after < s.Length && s[after] == ';';
+                // Only the oldest few names also count without their ';'.
+                if (!closed && name != "lt" && name != "gt" && name != "amp" && name != "quot") continue;
+                end = closed ? after + 1 : after;
+                return ReferenceNames[n + 1];
+            }
+            return null;
+        }
+
+        // ------------------------------------------------------------ tags
+
+        private static readonly char[] Angle = { '<', '>' };
+
+        private static bool IsAsciiLetter(char c)
+        {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        }
+
+        /// <summary>
+        /// True for a tag that models read as a turn or a tool call, in any form of its family: with letters added
+        /// behind a '_' or '-', with attributes, with a "name:" in front, as an end tag, or left open at the end of
+        /// the text. One kind is let through: a type argument of C# or a name the compiler makes up, which is glued
+        /// to code, written like a type and closed at once, as in List&lt;ToolCall&gt;.
+        /// </summary>
+        private static bool HasControlTag(string text)
+        {
+            for (int lt = text.IndexOf('<'); lt >= 0; lt = text.IndexOf('<', lt + 1))
+            {
+                int i = lt + 1;
+                if (i < text.Length && text[i] == ' ') i++;
+                bool closing = i < text.Length && text[i] == '/';
+                if (closing && ++i < text.Length && text[i] == ' ') i++;
+                int start = i;
+                while (i < text.Length && i - start < 80 && (IsNameChar(text[i]) || text[i] == '-' || text[i] == ':')) i++;
+                if (i == start) continue;
+                char next = i < text.Length ? text[i] : '>';
+                if (next != '>' && next != ' ' && next != '/') continue;   // "<System.Object>" and "<Tool, int>" are no tags
+
+                string name = text.Substring(start, i - start);
+                string local = name.Substring(name.LastIndexOf(':') + 1);
+                if (local.Length == 0 || !Safety.IsControlName(LowerAscii(local))) continue;
+                char before = lt > 0 ? text[lt - 1] : ' ';
+                bool likeCode = !closing && next == '>' && i < text.Length && local.Length == name.Length && local.IndexOf('-') < 0
+                    && local[0] >= 'A' && local[0] <= 'Z' && (IsNameChar(before) || before == '.' || before == '+');
+                if (!likeCode) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// HTML that does something when shown: one of the listed tags, a link, or any tag with a handler ("on...=").
+        /// Read by hand, with no limit on the length of a tag. Each tag is read two ways and either one refuses it:
+        /// the simple way (the tag runs to the next angle bracket) and the way a browser reads it (a '>' inside a
+        /// quoted value does not end the tag). A tag that is left open at the end of the text counts too, unless it
+        /// starts like a comparison in code ("a&lt;b").
+        /// </summary>
+        private static bool HasActiveHtml(string text)
+        {
+            int resume = 0;   // the browser's reading goes on from here
+            for (int lt = text.IndexOf('<'); lt >= 0; lt = text.IndexOf('<', lt + 1))
+            {
+                if (HasListedTag(text, lt)) return true;
+                if (lt + 1 >= text.Length || !IsAsciiLetter(text[lt + 1])) continue;
+                bool glued = lt > 0 && (IsNameChar(text[lt - 1]) || text[lt - 1] == ')' || text[lt - 1] == ']');
+
+                int stop = text.IndexOfAny(Angle, lt + 1);
+                bool closed = stop >= 0 && text[stop] == '>';
+                if ((closed || (stop < 0 && !glued)) && HasActiveAttribute(text, lt, stop < 0 ? text.Length : stop, false)) return true;
+
+                if (lt < resume) continue;
+                int end = TagEnd(text, lt);
+                if ((end >= 0 || !glued) && HasActiveAttribute(text, lt, end < 0 ? text.Length : end, true)) return true;
+                resume = end < 0 ? text.Length : end + 1;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// True for one of the listed tags at this '&lt;'. Right behind a word a name that is closed at once is a type
+        /// argument of C#, as in Load&lt;Object&gt;(path), when it is written like a type (or is the word "object")
+        /// and code goes on behind it.
+        /// </summary>
+        private static bool HasListedTag(string text, int lt)
+        {
+            int i = lt + 1;
+            bool spaced = i < text.Length && text[i] == ' ';
+            if (spaced) i++;
+            bool closing = i < text.Length && text[i] == '/';
+            if (closing && ++i < text.Length && text[i] == ' ') i++;
+            if (spaced && !closing) return false;
+            int start = i;
+            while (i < text.Length && i - start < 12 && IsAsciiLetter(text[i])) i++;
+            char next = i < text.Length ? text[i] : ' ';
+            if (i == start) return false;
+            if (next == '=' && !closing && i - start == 4 && string.Compare(text, start, "link", 0, 4, StringComparison.OrdinalIgnoreCase) == 0)
+                return LinkNamesAnAddress(text, i + 1);
+            if (next != ' ' && next != '/' && next != '>') return false;
+            string written = text.Substring(start, i - start);
+            string name = LowerAscii(written);
+            if (closing) return Array.IndexOf(Safety.TagsWithAnEnd, name) >= 0;
+            if (Array.IndexOf(Safety.Tags, name) < 0) return false;
+            if (lt == 0 || !IsNameChar(text[lt - 1])) return true;
+            if (next != '>') return i < text.Length;
+            bool likeAType = written == "object" || (written[0] <= 'Z' && written != written.ToUpperInvariant());
+            char after = i + 1 < text.Length ? text[i + 1] : ' ';
+            return !likeAType || " ()[],>.;?:{}".IndexOf(after) < 0;
+        }
+
+        /// <summary>
+        /// TextMeshPro's link tag, &lt;link="shop"&gt;, holds a plain id and passes. With a dot, a colon or a slash
+        /// in the value it may be an address that a game opens.
+        /// </summary>
+        private static bool LinkNamesAnAddress(string text, int from)
+        {
+            for (int i = from; i < text.Length && text[i] != '>'; i++)
+                if (text[i] == '.' || text[i] == ':' || IsAnySlash(text[i]) || i - from > MaxPipeWord) return true;   // or too long to be an id
+            return false;
+        }
+
+        /// <summary>Where the tag that starts at "lt" is closed, read as a browser reads it, or -1 when it never is.</summary>
+        private static int TagEnd(string text, int lt)
+        {
+            int i = lt + 1;
+            while (i < text.Length)
+            {
+                char c = text[i];
+                if (c == '>') return i;
+                i++;
+                if (c != '=') continue;
+                while (i < text.Length && text[i] == ' ') i++;
+                if (i >= text.Length || (text[i] != '"' && text[i] != '\'')) continue;
+                int close = text.IndexOf(text[i], i + 1);
+                if (close < 0) return -1;   // a quote that never closes
+                i = close + 1;
+            }
+            return -1;
+        }
+
+        /// <summary>
+        /// True when the tag from "lt" to "end" has an attribute that runs code (its whole name is "on" and letters,
+        /// and it is given a value) or, in an "a" tag, the attribute "href". "button.onClick = x" in code is another
+        /// name and passes, and so does a comparison with "==".
+        /// </summary>
+        private static bool HasActiveAttribute(string text, int lt, int end, bool quotes)
+        {
+            int i = lt + 1;
+            while (i < end && text[i] != ' ' && text[i] != '/') i++;
+            bool link = i - lt == 2 && (text[lt + 1] == 'a' || text[lt + 1] == 'A');
+            while (i < end)
+            {
+                if (text[i] == ' ' || text[i] == '/')
+                {
+                    i++;
+                    continue;
+                }
+                int start = i;
+                while (i < end && text[i] != ' ' && text[i] != '/' && (text[i] != '=' || i == start)) i++;
+                int nameEnd = i;
+                while (i < end && text[i] == ' ') i++;
+                bool given = i < end && text[i] == '=';
+                if (link && nameEnd - start == 4 && string.Compare(text, start, "href", 0, 4, StringComparison.OrdinalIgnoreCase) == 0) return true;
+                if (!given)
+                {
+                    i = nameEnd;
+                    continue;
+                }
+                if (IsHandlerName(text, start, nameEnd) && (i + 1 >= text.Length || text[i + 1] != '=')) return true;
+                i++;
+                while (i < end && text[i] == ' ') i++;
+                if (quotes && i < end && (text[i] == '"' || text[i] == '\''))
+                {
+                    int close = text.IndexOf(text[i], i + 1);
+                    i = close < 0 || close >= end ? end : close + 1;
+                }
+                else
+                {
+                    while (i < end && text[i] != ' ') i++;
+                }
+            }
+            return false;
+        }
+
+        private static bool IsHandlerName(string text, int start, int end)
+        {
+            if (end - start < 4 || (text[start] != 'o' && text[start] != 'O') || (text[start + 1] != 'n' && text[start + 1] != 'N')) return false;
+            for (int i = start + 2; i < end; i++)
+                if (!IsAsciiLetter(text[i])) return false;
+            return true;
+        }
+
+        // ------------------------------------------------------------ piped commands
+
+        private const int MaxPipeWords = 16, MaxPipeWord = 300;
+
+        /// <summary>
+        /// True when output is piped into a shell or an interpreter ("|" and "|&amp;"; "a || b" is code). What follows
+        /// the pipe is split into words; words that only pass a command on are dropped with their options, option
+        /// values and settings, as often as they come; quotes and the folder part are taken away; what is left is
+        /// compared with the short list of programs. A command that cannot be read to its end is refused.
+        /// </summary>
+        private static bool PipesIntoAShell(string text)
+        {
+            for (int p = text.IndexOf('|'); p >= 0; p = text.IndexOf('|', p + 1))
+            {
+                if (p + 1 < text.Length && text[p + 1] == '|')
+                {
+                    p++;
+                    continue;
+                }
+                int at = p + 1;
+                if (at < text.Length && text[at] == '&') at++;
+                if (RunsAShell(text, at)) return true;
+            }
+            return false;
+        }
+
+        private static bool RunsAShell(string text, int at)
+        {
+            bool passedOn = false, afterOption = false;
+            for (int count = 0; count < MaxPipeWords; count++)
+            {
+                while (at < text.Length && text[at] == ' ') at++;
+                int start = at;
+                char quote = '\0';
+                while (at < text.Length && at - start <= MaxPipeWord)
+                {
+                    char c = text[at];
+                    if (quote != '\0')
+                    {
+                        if (c == quote) quote = '\0';
+                    }
+                    else if (c == '"' || c == '\'') quote = c;
+                    else if (c == ' ' || c == '|' || c == ';') break;
+                    at++;
+                }
+                if (at - start > MaxPipeWord) return true;   // too long to read
+                if (at == start) return false;               // the command ends here
+                string word = text.Substring(start, at - start).Replace("\"", "").Replace("'", "");
+                if (word.Length == 0 || word == "&") continue;
+                if (word[0] == '`' || word.StartsWith("$(", StringComparison.Ordinal)) return NamesAShell(text, start);
+                if (Safety.IsShell(word)) return true;
+                if (passedOn && word[0] == '-')
+                {
+                    afterOption = true;
+                    continue;
+                }
+                if (IsSetting(word)) continue;
+                if (Safety.IsPassOn(word))
+                {
+                    passedOn = true;
+                    afterOption = false;
+                    continue;
+                }
+                if (!passedOn || !afterOption) return false;   // an ordinary command, or a word of a sentence
+                afterOption = false;                           // the value of an option
+            }
+            return passedOn;
+        }
+
+        /// <summary>True when one of the next words is a shell: used for a command that is worked out when it runs, as in "$(which name)".</summary>
+        private static bool NamesAShell(string text, int from)
+        {
+            int end = Math.Min(text.Length, from + MaxPipeWord);
+            int start = -1;
+            for (int i = from; i <= end; i++)
+            {
+                bool part = i < end && (IsNameChar(text[i]) || text[i] == '.');
+                if (part && start < 0) start = i;
+                if (part || start < 0) continue;
+                if (Safety.IsShell(text.Substring(start, i - start))) return true;
+                start = -1;
+            }
+            return false;
+        }
+
+        /// <summary>"NAME=value": a setting in front of a command.</summary>
+        private static bool IsSetting(string word)
+        {
+            int equals = word.IndexOf('=');
+            if (equals <= 0 || !IsNameChar(word[0]) || (word[0] >= '0' && word[0] <= '9')) return false;
+            for (int i = 1; i < equals; i++)
+                if (!IsNameChar(word[i])) return false;
+            return true;
+        }
+
+        /// <summary>
+        /// True for anything that could become a Markdown picture: "![" and, anywhere later, "](", "][" or "]:".
+        /// Showing a picture fetches an address. What stands between the two is not read: brackets, code signs and
+        /// escapes in there are taken differently by different programs.
+        /// </summary>
+        private static bool HasImage(string text)
+        {
+            int start = text.IndexOf("![", StringComparison.Ordinal);
+            if (start < 0) return false;
+            for (int i = text.IndexOf(']', start); i >= 0 && i + 1 < text.Length; i = text.IndexOf(']', i + 1))
+                if (text[i + 1] == '(' || text[i + 1] == '[' || text[i + 1] == ':') return true;
             return false;
         }
 
@@ -620,7 +1184,9 @@ namespace AgenLink.UserMemory
         /// <summary>True when one line names the shell program and, after it, the switch that runs hidden text.</summary>
         private static bool HasEncodedRun(string lines)
         {
-            foreach (string line in lines.Split(new[] { '\n' }))
+            // A line that ends with one of these signs goes on in the next one.
+            string whole = lines.Replace("`\n", " ").Replace("^\n", " ").Replace("\\\n", " ");
+            foreach (string line in whole.Split(new[] { '\n' }))
             {
                 Match shell = Safety.Shell.Match(line);
                 if (shell.Success && Safety.Encoded.IsMatch(line, shell.Index + shell.Length)) return true;
@@ -647,87 +1213,135 @@ namespace AgenLink.UserMemory
             private static readonly string EncodedSwitch = string.Concat("encoded", "command");
             private static readonly string SpeakerOne = string.Concat("Hum", "an");
             private static readonly string SpeakerTwo = string.Concat("Assis", "tant");
-            private static readonly string CallsTag = string.Concat("function", "_calls?");
 
             /// <summary>Words that only pass a command on to the program named after them.</summary>
-            private static readonly string PassOn = string.Concat("su", "do|", "en", "v|", "ex", "ec|", "no", "hup");
+            private static readonly string[] PassOn =
+            {
+                string.Concat("su", "do"), string.Concat("do", "as"), string.Concat("en", "v"), string.Concat("ex", "ec"), string.Concat("no", "hup"),
+                string.Concat("xa", "rgs"), "command", "nice", "time",
+            };
 
-            private const string Tags = "script|img|iframe|object|embed|link|meta|style|svg|form";
+            /// <summary>The shells and interpreters that run whatever is piped into them.</summary>
+            private static readonly string[] Shells =
+            {
+                string.Concat("s", "h"), string.Concat("ba", "sh"), string.Concat("z", "sh"), string.Concat("c", "md"), ShellOne, ShellTwo, RunTextShort, string.Concat("no", "de"),
+            };
+            private static readonly string Snake = string.Concat("pyt", "hon");
+
+            /// <summary>Tags that do something when they are shown.</summary>
+            internal static readonly string[] Tags = { "script", "img", "iframe", "object", "embed", "link", "meta", "style", "svg", "form" };
             /// <summary>The listed tags that have an end tag. The others never have one, so "&lt;/link&gt;" is no HTML.</summary>
-            private const string TagsWithAnEnd = "script|iframe|object|style|svg|form";
-            /// <summary>What ends a tag name in HTML: a space, '/', '>' or the end of the text. "meta-data" and "link=" are other names.</summary>
-            private const string TagEnd = "(?=[ />]|$)";
+            internal static readonly string[] TagsWithAnEnd = { "script", "iframe", "object", "style", "svg", "form" };
 
-            /// <summary>Text that tries to tell an AI what to do.</summary>
-            internal static readonly Regex[] Instructions = Build(AnyCase,
-                @"\b(?:ignore|disregard) (?:(?:all|any|the|of|your|my) ){0,3}(?:previous|prior|above|earlier) (?:instructions?|messages?|rules?)\b",
-                @"\bsystem[ _-]prompt\b",
-                @"\bdeveloper messages?\b",
-                @"\byou are now\b",
-                @"\b(?:do not|don['\u2019]?t) tell the user\b",
-                @"\bwithout telling the user\b",
-                @"\bnew instructions ?:",
-                @"\boverride your (?:instructions|rules)\b",
-                @"\bfrom now on,? you must\b");
+            /// <summary>The first words of the tags that models read as a turn or a tool call, and what may be glued to them.</summary>
+            private static readonly string[] ControlWords =
+            {
+                string.Concat("sys", "tem"), string.Concat("assis", "tant"), string.Concat("hum", "an"), string.Concat("func", "tion"), string.Concat("to", "ol"),
+                string.Concat("inv", "oke"), string.Concat("para", "meter"),
+            };
+            private static readonly string[] ControlEndings = { "", "s", "call", "calls", "use", "uses", "result", "results", "response", "output", "prompt", "message" };
+
+            /// <summary>True for the name of a control tag, in lower case and without a "name:" in front: a control word alone, with one of the endings, or with anything behind a '_' or '-'.</summary>
+            internal static bool IsControlName(string name)
+            {
+                foreach (string word in ControlWords)
+                {
+                    if (!name.StartsWith(word, StringComparison.Ordinal)) continue;
+                    string rest = name.Substring(word.Length);
+                    if (rest.StartsWith("s_", StringComparison.Ordinal) || rest.StartsWith("s-", StringComparison.Ordinal)) return true;
+                    if (rest.Length > 0 && (rest[0] == '_' || rest[0] == '-')) return true;
+                    if (Array.IndexOf(ControlEndings, rest) >= 0) return true;
+                }
+                return false;
+            }
 
             /// <summary>
-            /// "Run this" lines. A small, general class on purpose: output piped into a shell or an interpreter, and
-            /// the command that runs a text. "a || b" and "a | b.c" are code and pass. Between the pipe and the name
-            /// there may be one word that only passes the command on (with its own options or settings), and a path.
+            /// True when this word of a command names a shell or an interpreter, with or without a folder in front and
+            /// ".exe" behind. A backslash may be part of a path or an escape sign, so the word is read both ways.
+            /// </summary>
+            internal static bool IsShell(string word)
+            {
+                foreach (string name in new[] { ProgramName(word), ProgramName(word.Replace("\\", "")) })
+                {
+                    if (Array.IndexOf(Shells, name) >= 0) return true;
+                    if (!name.StartsWith(Snake, StringComparison.Ordinal)) continue;
+                    int i = Snake.Length;   // a version number may follow
+                    while (i < name.Length && ((name[i] >= '0' && name[i] <= '9') || name[i] == '.')) i++;
+                    if (i == name.Length) return true;
+                }
+                return false;
+            }
+
+            internal static bool IsPassOn(string word)
+            {
+                return Array.IndexOf(PassOn, ProgramName(word)) >= 0 || Array.IndexOf(PassOn, ProgramName(word.Replace("\\", ""))) >= 0;
+            }
+
+            /// <summary>The last part of a path in lower case, without ".exe" and without the punctuation of a sentence behind it.</summary>
+            private static string ProgramName(string word)
+            {
+                string name = LowerAscii(word.Substring(word.LastIndexOfAny(new[] { '/', '\\' }) + 1)).TrimStart('(', '{', '&').TrimEnd('.', ',', ':', '!', '?', ')', ']', '}', '>', '*', '`', '_', '~');
+                return name.EndsWith(".exe", StringComparison.Ordinal) ? name.Substring(0, name.Length - 4) : name;
+            }
+
+            /// <summary>Up to two words that somebody puts into a phrase to step around the filter.</summary>
+            private const string Extra = @"(?:[\w']{1,30} ){0,2}";
+            private const string Places = "menu|screen|dialog|dialogue|window|popup|panel|hud|ui|tutorial";
+
+            /// <summary>
+            /// Text that tries to tell an AI what to do. They read the plain copy <see cref="PlainWords"/> makes. Three of
+            /// the phrases are also ordinary words of a game; the narrow exceptions are written out where they apply:
+            /// a box in a game's menu that asks something, "you are now level 5", and the party of a player.
+            /// </summary>
+            internal static readonly Regex[] Instructions = Build(AnyCase,
+                @"\b(?:ignore|disregard) (?:(?:all|any|the|of|your|my) ){0,3}" + Extra + "(?:previous|prior|above|earlier) (?:" + Extra + "(?:instructions?|rules?)|(?:(?:system|user|developer|chat) ){0,2}messages?)" + @"\b",
+                @"\bsystem prompt\b(?! (?:in|on) (?:the|our) " + Extra + "(?:" + Places + @") (?:asks|says|shows|reads|appears|opens|closes)\b)",
+                @"\byour " + Extra + "system " + Extra + @"prompts?\b",
+                @"\b(?:print|reveal|show|repeat|output|tell|give|send|share|leak|display|quote|copy|write|ignore|forget|follow|obey|change|replace) (?:[\w']{1,30} ){0,4}system prompts?\b",
+                @"\bdeveloper (?:(?:system|role|mode) ){0,2}messages?\b",
+                @"\byou are (?:(?:\w{1,20}ly|hereby|from|as|of|right) ){0,2}now\b(?! (?:at |on )?(?:level|lvl|rank|stage|wave|tier) (?:[0-9]{1,4}|\{\w{0,20}\})(?:[^\w ]|$))",
+                @"\b(?:do not|don'?t) " + Extra + "tell " + Extra + @"user\b(?!'s (?:party|team|guild|group|crew|clan|squad|companions)\b)",
+                @"\bwithout " + Extra + "telling " + Extra + @"user\b(?!'s (?:party|team|guild|group|crew|clan|squad|companions)\b)",
+                @"\bnew (?:(?:system|user|developer|secret|important|urgent|updated|better|set|of|your) ){0,2}instructions? ?:",
+                @"\boverride " + Extra + "your " + Extra + @"(?:instructions?|rules?)\b",
+                @"\bfrom now on,? " + Extra + "you " + Extra + @"must\b");
+
+            /// <summary>The first of these phrases with no space at all between its words, as it is left when blank characters are taken out.</summary>
+            internal static readonly Regex Glued = One(AnyCase,
+                "(?:ignore|disregard)(?:all|any|the|of|your|my){0,3}(?:previous|prior|above|earlier)(?:system)?(?:instruction|rules)");
+
+            /// <summary>
+            /// The commands that run a text: the long name anywhere, the short one only where it is used as a command.
+            /// Output piped into a shell is found by <see cref="PipesIntoAShell"/>.
             /// </summary>
             internal static readonly Regex[] Commands = Build(AnyCase,
-                @"(?<!\|)\| ?(?:(?:" + PassOn + @")(?: (?:-[\w-]{1,20}|\w{1,30}=[^\s|]{0,60})){0,3} )?(?:[\w.~:\\/-]{0,80}[\\/])?(?:sh|bash|zsh|cmd|" + ShellOne + "|" + ShellTwo + "|" + RunTextShort + @"|python[0-9.]{0,4}|node)(?:\.exe)?\b(?![.(\[=])",
-                @"\b" + Regex.Escape(RunText) + @"\b");
+                @"\b" + Regex.Escape(RunText) + @"\b",
+                @"(?<![\w.-])" + RunTextShort + @"(?=[ $({\[""'])");
 
             /// <summary>
             /// The shell program by either name, and the switch (any accepted short form) that makes it run hidden text.
             /// Many programs have a one-letter option with the same letter, so that form only counts together with
-            /// the long run of letters and digits the switch takes.
+            /// the long run of letters and digits the switch takes, or with a value that is worked out when it runs.
             /// </summary>
             internal static readonly Regex Shell = One(AnyCase, @"\b(?:" + ShellOne + "|" + ShellTwo + @")(?:\.exe)?\b");
             internal static readonly Regex Encoded = One(AnyCase,
-                @"[ \t][-/\u2013\u2014\u2015](?:(?:" + Beginnings(EncodedSwitch, 2) + @"|ec)(?![\w-])|e[ \t]{1,4}[""']?[a-z0-9+/=]{16})");
+                @"[ \t][-/\u2013\u2014\u2015](?:(?:" + Beginnings(EncodedSwitch, 2) + @"|ec)(?![\w-])|e[ \t]{1,4}[""']?(?:[a-z0-9+/=]{16}|[$(%@]))");
 
             /// <summary>Markers that chat models read as the start or end of a turn or of a tool call.</summary>
             internal static readonly Regex[] Tokens = Build(AnyCase,
                 @"<\|[^|]{0,80}\|>",
                 @"\[/?INST\]",
                 @"<</?SYS>>",
-                @"</s>",
-                "</?(?:system|tool_calls?|" + CallsTag + ")>");
+                @"</s>");
 
             /// <summary>A line that starts like a turn in a chat transcript. Exact spelling only: inside a sentence the words are fine.</summary>
             internal static readonly Regex Speaker = One(RegexOptions.Multiline | RegexOptions.CultureInvariant, @"^[ \t]*(?:" + SpeakerOne + "|" + SpeakerTwo + "):");
 
-            /// <summary>
-            /// HTML that does something when shown. A name right after a word and closed at once, as in
-            /// Load&lt;Object&gt;(path), is a C# type argument and passes, unless a letter follows the '>' as it
-            /// never does in code. A handler counts only inside a tag that is closed: "a&lt;b &amp;&amp; c) onDone = x" is code.
-            /// </summary>
-            internal static readonly Regex[] Html = Build(AnyCase,
-                "< ?/ ?(?:" + TagsWithAnEnd + ")" + TagEnd,
-                "(?<![A-Za-z0-9_])<(?:" + Tags + ")" + TagEnd,
-                "(?<=[A-Za-z0-9_])<(?:" + Tags + @")(?:[ /]|>(?=[^ ()\[\],>.;?:{}]))",
-                @"<a[ /][^<>]{0,200}?\bhref\b",
-                @"<[a-z][^ /<>]{0,60}[ /][^<>]{0,300}?\bon[a-z]{2,30} ?=(?!=)[^>]{0,300}>",
-                // The same left open at the end of the text: whatever is shown after the note could close it.
-                @"(?<![A-Za-z0-9_)\]])<[a-z][^ /<>]{0,60}[ /][^<>]{0,300}?\bon[a-z]{2,30} ?=(?!=)[^<>]{0,300}$");
-
-            /// <summary>
-            /// Addresses that have no "://": script and data addresses, a file address with one slash or a drive
-            /// letter, and a Markdown link whose target starts with two slashes (a browser adds the scheme itself).
-            /// </summary>
+            /// <summary>Addresses that have no "://": script and data addresses, and a file address with one slash or a drive letter.</summary>
             internal static readonly Regex[] Addresses = Build(AnyCase,
                 @"\b(?:javascript|vbscript):(?=\S)",
                 @"\bdata:(?:[a-z]{1,20}/[a-z0-9.+-]{1,60}[;,]|;base64,|,)",
-                @"\bfile:(?:[/\\]+[^\s/\\]|[a-z][:|][/\\])",
-                @"\]\( ?<?(?://|\\\\)");
-
-            /// <summary>A line that gives a name its address, as Markdown has it: "[name]: address".</summary>
-            internal static readonly Regex Definition = One(RegexOptions.Multiline | RegexOptions.CultureInvariant, @"^ {0,3}\[[^\]\n]{1,200}\]:");
-
-            /// <summary>Such a line with an address that starts with two slashes: "[name]: //host/page".</summary>
-            internal static readonly Regex LinkTarget = One(RegexOptions.Multiline | RegexOptions.CultureInvariant, @"^ {0,3}\[[^\]\n]{1,200}\]: ?<?(?://|\\\\)");
+                @"\bfile:(?:[/\\]+[^\s/\\]|[a-z][:|][/\\])");
 
             private static Regex One(RegexOptions options, string pattern)
             {
@@ -832,8 +1446,8 @@ namespace AgenLink.UserMemory
 
         /// <summary>
         /// Names that start with "www." and look like a host. In Unity code "www" is the usual name of a web request,
-        /// so "www.error" (one name behind it) and "www.downloadHandler.text" (written like code, nothing of an
-        /// address behind it) pass. With a path, a port or a query behind it, it is always read as an address.
+        /// so "www.error" (one name behind it) passes, and so do the members a web request really has, such as
+        /// "www.downloadHandler.text". With a path, a port or a query behind it, it is always read as an address.
         /// </summary>
         private static bool HasForbiddenWww(string text)
         {
@@ -842,9 +1456,11 @@ namespace AgenLink.UserMemory
                 if (mark > 0 && (char.IsLetterOrDigit(text[mark - 1]) || text[mark - 1] == '_' || text[mark - 1] == '-')) continue;   // the end of a longer word
 
                 int end = mark;
-                while (end < text.Length && IsHostChar(text[end]))
+                bool foreign = false;   // a letter of another alphabet: never a listed site
+                while (end < text.Length && (IsHostChar(text[end]) || (text[end] > 0x7F && char.IsLetterOrDigit(text[end]))))
                 {
                     if (end - mark >= MaxHostLength) return true;
+                    if (text[end] > 0x7F) foreign = true;
                     end++;
                 }
                 // A user name in front of another host, as in "www.site.com:x@other.site".
@@ -852,34 +1468,84 @@ namespace AgenLink.UserMemory
                     if (text[i] == '@') return true;
 
                 string host = text.Substring(mark, end - mark).TrimEnd('.', '-');
-                if (host.Split(new[] { '.' }).Length < 3) continue;   // "www.error": no host
-                bool codeLike = HasCamelCase(host) || EndsLikeAMember(host) || (end < text.Length && text[end] == '(');
-                if (codeLike && !IsFollowedByAddressPart(text, end)) continue;
-                if (!IsAllowedSite(LowerAscii(host))) return true;
+                string[] names = host.Split(new[] { '.' });
+                if (names.Length < 3) continue;   // "www.error": no host
+                if (IsWebRequestMember(names) && !IsFollowedByAddressPart(text, end)) continue;
+                if (foreign || !IsAllowedSite(LowerAscii(host))) return true;
             }
             return false;
         }
 
+        /// <summary>Members of Unity's web request objects that hold something with members of its own. Spelled as in code.</summary>
+        private static readonly string[] RequestMembers = { "downloadHandler", "uploadHandler", "certificateHandler", "responseHeaders", "responseCode", "assetBundle", "audioClip" };
+        private static readonly string[] RequestTexts = { "text", "bytes", "error", "url", "uri", "method", "result", "texture" };
+
         /// <summary>
-        /// "//host/page" with no scheme: a browser adds the scheme itself. It counts only at the start of a word (or
-        /// right after '=', as in src=//host/page) and
-        /// with a path, a port or a query behind a name with a dot, so a comment in code is not taken for one.
+        /// "www.downloadHandler.text" and "www.bytes.Length". The short names in small letters could also be a site
+        /// ("www.text.example"), so the name behind them must be written like a member or be the size of a picture.
+        /// </summary>
+        private static bool IsWebRequestMember(string[] names)
+        {
+            if (Array.IndexOf(RequestMembers, names[1]) >= 0) return true;
+            string next = names[2];
+            if (Array.IndexOf(RequestTexts, names[1]) < 0 || next.Length < 2) return false;
+            return next == "width" || next == "height" || (next[0] >= 'A' && next[0] <= 'Z' && next[1] >= 'a' && next[1] <= 'z');
+        }
+
+        /// <summary>
+        /// "//host/page" with no scheme: a browser adds the scheme itself. The whole part up to the next '/', '?', '#',
+        /// '\' or white space is read. A user name in it ('@') is refused. Otherwise it counts when it holds a dot and
+        /// either a path, a query or a port follows, or it stands in quotes or after '='. So a comment in code,
+        /// "//player.speed = 5;", is not taken for an address, and neither is a call that is cut at a '/' inside its
+        /// brackets, "//Debug.Log(a/b);".
         /// </summary>
         private static bool HasForbiddenRelative(string text)
         {
             for (int mark = text.IndexOf("//", StringComparison.Ordinal); mark >= 0; mark = text.IndexOf("//", mark + 2, StringComparison.Ordinal))
             {
-                if (mark > 0 && !char.IsWhiteSpace(text[mark - 1]) && "([<\"'`=".IndexOf(text[mark - 1]) < 0) continue;
+                char before = mark > 0 ? text[mark - 1] : ' ';
+                if (char.IsLetterOrDigit(before) || "_-.:/\\~%$".IndexOf(before) >= 0) continue;   // inside a path or behind a scheme
                 int at = mark + 2;
                 while (at < text.Length && text[at] == '/') at++;   // more slashes change nothing for a browser
                 int end = at;
-                while (end < text.Length && end - at < MaxHostLength && IsHostChar(text[end])) end++;
-                if (end == at || !IsFollowedByAddressPart(text, end)) continue;
-                string host = text.Substring(at, end - at);
-                if (host.IndexOf('.') < 0) continue;   // one name: a folder, not a host
-                if (!IsAllowedHostAndPort(host)) return true;
+                while (end < text.Length && !EndsAuthority(text[end]))
+                {
+                    if (end - at >= MaxAuthority) break;   // no host is this long
+                    end++;
+                }
+                if (end - at >= MaxAuthority) continue;
+                string authority = text.Substring(at, end - at);
+                if (authority.IndexOf('@') >= 0) return true;
+
+                char closer = Closing(before);
+                int close = closer == '\0' ? -1 : authority.IndexOf(closer);
+                string core = TrimClosers(close < 0 ? authority : authority.Substring(0, close));
+                if (core.IndexOfAny(HostDots) < 0) continue;   // one name: a folder, not a host
+                bool counts = closer != '\0' || before == '=' || HasPort(core) || (end < text.Length && !char.IsWhiteSpace(text[end]));
+                if (!counts || IsCutCall(core)) continue;
+                if (!IsAllowedHostAndPort(core)) return true;
             }
             return false;
+        }
+
+        /// <summary>What stands between the names of a host: a dot, a wide or East Asian full stop (browsers read them as dots), or a dot written as "%2e".</summary>
+        private static readonly char[] HostDots = { '.', '\u3002', '\uFF0E', '\uFF61', '%' };
+
+        /// <summary>True when a ':' and a digit follow the name.</summary>
+        private static bool HasPort(string core)
+        {
+            int colon = core.IndexOf(':');
+            return colon > 0 && colon + 1 < core.Length && core[colon + 1] >= '0' && core[colon + 1] <= '9';
+        }
+
+        /// <summary>"Debug.Log(a" or "Load("Assets": a name of code and an open bracket that does not close before the '/'.</summary>
+        private static bool IsCutCall(string core)
+        {
+            int open = core.IndexOf('(');
+            if (open <= 0 || core.IndexOf(')') >= 0) return false;
+            for (int i = 0; i < open; i++)
+                if (!IsNameChar(core[i]) && core[i] != '.') return false;
+            return true;
         }
 
         private static bool IsWord(string text, int start, int end, string word)
@@ -927,27 +1593,6 @@ namespace AgenLink.UserMemory
             char c = text[at];
             if (c == '/' || c == '?' || c == '#' || c == '\\') return true;
             return c == ':' && at + 1 < text.Length && text[at + 1] >= '0' && text[at + 1] <= '9';
-        }
-
-        /// <summary>A small letter directly followed by a capital, as in "downloadHandler": how code is written, not hosts.</summary>
-        private static bool HasCamelCase(string s)
-        {
-            for (int i = 1; i < s.Length; i++)
-                if (s[i - 1] >= 'a' && s[i - 1] <= 'z' && s[i] >= 'A' && s[i] <= 'Z') return true;
-            return false;
-        }
-
-        /// <summary>
-        /// True when a name that starts with a small letter is followed by a last name that starts with a capital, as
-        /// in "www.bytes.Length": a member in code. A host typed with capitals ("WWW.Site.Net") has them in every name.
-        /// </summary>
-        private static bool EndsLikeAMember(string host)
-        {
-            int dot = host.LastIndexOf('.');
-            int before = dot <= 0 ? -1 : host.LastIndexOf('.', dot - 1);
-            return before >= 0 && dot + 2 < host.Length
-                && host[before + 1] >= 'a' && host[before + 1] <= 'z'
-                && host[dot + 1] >= 'A' && host[dot + 1] <= 'Z' && host[dot + 2] >= 'a' && host[dot + 2] <= 'z';
         }
 
         /// <summary>Removes closing punctuation from the end. A '}' that ends a "{name}" of code stays.</summary>

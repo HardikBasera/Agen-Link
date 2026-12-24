@@ -278,12 +278,14 @@ SWITCHES
       Use only        the AI looks notes up and saves nothing
       Off             the AI gets no memory tools in this project
   - For everything: the main memory switch in the Settings tab.
-  A change takes effect for AI sessions you start afterwards.
+  Switching off works at once. After switching on, start a new AI session.
 
 BACK IT UP
   1. Open the Memory tab and click "Back up...".
   2. Choose where the file goes. Keep it outside your projects and outside
      your Windows user folder: another drive, a USB stick or another device.
+     Agen-Link refuses AppData and Temp, because Windows removes those when
+     it is reset.
   3. Type a passphrase twice (at least 8 characters). Without it the backup
      cannot be opened, and nobody can recover it for you.
   Back up again from time to time: the file holds the notes you had when
@@ -292,7 +294,10 @@ BACK IT UP
 RESTORE IT (same PC after a Windows reinstall, or another PC)
   1. Install Agen-Link as in STEP 1 to STEP 3.
   2. Open the Memory tab and click "Restore...".
-  3. Pick the backup file and type its passphrase.
+  3. Pick the backup file and type its passphrase. On another PC, or after
+     a Windows reinstall, tick "This is my own backup" to keep your approved
+     and pinned notes as they are. Without the tick every note comes in as
+     unconfirmed, and you approve them one by one.
   4. Read the report: how many notes were added, updated, skipped or refused.
   If the Memory tab says the memory is locked (for example because the old
   folder was copied over by hand), choose "Restore a backup", or "Start a
@@ -354,7 +359,7 @@ The Memory tab says the memory is locked
        "Restore a backup", or "Start a new memory" (see YOUR MEMORY).
 
 The AI doesn't use the memory after you switched it on
-    -> The switches count for AI sessions started afterwards. Restart the
+    -> An AI learns about its tools when a session starts. Restart the
        Terminal session or start a new chat.
 
 Compile errors in the Console right after adding the package

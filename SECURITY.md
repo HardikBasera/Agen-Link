@@ -102,8 +102,9 @@ design keeps that local.
 
 The personal memory is a folder of encrypted notes in `%APPDATA%\AgenLink\memory`, outside every project. Each
 file is encrypted with AES-256 and carries an HMAC-SHA256 check over its content, its name and its revision; the
-key is wrapped by Windows for your account (DPAPI). Memory commands on the bridge need a per-session token, kept
-in `%LOCALAPPDATA%\AgenLink\bridge\`. Other bridge commands are unchanged.
+key is wrapped by Windows for your account (DPAPI). Memory commands on the bridge need a token that
+is new every time the bridge starts; it is kept in `%LOCALAPPDATA%\AgenLink\bridge\` while the bridge runs. Other
+bridge commands are unchanged.
 
 - **What it protects against:** casual reading and editing of the files (a changed, renamed or swapped file is
   refused and set aside); other Windows accounts on the same PC; a copied folder; secrets saved by accident (keys,

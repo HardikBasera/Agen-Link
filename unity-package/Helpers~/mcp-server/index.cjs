@@ -13686,23 +13686,23 @@ function canParseURL(input2) {
     return false;
   }
 }
-function validateURL(trimmed, def) {
+function validateURL(trimmed2, def) {
   if (!("normalize" in def) && !("hostname" in def) && !("protocol" in def)) {
-    return canParseURL(trimmed) || URL_UNPARSEABLE;
+    return canParseURL(trimmed2) || URL_UNPARSEABLE;
   }
-  return parseURLObject(trimmed, def);
+  return parseURLObject(trimmed2, def);
 }
-function parseURLObject(trimmed, def) {
-  if (!def.normalize && def.protocol?.source === httpProtocol.source && !/^https?:\/\//i.test(trimmed)) {
+function parseURLObject(trimmed2, def) {
+  if (!def.normalize && def.protocol?.source === httpProtocol.source && !/^https?:\/\//i.test(trimmed2)) {
     return URL_BAD_FORMAT;
   }
   try {
     if (typeof URL !== "undefined") {
       const URLStatic = URL;
       if (typeof URLStatic.parse === "function")
-        return URLStatic.parse(trimmed) ?? URL_UNPARSEABLE;
+        return URLStatic.parse(trimmed2) ?? URL_UNPARSEABLE;
     }
-    return new URL(trimmed);
+    return new URL(trimmed2);
   } catch {
     return URL_UNPARSEABLE;
   }
@@ -13723,8 +13723,8 @@ var $ZodURL = /* @__PURE__ */ $constructor("$ZodURL", (inst, def) => {
   $ZodStringFormat.init(inst, def);
   inst._zod.check = (payload) => {
     try {
-      const trimmed = payload.value.trim();
-      const url2 = validateURL(trimmed, def);
+      const trimmed2 = payload.value.trim();
+      const url2 = validateURL(trimmed2, def);
       if (url2 === URL_BAD_FORMAT) {
         payload.issues.push({
           code: "invalid_format",
@@ -13747,7 +13747,7 @@ var $ZodURL = /* @__PURE__ */ $constructor("$ZodURL", (inst, def) => {
         return;
       }
       if (url2 === true) {
-        payload.value = stripTabAndNewline(trimmed);
+        payload.value = stripTabAndNewline(trimmed2);
         return;
       }
       if (def.hostname && !urlHostnameOk(url2, def.hostname)) {
@@ -13772,7 +13772,7 @@ var $ZodURL = /* @__PURE__ */ $constructor("$ZodURL", (inst, def) => {
           continue: !def.abort
         });
       }
-      payload.value = def.normalize ? url2.href : stripTabAndNewline(trimmed);
+      payload.value = def.normalize ? url2.href : stripTabAndNewline(trimmed2);
       return;
     } catch (_) {
       payload.issues.push({
@@ -36689,8 +36689,8 @@ var TOKENS = [
   // a webhook address
 ];
 var SK_KEY = /(?<![A-Za-z0-9_\-])sk[-_][A-Za-z0-9_\-]{32,200}/g;
-var NAME = /(pass(?:word|wd|phrase|code)|pwd|(?:keystore|keyalias|store|key)pass)|((?:api|access|private|secret)[ _\-]?key|secret|token)/gi;
-var AFTER = /["'`]?\s{0,3}(?:(:=|=>|={1,2}|:)|is\s)\s{0,3}["'`]?([^\s"'`]{1,200})/y;
+var NAME = /(pass(?:words?|wd|phrase|code)|pwd|(?:keystore|keyalias|store|key)pass)|(api[ _\-]?keys?|(?:access|private|secret)[ _\-]?key|secret|token)/gi;
+var AFTER = /[*_"'`]{0,4}\s{0,20}(?:(?:is\s{0,3})?(:=|=>|={1,2}|[:|\uFF1A])|is\s)(?:[*_`]{1,4}(?=\s))?\s{0,20}([*_]{0,3})(["'`]?)([^\s"'`]{1,200})/y;
 var WEB_PASSWORD = /[A-Za-z][A-Za-z0-9+.\-]{0,20}:\/\/[^\s\/:@'"]{0,64}:([^\s\/'"]{1,128})@[A-Za-z0-9\[]/g;
 var HARMLESS = [
   /(?:(?:your|my|the)[ _\-]?)?(?:example|sample|test|dummy|fake|null|none|nil|undefined|true|false|string|redacted|removed|hidden|secret|password|pass|pwd|token|key|changeme|placeholder|todo|tbd|x{3,64}|\*{3,64}|\.{3,64})(?=[.,;:)\]}]{0,3}(?:[\s"'`]|$))/iy,
@@ -36698,9 +36698,14 @@ var HARMLESS = [
   /(?:<[A-Za-z][\w .\-]{0,60}>|\$\{[A-Za-z_][\w.:\-]{0,60}\}|\$[A-Z_][A-Z0-9_]{1,60}|%[A-Z_][A-Z0-9_]{1,60}%|\{\{ ?[A-Za-z_][\w.\-]{0,60} ?\}\})(?=[.,;:)\]}]{0,3}(?:[\s"'`]|$))/y,
   // a call that fetches the value: name(...)
   /[A-Za-z_][\w.]{0,100}\([^()\r\n]{0,200}\)(?=[.,;:)\]}]{0,3}(?:[\s"'`]|$))/y,
-  // a file of the Unity project, from its top folder to its extension
-  /(?:Assets|Packages|ProjectSettings)(?:[\\/][\w.\-]{1,80}){1,12}(?<=\.[a-z]{2,10})(?=[.,;:)\]}]{0,3}(?:[\s"'`]|$))/y
+  // a file of the Unity project, from its top folder to its extension; a line number may follow
+  /(?:Assets|Packages|ProjectSettings)(?:[\\/][\w.\-]{1,80}){1,12}(?<=\.[a-z]{2,10})(?::\d{1,5})?(?=[.,;:)\]}]{0,3}(?:[\s"'`]|$))/y,
+  // the name of such a file alone, by an extension that Unity knows
+  /[\w\-]{1,80}\.(?:unity|prefab|asset|mat|cs|shader|shadergraph|compute|hlsl|uxml|uss|asmdef|anim|controller|inputactions|fbx|obj|blend|png|jpe?g|tga|psd|exr|wav|mp3|ogg|ttf|otf)(?::\d{1,5})?(?=[.,;:)\]}]{0,3}(?:[\s"'`]|$))/iy
 ];
+var GAME_NAME = /^(?:(?:[A-Z][a-z]{1,20}){1,4}\d{0,3}|\d{1,3})(?:_(?:(?:[A-Z][a-z]{1,20}){1,4}\d{0,3}|\d{1,3})){1,8}$/;
+var VARIABLE = /^_?[A-Za-z]{1,40}\d{0,4}(?:[._](?:[A-Za-z]{1,40}\d{0,4}|\d{1,4})){0,8}$/;
+var PROSE = /^(?:[A-Za-z]{1,40}[!?]?[*_]{0,3}|\d{1,3}-(?:digit|character|letter|number)s?)$/;
 function harmless(text, start) {
   return HARMLESS.some((shape) => {
     shape.lastIndex = start;
@@ -36708,13 +36713,15 @@ function harmless(text, start) {
   });
 }
 var digitsIn = (s) => s.replace(/[^0-9]/g, "").length;
-function realValue(raw, password) {
-  if (password) {
-    const v2 = raw.replace(/[.,;)\]}]+$/, "");
-    return v2.length >= 6 && /[0-9!@#$%^&*+?~]/.test(v2);
-  }
+var trimmed = (s) => s.replace(/[.,;)\]}]+$/, "");
+function realPassword(raw) {
+  const v = trimmed(raw);
+  return v.length >= 6 && /[0-9!@#$%^&*+?~]/.test(v);
+}
+function realKey(raw, bareName) {
   const v = raw.replace(/^[(\[{<]+/, "").split(/[,;]/)[0].replace(/[.)\]}>]+$/, "");
-  return v.length >= 16 && /^[!-9<-~]+$/.test(v) && /[A-Za-z]/.test(v) && digitsIn(v) >= 2;
+  if (bareName && GAME_NAME.test(v)) return false;
+  return v.split(":").some((part, i) => part.length >= 16 && /^[!-~]+$/.test(part) && /[A-Za-z]/.test(part) && digitsIn(part) >= 2 && !(i > 0 && /^[\\/]/.test(part)));
 }
 function holdsSecret(text) {
   if (KEY_BLOCK.test(text)) return true;
@@ -36727,9 +36734,22 @@ function holdsSecret(text) {
     const after = AFTER.exec(text);
     if (!after) continue;
     const password = m[1] !== void 0;
-    if (after[1] === void 0 && !password) continue;
-    const start = after.index + after[0].length - after[2].length;
-    if (realValue(after[2], password) && !harmless(text, start)) return true;
+    const [, separator, signs, quote] = after;
+    let value = after[4];
+    let start = after.index + after[0].length - value.length;
+    if (separator === "|") value = value.split("|")[0];
+    if (signs && !quote) {
+      const inner = trimmed(value);
+      if (inner.endsWith(signs)) value = inner.slice(0, -signs.length);
+      else {
+        value = signs + value;
+        start -= signs.length;
+      }
+    }
+    if (separator === void 0 && (!password || PROSE.test(trimmed(value)))) continue;
+    if (separator === "==" && !quote && VARIABLE.test(trimmed(value))) continue;
+    const bareName = /^(?:secret|token)$/i.test(m[0]) && !/[\w\-]/.test(text.charAt(m.index - 1));
+    if ((password ? realPassword(value) : realKey(value, bareName)) && !harmless(text, start)) return true;
   }
   for (const m of text.matchAll(WEB_PASSWORD)) if (!harmless(m[1], 0)) return true;
   return false;

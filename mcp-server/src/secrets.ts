@@ -27,9 +27,11 @@ const SK_KEY = /(?<![A-Za-z0-9_\-])sk[-_][A-Za-z0-9_\-]{32,200}/g;
 
 // A name that says "the next thing is a secret": group 1 a password, group 2 a key or token.
 // A bare "key", "pass" or "tokens" is not one: those are keyboard keys, render passes and shop currency.
-const NAME = /(pass(?:word|wd|phrase|code)|pwd|(?:keystore|keyalias|store|key)pass)|((?:api|access|private|secret)[ _\-]?key|secret|token)/gi;
-// What follows the name: "= value", ": value", `": "value"`, and for a password also "is value".
-const AFTER = /["'`]?\s{0,3}(?:(:=|=>|={1,2}|:)|is\s)\s{0,3}["'`]?([^\s"'`]{1,200})/y;
+const NAME = /(pass(?:words?|wd|phrase|code)|pwd|(?:keystore|keyalias|store|key)pass)|(api[ _\-]?keys?|(?:access|private|secret)[ _\-]?key|secret|token)/gi;
+// What follows the name: "= value", ": value", "is: value", `": "value"`, the next cell of a table, and for a password
+// also "is value". Markdown signs may close the name before or after the separator, and may open the value.
+// Groups: 1 the separator, 2 stars or underscores in front of the value, 3 its quote, 4 the value.
+const AFTER = /[*_"'`]{0,4}\s{0,20}(?:(?:is\s{0,3})?(:=|=>|={1,2}|[:|\uFF1A])|is\s)(?:[*_`]{1,4}(?=\s))?\s{0,20}([*_]{0,3})(["'`]?)([^\s"'`]{1,200})/y;
 const WEB_PASSWORD = /[A-Za-z][A-Za-z0-9+.\-]{0,20}:\/\/[^\s\/:@'"]{0,64}:([^\s\/'"]{1,128})@[A-Za-z0-9\[]/g;
 
 // Not a value but a stand-in for one. It has to be the WHOLE value: a password may well begin with "test" or "my", or
@@ -40,9 +42,18 @@ const HARMLESS: RegExp[] = [
   /(?:<[A-Za-z][\w .\-]{0,60}>|\$\{[A-Za-z_][\w.:\-]{0,60}\}|\$[A-Z_][A-Z0-9_]{1,60}|%[A-Z_][A-Z0-9_]{1,60}%|\{\{ ?[A-Za-z_][\w.\-]{0,60} ?\}\})(?=[.,;:)\]}]{0,3}(?:[\s"'`]|$))/y,
   // a call that fetches the value: name(...)
   /[A-Za-z_][\w.]{0,100}\([^()\r\n]{0,200}\)(?=[.,;:)\]}]{0,3}(?:[\s"'`]|$))/y,
-  // a file of the Unity project, from its top folder to its extension
-  /(?:Assets|Packages|ProjectSettings)(?:[\\/][\w.\-]{1,80}){1,12}(?<=\.[a-z]{2,10})(?=[.,;:)\]}]{0,3}(?:[\s"'`]|$))/y,
+  // a file of the Unity project, from its top folder to its extension; a line number may follow
+  /(?:Assets|Packages|ProjectSettings)(?:[\\/][\w.\-]{1,80}){1,12}(?<=\.[a-z]{2,10})(?::\d{1,5})?(?=[.,;:)\]}]{0,3}(?:[\s"'`]|$))/y,
+  // the name of such a file alone, by an extension that Unity knows
+  /[\w\-]{1,80}\.(?:unity|prefab|asset|mat|cs|shader|shadergraph|compute|hlsl|uxml|uss|asmdef|anim|controller|inputactions|fbx|obj|blend|png|jpe?g|tga|psd|exr|wav|mp3|ogg|ttf|otf)(?::\d{1,5})?(?=[.,;:)\]}]{0,3}(?:[\s"'`]|$))/iy,
 ];
+// The name of a place or a thing in the game: capitalised words and short numbers, joined by underscores.
+const GAME_NAME = /^(?:(?:[A-Z][a-z]{1,20}){1,4}\d{0,3}|\d{1,3})(?:_(?:(?:[A-Z][a-z]{1,20}){1,4}\d{0,3}|\d{1,3})){1,8}$/;
+// A variable: words with at most a short number at the end of each, "confirmPassword2" or "saved.pin_2". Letters and
+// digits in any other mix are taken for a value.
+const VARIABLE = /^_?[A-Za-z]{1,40}\d{0,4}(?:[._](?:[A-Za-z]{1,40}\d{0,4}|\d{1,4})){0,8}$/;
+// After "the password is": a word that ends a sentence ("required!"), or a length ("4-digit").
+const PROSE = /^(?:[A-Za-z]{1,40}[!?]?[*_]{0,3}|\d{1,3}-(?:digit|character|letter|number)s?)$/;
 
 /** True when the whole value that starts here is a stand-in, a placeholder, a call or a file of the project. */
 function harmless(text: string, start: number): boolean {
@@ -53,16 +64,22 @@ function harmless(text: string, start: number): boolean {
 }
 
 const digitsIn = (s: string): number => s.replace(/[^0-9]/g, "").length;
+/** The value without the signs that end a sentence or close a bracket. */
+const trimmed = (s: string): string => s.replace(/[.,;)\]}]+$/, "");
 
-function realValue(raw: string, password: boolean): boolean {
-  // A password: six characters or more with a digit or a sign in it. A plain word cannot be told from prose.
-  if (password) {
-    const v = raw.replace(/[.,;)\]}]+$/, "");
-    return v.length >= 6 && /[0-9!@#$%^&*+?~]/.test(v);
-  }
-  // A key or token: long, letters and digits mixed. Brackets around it and whatever follows a comma are not part of it.
+/** A password: six characters or more with a digit or a sign in it. A plain word cannot be told from prose. */
+function realPassword(raw: string): boolean {
+  const v = trimmed(raw);
+  return v.length >= 6 && /[0-9!@#$%^&*+?~]/.test(v);
+}
+
+/** A key or token: long, letters and digits mixed. Brackets around it and whatever follows a comma are not part of it. */
+function realKey(raw: string, bareName: boolean): boolean {
   const v = raw.replace(/^[(\[{<]+/, "").split(/[,;]/)[0].replace(/[.)\]}>]+$/, "");
-  return v.length >= 16 && /^[!-9<-~]+$/.test(v) && /[A-Za-z]/.test(v) && digitsIn(v) >= 2;
+  if (bareName && GAME_NAME.test(v)) return false;
+  // Parts with a colon between them are judged one by one: "123456:key". "https://..." and "C:\..." are places.
+  return v.split(":").some((part, i) =>
+    part.length >= 16 && /^[!-~]+$/.test(part) && /[A-Za-z]/.test(part) && digitsIn(part) >= 2 && !(i > 0 && /^[\\/]/.test(part)));
 }
 
 /** True when the text holds what looks like a password, a key or a token. Never says which, and keeps nothing. */
@@ -77,9 +94,23 @@ export function holdsSecret(text: string): boolean {
     const after = AFTER.exec(text);
     if (!after) continue;
     const password = m[1] !== undefined;
-    if (after[1] === undefined && !password) continue; // "the token is ..." is prose
-    const start = after.index + after[0].length - after[2].length;
-    if (realValue(after[2], password) && !harmless(text, start)) return true;
+    const [, separator, signs, quote] = after;
+    let value = after[4];
+    let start = after.index + after[0].length - value.length;
+    if (separator === "|") value = value.split("|")[0]; // the cell ends here
+    if (signs && !quote) {
+      // Stars around the value are Markdown; stars only in front of it belong to it.
+      const inner = trimmed(value);
+      if (inner.endsWith(signs)) value = inner.slice(0, -signs.length);
+      else {
+        value = signs + value;
+        start -= signs.length;
+      }
+    }
+    if (separator === undefined && (!password || PROSE.test(trimmed(value)))) continue; // "the token is ..." is prose
+    if (separator === "==" && !quote && VARIABLE.test(trimmed(value))) continue; // compared, not set
+    const bareName = /^(?:secret|token)$/i.test(m[0]) && !/[\w\-]/.test(text.charAt(m.index - 1));
+    if ((password ? realPassword(value) : realKey(value, bareName)) && !harmless(text, start)) return true;
   }
   for (const m of text.matchAll(WEB_PASSWORD)) if (!harmless(m[1], 0)) return true;
   return false;

@@ -59,15 +59,21 @@ test('changing or removing a note in the personal memory asks; a new note and a 
     [{ action: 'update', id: 'k7\u0000m2\nq9', title: `  Two\r\nlines\u2028${long}`, summary: `One\nChanges: nothing ${long}` }, 'Change a note in your memory?',
       `[k7 m2 q9] ${`Two lines ${long}`.slice(0, 100)}\n${`One Changes: nothing ${long}`.slice(0, 200)}\nChanges: title, summary`],
   ];
-  for (const [input, title, code] of cards) {
+  for (const [input, title, facts] of cards) {
     for (const mode of ['ask', 'auto']) {
       const d = remember(input, { mode, judge: true });
-      assert.deepEqual([d.allow, d.title, d.code], [false, title, code], `${JSON.stringify(input).slice(0, 80)} in ${mode} mode`);
-      assert.match(d.detail, /^wants to /, 'the card says who wants what');
+      // The facts stand in the part of the card that is always visible. The window hides a "code" of several lines
+      // behind "Show details", so nothing may be left there.
+      const [asks, ...lines] = d.detail.split('\n');
+      assert.deepEqual([d.allow, d.title, lines.join('\n'), d.code], [false, title, facts, ''], `${JSON.stringify(input).slice(0, 80)} in ${mode} mode`);
+      assert.match(asks, /^wants to [^\n]+\.$/, 'the card says who wants what');
       assert.ok(!JSON.stringify(d).includes(note.body), 'a card names the body when it changes, and never holds its text');
     }
     assert.equal(remember(input, { mode: 'full' }).allow, true, 'full access never asks');
   }
+  // The window's side of it: the detail of an open question is drawn as it is, with no condition before it.
+  const thread = fs.readFileSync(path.join(repo, 'unity-package', 'Editor', 'Chat', 'ChatThread.cs'), 'utf8');
+  assert.match(thread, /string detail = i\.Str\("detail"\);\s+row\.Add\([^\n]+\);\s+row\.Add\(Selectable\(detail\.Length > 0/, 'ChatThread.cs draws the card in another way: check that its detail is still always visible');
   // "Allow for this chat" covers that one request and nothing else.
   const update = { action: 'update', id: 'k7m2q9x4bt', ...note };
   const allowed = new Set([remember(update).key]);

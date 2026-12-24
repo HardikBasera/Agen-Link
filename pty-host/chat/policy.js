@@ -45,7 +45,7 @@ function describeRemember(input) {
   const id = oneLine(input.id, 40);
   const sent = NOTE_FIELDS.filter((f) => input[f] !== undefined && input[f] !== null);
   const forced = input.force !== undefined && input.force !== false;
-  const [title, detail] = input.action === 'forget' ? ['Remove a note from your memory?', 'wants to remove this note from your memory.']
+  const [title, asks] = input.action === 'forget' ? ['Remove a note from your memory?', 'wants to remove this note from your memory.']
     : input.action === 'update' ? ['Change a note in your memory?', 'wants to change this note in your memory.']
       : forced && (input.action === undefined || input.action === 'save') ? ['Save a similar note to your memory?', 'wants to save this note although a similar one is in your memory already.']
         : ['Change your memory?', 'wants to change your memory.'];
@@ -53,14 +53,17 @@ function describeRemember(input) {
     // The key is a fingerprint of the whole request, so "allow for this chat" covers this one change only, and no
     // text of the note is kept in it.
     key: 'memory:' + crypto.createHash('sha256').update(JSON.stringify(input)).digest('hex'),
-    title, detail,
-    code: (input.action === 'forget'
+    title,
+    // Everything the user approves stands in the detail, which the card always shows. A code of more than one line
+    // would wait behind "Show details" (DrawAsk in ChatThread.cs).
+    detail: [asks, ...(input.action === 'forget'
       // The id only: a title that comes with a removal is the caller's word for the note, and could be a lie.
       ? [id && `[${id}]`, "Takes this note out of use. It stays in the Memory tab's archive."]
       // What the note will say in a list, and which parts of it are written. The text itself is read and approved in
       // the Memory tab; until then the note stays unconfirmed.
       : [[id && `[${id}]`, oneLine(input.title, 100)].filter(Boolean).join(' '), oneLine(input.summary, 200), sent.length > 0 && `Changes: ${sent.join(', ')}`]
-    ).filter(Boolean).join('\n'),
+    )].filter(Boolean).join('\n'),
+    code: '',
   };
 }
 

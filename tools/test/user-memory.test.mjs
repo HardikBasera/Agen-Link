@@ -1035,6 +1035,35 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
     'a web address whose password begins with "test"': j('https://builder', ':', 'test', 'S3cr3t9', '@', 'git.example.com/game.git'),
     'a web address whose password begins with a dollar sign': j('https://builder', ':', '$', '3cr3tPw', '@', 'git.example.com/game.git'),
     'a web address whose password begins with a bracket': j('https://builder', ':', '[', '3cr3tPw', '@', 'git.example.com/game.git'),
+    // Markdown, the way an AI writes notes.
+    'a password after a bold name': j('**Pass', 'word:** ', 'Hun', 'ter2', '!x9'),
+    'a password in backticks after a bold name': j('**Pass', 'word**: `', 'Hun', 'ter2', '!x9', '`'),
+    'a bold password after a bold name': j('**Pass', 'word:** **', 'Hun', 'ter2', '!x9', '**'),
+    'a password after a slanted name': j('_Pass', 'word_: ', 'Hun', 'ter2', '!x9'),
+    'a password after a name in backticks': j('`pass', 'word`: ', 'Hun', 'ter2', '!x9'),
+    'a password after a bold name in backticks': j('**`pass', 'word`**: `', 'Hun', 'ter2', '!x9', '`'),
+    'a password whose only signs are stars at its start': j('pass', 'word = ', '**', 'Blue', 'Tiger'),
+    'a key after a bold name': j('**API', ' key:** ', run(20)),
+    'a password in a table': j('| Pass', 'word | ', 'Hun', 'ter2', '!x9', ' |'),
+    'a password in a table without spaces': j('|Pass', 'word|', 'Hun', 'ter2', '!x9', '|'),
+    'a password in a table with a bold name': j('| **Pass', 'word** | `', 'Hun', 'ter2', '!x9', '` |'),
+    'a key in a table': j('| API', ' key | ', run(20), ' |'),
+    // Other plain ways to write a name and its value.
+    'the token of a chat bot': j('Bot tok', 'en: ', '1234567890', ':', run(40)),
+    'a password after many spaces': j('Pass', 'word:', ' '.repeat(5), 'Hun', 'ter2', '!x9'),
+    'a password in aligned settings': j('pass', 'word', ' '.repeat(16), '= ', 'Hun', 'ter2', '!x9'),
+    'a password after "is:"': j('pass', 'word is: ', 'Hun', 'ter2', '!x9'),
+    'a password after a plural name': j('pass', 'words: ', 'Hun', 'ter2', '!x9'),
+    'a password after a full-width colon': j('pass', 'word', '\uFF1A', 'Hun', 'ter2', '!x9'),
+    // What excuses ordinary game notes does not excuse these.
+    'a password that is compared': j('if (pass', 'word == "', 'Hun', 'ter2', 'x9")'),
+    'a password without quotes that is compared': j('if (pass', 'word == ', 'Tr0', 'ub4', 'dor9)'),
+    'a key that is compared': j('tok', 'en == ', run(32)),
+    'a password in a sentence that ends in a sign and has a digit': j('the pass', 'word is ', 'Hun', 'ter2', '!'),
+    'a password that begins like a length': j('the pass', 'word is ', '4', '-', 'Tiger', '9'),
+    'a key with underscores after the name of a service': j('client_sec', 'ret: ', 'Gold', '_01_', 'Castle', '_02'),
+    'a token with underscores and mixed parts': j('tok', 'en = ', 'a1B2c3', '_', 'D4e5F6', '_', 'g7H8i9'),
+    'a key with a dot at its end part': j('tok', 'en = ', run(24), '.', 'x9y8'),
   };
   const NOT_SAVED = 'Not saved: this looks like it holds a password or key. Project notes are plain text inside the project.';
 
@@ -1072,6 +1101,17 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
       'password: ********, api_key: xxxxxxxxxxxxxxxxxxxxxxxx, password = "changeme", (password: my-password).',
       'password = Decrypt(slot2, salt1); token = Env.Read("BUILD_TOKEN_2024_01"); then the upload starts.',
       'Use https://builder:password@git.example.com/game.git or https://builder:${GIT_PASS_2}@git.example.com/game.git with your own.',
+      // A comparison, a file name, a sentence on the screen, a place in the game.
+      'if (password == confirmPassword2) enables the Continue button; password==saved.Password2 skips the login.',
+      'token = ShopToken_Gold_Tier02.prefab, spawned by ShopManager. The token: TokenShop_Variant02.cs:120 reads it.',
+      'The login screen shows "Password is required!" in red. **Password is required!** is the bold one, **Password is required** the grey one.',
+      'The password is 4-digit and typed on the keypad; the second password is 6-characters long.',
+      'Secret: Level_03_HiddenRoom_02 opens with the left torch. The token: Shop_Token_Gold_Tier02 is the big one.',
+      // The same ordinary words in Markdown.
+      '**Password:** required for the login scene. **Token:** ShopToken_Gold_Tier02.prefab. **Secret:** Level_03_HiddenRoom_02 is behind the torch.',
+      '| Field | Password |\n| --- | --- |\n| Password | **Required** |\n| Password | passwordField.text |\n| Token | coin_token_01 |\n| Secret | Level_03_HiddenRoom_02 |',
+      '**Password:** <your password 2>, **API key:** `${UNITY_API_KEY_2024}`, |Password|required|8 to 20 characters|',
+      'if (password || Input.GetKey2) is wrong; password = "" (Unity2022 default); token: https://docs.unity3d.com/2022.3/Manual/index.html explains it.',
       'इस प्रोजेक्ट में बुलेट पूल सीन के गेम मैनेजर ऑब्जेक्ट पर है और उसमें चौंसठ बुलेट हैं।',
     ];
     await scene({}, async (w) => {
@@ -1084,7 +1124,8 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
   test('the check for passwords and keys stays quick on a long text', async () => {
     const { holdsSecret } = await import(pathToFileURL(path.join(repo, 'mcp-server', 'build', 'secrets.js')).href);
     for (const [what, sample] of Object.entries(SECRETS)) assert.equal(holdsSecret(`Notes: ${sample}.`), true, what);
-    const long = ['a', '-', 'password = ', 'pwd=a1(b ', 'pwd=<a1 ', 'pwd={{a1.', 'pwd=Assets/a1/', 'pwd=$A1_', 'a://<a>:<', 'pwd: ', 'token:', 'api_key=', 'x ', 'a://a:', 'a.b@c ', '"', j('s', 'k-'), j('ey', 'J'), j('AK', 'IA'), j('gh', 'p_'), '-----BEGIN ', '= ', '\n']
+    const long = ['a', '-', 'password = ', 'pwd=a1(b ', 'pwd=<a1 ', 'pwd={{a1.', 'pwd=Assets/a1/', 'pwd=$A1_', 'a://<a>:<', 'pwd: ', 'token:', 'api_key=', 'x ', 'a://a:', 'a.b@c ', '"', j('s', 'k-'), j('ey', 'J'), j('AK', 'IA'), j('gh', 'p_'), '-----BEGIN ', '= ', '\n',
+      'pwd**:** **', 'pwd|', 'pwd' + ' '.repeat(20) + ':' + ' '.repeat(20), 'pwd is' + ' '.repeat(20), 'pwd____:', 'token=Ab_01_', 'token=AbCdEf', 'token=a:', 'token=a1.a1.', 'secret|Aa', 'token==a1', '*', '_', '|']
       .map((piece) => piece.repeat(30000).slice(0, 30000));
     long.push(run(30000), 'x '.repeat(14900) + SECRETS['a GitHub token']);
     for (const text of long) {

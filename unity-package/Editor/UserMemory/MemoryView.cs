@@ -47,7 +47,7 @@ namespace AgenLink.UserMemory
         /// <summary>The memory, the backup file, its passphrase, and whether the user calls it their own backup. Any thread.</summary>
         public Func<MemoryStore, string, string, bool, RestoredCounts> RestoreFile = RestoreFromFile;
         /// <summary>Opens a backup without changing anything, and throws its plain sentence when it does not open. Any thread.</summary>
-        public Action<string, string> TryBackup = (path, passphrase) => MemoryBackup.OpenBackup(MemoryFiles.ReadShared(path), passphrase);
+        public Action<string, string> TryBackup = MemoryBackup.TryOpen;
         public Action<string> Reveal = path => { };
         public Action<string> Copy = text => { };
         public Action OpenSettings = () => { };
@@ -100,31 +100,13 @@ namespace AgenLink.UserMemory
             return new MemoryLimits { MaxPinned = MemoryService.MaxPinned, TrashDays = MemoryStore.TrashDays, MinPassphrase = MemoryBackup.MinPassphrase };
         }
 
-        // The restore with its fourth parameter (userSaysOwnBackup) and the report's SetAside come from another part of
-        // this feature. They are looked up by name, so the check box works from the moment that part is merged. After
-        // that, replace these two and RestoreFromFile by one plain call.
-        private static readonly Func<MemoryStore, string, string, bool, RestoreReport> OwnRestore = FindOwnRestore();
-        private static readonly System.Reflection.FieldInfo SetAsideField = typeof(RestoreReport).GetField("SetAside");
-
-        /// <summary>True when the backup code can be told that a backup is the user's own.</summary>
-        internal static bool KnowsOwnBackups { get { return OwnRestore != null; } }
-
-        private static Func<MemoryStore, string, string, bool, RestoreReport> FindOwnRestore()
-        {
-            const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
-            System.Reflection.MethodInfo method = typeof(MemoryBackup).GetMethod("Restore", any, null,
-                new[] { typeof(MemoryStore), typeof(string), typeof(string), typeof(bool) }, null);
-            return method == null ? null : (Func<MemoryStore, string, string, bool, RestoreReport>)
-                Delegate.CreateDelegate(typeof(Func<MemoryStore, string, string, bool, RestoreReport>), method);
-        }
-
         private static RestoredCounts RestoreFromFile(MemoryStore store, string path, string passphrase, bool ownBackup)
         {
-            RestoreReport report = OwnRestore != null ? OwnRestore(store, path, passphrase, ownBackup) : MemoryBackup.Restore(store, path, passphrase);
+            RestoreReport report = MemoryBackup.Restore(store, path, passphrase, ownBackup);
             return new RestoredCounts
             {
-                Added = report.Added, Updated = report.Updated, Skipped = report.Skipped, Refused = report.Refused, Unconfirmed = report.Unconfirmed,
-                SetAside = SetAsideField == null ? 0 : Convert.ToInt32(SetAsideField.GetValue(report)),
+                Added = report.Added, Updated = report.Updated, Skipped = report.Skipped, Refused = report.Refused,
+                Unconfirmed = report.Unconfirmed, SetAside = report.SetAside,
             };
         }
 

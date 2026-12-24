@@ -1480,10 +1480,10 @@ public class MemoryListModelTests
     public void RestoreDone_NamesWhatWaitsAndWhatWasSetAside()
     {
         Assert.AreEqual("12 notes added. 3 updated. 40 were already here. 1 was refused because it broke the rules for a note. " +
-            "15 came in unconfirmed. Approve them under To review. 2 were set aside in the archive because they broke the rules for a note. Correct them there before you restore them.",
+            "15 came in unconfirmed. Approve them under To review. 2 of them are in the archive because they broke the rules for a note. Correct them there before you restore them.",
             MemoryListModel.RestoreDone(12, 3, 40, 1, 15, 2));
         Assert.AreEqual("1 note added. 1 came in unconfirmed. Approve it under To review.", MemoryListModel.RestoreDone(1, 0, 0, 0, 1));
-        Assert.AreEqual("1 was set aside in the archive because it broke the rules for a note. Correct it there before you restore it.", MemoryListModel.RestoreDone(0, 0, 0, 0, 0, 1));
+        Assert.AreEqual("4 notes added. 1 of them is in the archive because it broke the rules for a note. Correct it there before you restore it.", MemoryListModel.RestoreDone(4, 0, 0, 0, 0, 1));
     }
 
     [Test]

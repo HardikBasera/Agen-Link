@@ -572,18 +572,17 @@ public class MemoryBackupSafetyTests
     [Test]
     public void Note_LargerThan64KbIsRefused_WhateverFieldHoldsTheBytes()
     {
-        // The bytes are numbers and the name of a field, not text: the secret filter refuses long texts by itself, and this
-        // test is about the limit for the whole note. One byte more or less decides.
+        // The secret filter refuses more than 20,000 characters by itself, and this test is about the bytes of the whole
+        // note. So the field holds few characters that need many bytes: JSON writes a line separator as six. One byte more
+        // or less decides.
         Func<string, int, bool, string> ofSize = (id, size, newer) =>
         {
             JObject o = MemoryJson.ParseObject(Checked(Fixed(id, "A note with a field this version does not know")).ToJson());
             if (newer) o["schema"] = Note.CurrentSchema + 1;
-            var later = new JObject { ["deep"] = new JArray(Enumerable.Range(10000, 10000).ToArray()) };
+            var later = new JObject { ["deep"] = "" };
             o["later"] = later;
-            later["n"] = 1;
             int missing = size - Encoding.UTF8.GetByteCount(o.ToString(Formatting.None));
-            later.Remove("n");
-            later["n" + new string('x', missing)] = 1;
+            later["deep"] = string.Concat(Enumerable.Repeat("x\u2028", missing / 7)) + new string('x', missing % 7);
             string json = o.ToString(Formatting.None);
             Assert.AreEqual(size, Encoding.UTF8.GetByteCount(json), "The test needs a note of exactly this size.");
             return json;

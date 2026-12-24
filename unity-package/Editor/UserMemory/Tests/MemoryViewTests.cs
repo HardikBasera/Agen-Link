@@ -43,6 +43,7 @@ public class MemoryViewTests
     private DateTime _now;
     private bool _on, _yes, _own;
     private Func<string[]> _reset;
+    private Func<string> _users;
     private string _mode, _problem, _file, _exportFolder, _pass, _copied, _revealed;
     private MemoryProject _project;
     private DateTime? _lastBackup;
@@ -72,6 +73,8 @@ public class MemoryViewTests
         // The tests work in the temp folder, which a real backup refuses. Here Windows "resets" a folder of the test.
         _reset = MemoryBackup.ResetFolders;
         MemoryBackup.ResetFolders = () => new[] { Path.Combine(_root, "Profile", "Temp") };
+        _users = MemoryBackup.UsersFolder;
+        MemoryBackup.UsersFolder = () => Path.Combine(_root, "Users");
     }
 
     [TearDown]
@@ -79,6 +82,7 @@ public class MemoryViewTests
     {
         MemoryBackup.IterationsForTests = 0;   // a test that makes a backup may have lowered it
         MemoryBackup.ResetFolders = _reset;
+        MemoryBackup.UsersFolder = _users;
         if (_store != null) _store.Dispose();
         try { Directory.Delete(_root, true); }
         catch (IOException) { }
@@ -1176,6 +1180,7 @@ public class MemoryViewTests
         MemoryBackup.Write(_store, _file, "a long enough passphrase");
         _store.Dispose();
         File.Delete(Path.Combine(_folder, "keyring.alk"));
+        File.Delete(Path.Combine(_folder, "keyring.bak"));   // the spare copy would open the memory again
         _store = new MemoryStore(_folder, new StandInProtector(), () => _now);
         MemoryView view = View();
         view.Activate();
@@ -1204,6 +1209,7 @@ public class MemoryViewTests
         MemoryBackup.Write(_store, _file, _pass);
         _store.Dispose();
         File.Delete(Path.Combine(_folder, "keyring.alk"));
+        File.Delete(Path.Combine(_folder, "keyring.bak"));   // the spare copy would open the memory again
         _store = new MemoryStore(_folder, new StandInProtector(), () => _now);
         MemoryView view = View();
         view.Activate();
@@ -1244,15 +1250,38 @@ public class MemoryViewTests
     }
 
     /// <summary>
-    /// The backup code gets its fourth parameter in another part of this feature. This holds before and after it lands:
-    /// as soon as the parameter is there, the check box of the Restore window reaches it.
+    /// The real restore, not a stand-in: the backup of another memory into this empty one. Its notes stay approved and
+    /// pinned only when the user says that the backup is their own. An empty memory is no reason to trust a file.
     /// </summary>
-    [Test]
-    public void RestoreBackup_UsesTheParameterForTheUsersOwnBackupWhenThereIsOne()
+    [TestCase(false)]
+    [TestCase(true)]
+    public void RestoreBackup_TheApprovalsOfAnotherMemoryCountOnlyOnTheUsersWord(bool own)
     {
-        bool there = typeof(MemoryBackup).GetMethod("Restore", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null,
-            new[] { typeof(MemoryStore), typeof(string), typeof(string), typeof(bool) }, null) != null;
-        Assert.AreEqual(there, MemoryPorts.KnowsOwnBackups);
+        MemoryBackup.IterationsForTests = 1000;
+        _file = Path.Combine(_root, "backup." + MemoryListModel.BackupExtension);
+        _pass = "a long enough passphrase";
+        _own = own;
+        string id;
+        using (var other = new MemoryStore(Path.Combine(_root, "other"), new StandInProtector(), () => _now))
+        {
+            Note note = MemoryListModel.NewNote(_project.Key, _project.Label, _project.UnityVersion);
+            note.Title = "Use tabs in shaders";
+            note.Body = "Four spaces broke the include files.";
+            note.Status = NoteStatus.Active;
+            note.Pinned = true;
+            id = other.Save(note, "user").Id;
+            MemoryBackup.Write(other, _file, _pass);
+        }
+        Assert.AreEqual(0, _store.Entries().Count, "this memory is empty");
+        MemoryView view = View();
+        view.Activate();
+
+        view.Do(MemoryActions.RestoreBackup);
+
+        Assert.AreEqual(MemoryListModel.RestoreDone(1, 0, 0, 0, own ? 0 : 1), view.StatusText);
+        Note here = _store.Read(id);
+        Assert.AreEqual(own ? NoteStatus.Active : NoteStatus.Candidate, here.Status);
+        Assert.AreEqual(own, here.Pinned);
     }
 
     [Test]

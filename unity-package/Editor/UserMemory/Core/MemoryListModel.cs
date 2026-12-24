@@ -1523,7 +1523,7 @@ namespace AgenLink.UserMemory
 
         /// <summary>
         /// What a restore did. <paramref name="unconfirmed"/> of the added and updated notes wait for the user's
-        /// approval; <paramref name="setAside"/> notes of the user's own backup broke the rules and went to the archive.
+        /// approval; <paramref name="setAside"/> of them, from the user's own backup, broke the rules and are in the archive.
         /// </summary>
         public static string RestoreDone(int added, int updated, int skipped, int refused, int unconfirmed = 0, int setAside = 0)
         {
@@ -1538,8 +1538,8 @@ namespace AgenLink.UserMemory
             if (unconfirmed > 0) parts.Add(Number(unconfirmed) + " came in unconfirmed. Approve " + (unconfirmed == 1 ? "it" : "them") + " under To review.");
             if (setAside > 0)
                 parts.Add(setAside == 1
-                    ? "1 was set aside in the archive because it broke the rules for a note. Correct it there before you restore it."
-                    : Number(setAside) + " were set aside in the archive because they broke the rules for a note. Correct them there before you restore them.");
+                    ? "1 of them is in the archive because it broke the rules for a note. Correct it there before you restore it."
+                    : Number(setAside) + " of them are in the archive because they broke the rules for a note. Correct them there before you restore them.");
             return string.Join(" ", parts);
         }
 

@@ -23,6 +23,8 @@ namespace AgenLink
             public int code;
             public string stdout;
             public string stderr;
+            /// <summary>True when the user said no to a commit or push that holds text from the private memory.</summary>
+            public bool cancelled;
             public string Message => string.IsNullOrWhiteSpace(stderr) ? (stdout ?? "") : stderr.Trim();
         }
 
@@ -82,6 +84,85 @@ namespace AgenLink
         private static Result RunGit(string workdir, params string[] args) => RunSync(GitExe, workdir, args);
         private static Result RunGh(string workdir, params string[] args) => RunSync(GhExe, workdir, args);
 
+        /// <summary>
+        /// Runs git and hands its output to <paramref name="read"/> while git is still writing it, so an output of any
+        /// size is never held in memory as a whole. False when git could not be run or reported a failure.
+        /// </summary>
+        private static bool StreamGit(string workdir, Action<TextReader> read, params string[] args)
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = GitExe,
+                WorkingDirectory = workdir ?? ConfigBuilder.ProjectRoot(),
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = new UTF8Encoding(false),
+                StandardErrorEncoding = new UTF8Encoding(false),
+            };
+            foreach (var a in args) psi.ArgumentList.Add(a);
+
+            try
+            {
+                using (var p = Process.Start(psi))
+                {
+                    // The error stream is read at the same time, so git never waits on a full pipe.
+                    var seTask = p.StandardError.ReadToEndAsync();
+                    try
+                    {
+                        read(p.StandardOutput);
+                        var rest = new char[8192];
+                        while (p.StandardOutput.Read(rest, 0, rest.Length) > 0) { } // whatever the reader left
+                    }
+                    catch (Exception)
+                    {
+                        try { if (!p.HasExited) p.Kill(); } catch (Exception) { /* it ended by itself */ }
+                        return false;
+                    }
+                    p.WaitForExit();
+                    seTask.GetAwaiter().GetResult();
+                    return p.ExitCode == 0;
+                }
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        // ----- the private memory check (UserMemory/CommitGuard.cs) -----
+        // It covers the commits and pushes made here, by the GitHub tab. A commit or push the AI makes by itself in its
+        // terminal does not come through this class and is not checked.
+
+        /// <summary>
+        /// After "git add": compares what the commit would add with the notes an AI was given from the private memory.
+        /// Null when the commit may go on, else the sentence to show. Costs nothing when no note was recalled.
+        /// </summary>
+        private static string CheckStaged(string root, bool forPush)
+        {
+            return AgenLink.UserMemory.CommitGuard.Check(forPush, read => StreamGit(root, read,
+                "-c", "core.quotepath=false", "diff", "--cached", "-U0",
+                "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"));
+        }
+
+        /// <summary>
+        /// Before a push: the same for every commit the push would send, which are the ones no branch of origin has
+        /// yet. This is where a commit that the AI made by itself is looked at for the first time.
+        /// </summary>
+        private static string CheckOutgoing(string root, string what)
+        {
+            return AgenLink.UserMemory.CommitGuard.Check(true, read => StreamGit(root, read,
+                "-c", "core.quotepath=false", "-c", "log.showRoot=true", "log", "-p", "-U0", "--format=",
+                "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+                what, "--not", "--remotes=origin"));
+        }
+
+        private static Result Cancelled(string sentence)
+        {
+            return new Result { ok = false, code = -1, stderr = sentence, cancelled = true };
+        }
+
         private static void RunBg(Func<Result> work, Action<Result> done)
         {
             var th = new Thread(() =>
@@ -137,6 +218,12 @@ namespace AgenLink
 
         public static Result InitRepo(string branch)
         {
+            return InitRepo(branch, false);
+        }
+
+        /// <param name="forPush">The first commit is pushed right away, so the private memory check asks about a push.</param>
+        private static Result InitRepo(string branch, bool forPush)
+        {
             string root = ConfigBuilder.ProjectRoot();
             var init = RunGit(root, "init", "-b", string.IsNullOrEmpty(branch) ? "main" : branch);
             if (!init.ok)
@@ -149,6 +236,8 @@ namespace AgenLink
 
             EnsureGitignore(root);
             RunGit(root, "add", "-A");
+            string stopped = CheckStaged(root, forPush);
+            if (stopped != null) return Cancelled(stopped);
             var commit = RunGit(root, "commit", "-m", "Initial commit (Agen-Link)");
             if (!commit.ok && !LooksLikeNothingToCommit(commit)) return commit;
             return new Result { ok = true, stdout = "Initialized git repository with a Unity .gitignore." };
@@ -159,6 +248,8 @@ namespace AgenLink
             if (!IsGitRepo()) return new Result { ok = false, stderr = "Not a git repository yet (use the GitHub tab to set it up)." };
             string root = ConfigBuilder.ProjectRoot();
             RunGit(root, "add", "-A");
+            string stopped = CheckStaged(root, false);
+            if (stopped != null) return Cancelled(stopped);
             string msg = string.IsNullOrWhiteSpace(message) ? "Agen-Link change" : Trim(message, 200);
             var commit = RunGit(root, "commit", "-m", msg);
             if (!commit.ok && LooksLikeNothingToCommit(commit))
@@ -181,8 +272,11 @@ namespace AgenLink
             RunBg(() =>
             {
                 string root = ConfigBuilder.ProjectRoot();
+                string name = string.IsNullOrEmpty(branch) ? "main" : branch;
+                string stopped = CheckOutgoing(root, "refs/heads/" + name);
+                if (stopped != null) return Cancelled(stopped);
                 EnsureRemote(root, owner, repo);
-                return RunGit(root, "push", "-u", "origin", string.IsNullOrEmpty(branch) ? "main" : branch);
+                return RunGit(root, "push", "-u", "origin", name);
             }, done);
         }
 
@@ -192,7 +286,17 @@ namespace AgenLink
             RunBg(() =>
             {
                 string root = ConfigBuilder.ProjectRoot();
-                if (!IsGitRepo()) InitRepo("main");
+                if (!IsGitRepo())
+                {
+                    // The first commit is checked against the private memory in there; with "push" it asks about a push.
+                    var init = InitRepo("main", push);
+                    if (init.cancelled) return Cancelled(init.stderr + " No repository was created.");
+                }
+                else if (push)
+                {
+                    string stopped = CheckOutgoing(root, "HEAD");
+                    if (stopped != null) return Cancelled(stopped + " No repository was created.");
+                }
                 string target = string.IsNullOrWhiteSpace(owner) ? repo : $"{owner}/{repo}";
                 var args = new List<string>
                 { "repo", "create", target, "--source", ".", "--remote", "origin", isPrivate ? "--private" : "--public" };

@@ -69,7 +69,7 @@ namespace AgenLink.Cli
                 if (HelpMentions(ResolveExe(), "--append-system-prompt", "AgenLink.Claude.AppendSysPrompt"))
                 {
                     args.Add("--append-system-prompt");
-                    args.Add(SystemPrompt);
+                    args.Add(SystemPromptNow());
                 }
             }
             catch (Exception e)

@@ -71,7 +71,7 @@ namespace AgenLink.Cli
         {
             var config = new JObject
             {
-                ["prompt"] = ChatPrompt,
+                ["prompt"] = ChatPromptNow(),
                 ["home"] = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgenLink", "antigravity"),
             };
             if (ConfigBuilder.FindMcpServer(out string node, out string server))

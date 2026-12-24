@@ -10,6 +10,8 @@ namespace AgenLink.UserMemory
         /// <summary>How often an AI read the note in full.</summary>
         public int Uses;
         public DateTime LastUsed;
+        /// <summary>How often the error this note is about came back after the note was written.</summary>
+        public int Recurrences;
     }
 
     /// <summary>

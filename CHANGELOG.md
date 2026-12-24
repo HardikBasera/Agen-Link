@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Your memory.** A private notebook the AI keeps about how you make games: your style, your way of working, and
+  mistakes with their fixes. It is shared by all your projects on this PC and by Claude, ChatGPT and Gemini. It lives
+  in `%APPDATA%\AgenLink\memory`, outside every project, encrypted and tied to your Windows account. No note is loaded
+  when a session starts. Keys, tokens and passwords are filtered out before a note is saved. Windows only.
+- **Memory tab.** See, search, edit, pin, approve and delete every note. Deleted notes stay in the Trash for 30 days.
+  Each project has its own switch (**Use and learn**, **Use only**, **Off**), and Settings has a main switch.
+- **Two tools for the AI:** `agen_recall` (search the memory, then read a few notes in full) and `agen_remember` (save
+  or correct a note, or report that one helped or was wrong). When a compile error or a Console error matches a saved
+  mistake, the AI gets a one-line pointer to that note.
+- **Back up, restore and export.** **Back up…** writes the whole memory to one file protected by a passphrase you
+  choose. **Restore…** reads it back, on this PC or another one. **Export a readable copy…** writes plain Markdown
+  files.
+
+### Changed
+- The `agen_memory_*` tools are now described as project notes, to keep them apart from the new personal memory.
+  Their search returns less text per call.
+
+### Security
+- Memory commands on the local bridge need a per-session token. Other bridge commands are unchanged.
+- A guard keeps looked-up notes out of commits Agen-Link makes: before **Commit now**, **Initialize repo** and
+  **Push**, the GitHub tab checks the files for text from notes the AI looked up, names the file and asks first.
+  The project-notes tool refuses such text too.
+
 ## [0.5.2] - 2026-12-19
 
 ### Fixed

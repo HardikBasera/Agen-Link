@@ -98,6 +98,23 @@ design keeps that local.
   avoid logging API keys or tokens. Keep secrets in git-ignored `.env`-style files loaded at
   runtime.
 
+### Your memory
+
+The personal memory is a folder of encrypted notes in `%APPDATA%\AgenLink\memory`, outside every project. Each
+file is encrypted with AES-256 and carries an HMAC-SHA256 check over its content, its name and its revision; the
+key is wrapped by Windows for your account (DPAPI). Memory commands on the bridge need a per-session token, kept
+in `%LOCALAPPDATA%\AgenLink\bridge\`. Other bridge commands are unchanged.
+
+- **What it protects against:** casual reading and editing of the files (a changed, renamed or swapped file is
+  refused and set aside); other Windows accounts on the same PC; a copied folder; secrets saved by accident (keys,
+  tokens and passwords are cut out before saving, and a private key or a credentials file is refused); and notes
+  ending up in a shared repository (nothing of the memory is written into a project, the project-notes tool
+  refuses looked-up text, and the GitHub tab checks before it commits or pushes).
+- **What it does not protect against:** malware, or anyone and anything running as the same Windows user. The
+  source and the file format are public, so such a program can open the memory the way Agen-Link does. The AI
+  programs run as you too. A note the AI looked up is sent to that AI's provider and stays in that AI's own
+  history files. A backup is only as strong as the passphrase you choose for it.
+
 ## Scope
 
 In scope: the code in this repository (`unity-package/`, `pty-host/`, `mcp-server/`,

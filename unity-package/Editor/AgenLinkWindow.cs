@@ -12,20 +12,27 @@ namespace AgenLink
     /// <summary>
     /// The Agen-Link editor window: runs the real `claude` CLI in an embedded Terminal next to your
     /// project, with a Unity MCP bridge giving Claude a live view of the Editor.
-    /// Tabs: Terminal | History | Analysis | GitHub | Neuron | Settings.
+    /// Tabs: Terminal | History | Analysis | GitHub | Neuron | Memory | Settings.
     /// </summary>
     public class AgenLinkWindow : EditorWindow
     {
-        private static readonly string[] Tabs = { "Terminal", "History", "Analysis", "GitHub", "Neuron", "Settings" };
+        private static readonly string[] Tabs = { "Terminal", "History", "Analysis", "GitHub", "Neuron", "Memory", "Settings" };
+        private const int MemoryTab = 5, SettingsTab = 6;
 
         // ----- persisted across domain reloads -----
         [SerializeField] private int _tab;
+        // 1 since the Memory tab took the place before Settings. A window saved earlier counts its tabs the old way.
+        [SerializeField] private int _tabsVersion;
 
         // ----- transient -----
         private Vector2 _tabScroll;
 
         // chat tab (takes the place of the terminal tab when chosen in Settings)
         private Chat.ChatView _chat;
+
+        // memory tab (UI Toolkit laid over the window, like the chat)
+        private UserMemory.MemoryView _memory;
+        private bool _memoryShown;
 
         // what to install, laid over the Terminal tab while something required is missing
         private UnityEngine.UIElements.VisualElement _termSetup;
@@ -82,9 +89,15 @@ namespace AgenLink
 
         private void OnEnable()
         {
+            if (_tabsVersion < 1)
+            {
+                if (_tab >= MemoryTab) _tab++;   // Settings moved one place to the right
+                _tabsVersion = 1;
+            }
             Setup.HelperStore.CheckNodeSoon();   // so starting a session doesn't wait for it
             TryReconnectTerminal();
             SyncChat();
+            SyncMemory();
         }
 
         private void OnDisable()
@@ -103,6 +116,7 @@ namespace AgenLink
             MainThreadDispatcher.Pump();
             SyncChat();
             SyncTerminalSetup();
+            SyncMemory();
 
             // OnOutput already calls Repaint(), but that paint also waits for a tick the parked editor isn't
             // giving it — so nudge a repaint here too while a session is live, to un-stall terminal output.
@@ -128,6 +142,35 @@ namespace AgenLink
             if (show) _chat.EnsureStarted();
         }
 
+        /// <summary>
+        /// The Memory tab is UI Toolkit laid over the IMGUI tabs, like the chat. It is built when the tab is first
+        /// opened and reads nothing before that; while another tab shows, it does no work.
+        /// </summary>
+        private void SyncMemory()
+        {
+            bool show = _tab == MemoryTab;
+            if (_memory == null)
+            {
+                if (!show) return;
+                rootVisualElement.Add(_memory = new UserMemory.MemoryView(UserMemory.MemoryPorts.Real(OpenSettingsTab)));
+                _memoryShown = false;
+            }
+            if (show == _memoryShown) return;
+            _memoryShown = show;
+            _memory.style.display = show ? UnityEngine.UIElements.DisplayStyle.Flex : UnityEngine.UIElements.DisplayStyle.None;
+            if (show) _memory.Activate();
+            Repaint();
+        }
+
+        private void OpenSettingsTab()
+        {
+            _tab = SettingsTab;
+            SyncChat();
+            SyncTerminalSetup();
+            SyncMemory();
+            Repaint();
+        }
+
         /// <summary>The terminal needs Node, the helpers and an AI. Until they are there, its tab shows what to install.</summary>
         private static bool TerminalNeedsSetup => !Setup.SetupState.Ready && !PtyHostLauncher.HostAlive();
 
@@ -148,7 +191,7 @@ namespace AgenLink
         {
             Tabs[0] = ChatChosen ? "Chat" : "Terminal";
             int tab = GUILayout.Toolbar(_tab, Tabs);
-            if (tab != _tab) { _tab = tab; EditorApplication.delayCall += () => { if (this != null) { SyncChat(); SyncTerminalSetup(); } }; }
+            if (tab != _tab) { _tab = tab; EditorApplication.delayCall += () => { if (this != null) { SyncChat(); SyncTerminalSetup(); SyncMemory(); } }; }
             EditorGUILayout.Space(2);
             switch (_tab)
             {
@@ -157,7 +200,8 @@ namespace AgenLink
                 case 2: DrawAnalysis(); break;
                 case 3: DrawGitHub(); break;
                 case 4: DrawNeuron(); break;
-                case 5: DrawSettings(); break;
+                case MemoryTab: break;   // drawn by the MemoryView that lies over the window
+                case SettingsTab: DrawSettings(); break;
             }
         }
 
@@ -626,6 +670,13 @@ namespace AgenLink
             EditorGUILayout.LabelField("Setup", EditorStyles.boldLabel);
             if (GUILayout.Button("Open Agen-Link Setup", GUILayout.Width(170))) Setup.SetupWindow.Open();
             EditorGUILayout.LabelField("Install or check Node.js, Claude, ChatGPT, Gemini and the GitHub CLI.", EditorStyles.miniLabel);
+
+            EditorGUILayout.Space(8);
+            EditorGUILayout.LabelField(UserMemory.MemoryTexts.SettingsHeading, EditorStyles.boldLabel);
+            bool memoryOn = UserMemory.MemorySettings.Enabled;
+            bool memoryNext = EditorGUILayout.ToggleLeft(new GUIContent(UserMemory.MemoryTexts.SettingsToggle, UserMemory.MemorySettings.SwitchTooltip), memoryOn);
+            if (memoryNext != memoryOn) UserMemory.MemorySettings.Enabled = memoryNext;
+            EditorGUILayout.LabelField(UserMemory.MemoryTexts.SettingsHint, EditorStyles.miniLabel);
 
             EditorGUILayout.Space(8);
             EditorGUILayout.LabelField("Terminal", EditorStyles.boldLabel);

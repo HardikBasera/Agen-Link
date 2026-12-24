@@ -23,6 +23,28 @@ Last reviewed: 2026-12-16.
   command, because Unity can't reliably take those back.
 - **On Unity 2021 and 2022.1, reply text can't be selected.** Use the Copy button under the reply.
 
+## Memory
+
+- **Windows only.** On other systems the Memory tab says that the memory needs Windows.
+- **Tied to your Windows account.** After a Windows reinstall, "Reset this PC" (also with "Keep my files"), on a new
+  PC or under another Windows account, the memory cannot be opened. Use **Back up…** in the Memory tab before you
+  reinstall Windows, keep the file outside your Windows user folder, and use **Restore…** afterwards. Without a
+  backup the notes are lost.
+- **A note the AI looked up leaves the encrypted folder.** It is sent to that AI's provider and stays in that AI's own
+  history files on your PC, in plain text. Other tools you installed that record AI sessions can copy it.
+- **An AI can still copy a note into a file with its own file tools.** It is told not to in every result, and the
+  GitHub tab's **Commit now**, **Initialize repo** and **Push** check for it. A commit the AI makes by itself is not
+  checked.
+- **Gemini in the Terminal view learns about the memory only from the tool descriptions.** Claude and ChatGPT in the
+  Terminal, and all three in the Chat, also get one sentence of instructions about it. So Gemini in the Terminal may
+  use the memory less often. With two projects open it also has the limit described under Terminal below.
+- **Switching the memory on or off takes effect for AI sessions started afterwards.** This goes for the main switch
+  in Settings and for the project's switch in the Memory tab. Restart the Terminal session or start a new chat.
+- **The readable export has not been checked in every Markdown app.** It is laid out for Obsidian. Other apps may
+  show the links between notes or the lines at the top of each file as plain text.
+- **A password written as an ordinary word can get through.** The filter finds keys, tokens and passwords by their
+  shape and by the words around them. Check a saved note in the Memory tab and delete it if needed.
+
 ## Terminal
 
 ### Antigravity in the Terminal gets Unity tools in only one project at a time

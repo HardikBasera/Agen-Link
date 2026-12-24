@@ -30,7 +30,7 @@ namespace AgenLink.Cli
         public override JObject BuildChatConfig()
         {
             JObject config = base.BuildChatConfig();
-            config["prompt"] = ChatPrompt;
+            config["prompt"] = ChatPromptNow();
             return config;
         }
         public override string SettingsHeading => "Codex CLI";
@@ -141,7 +141,7 @@ namespace AgenLink.Cli
 
                 // AGENTS.md already carries the hard rules; this is the extra steering Claude gets via
                 // --append-system-prompt.
-                Add(args, "developer_instructions", Toml.Str(SystemPrompt));
+                Add(args, "developer_instructions", Toml.Str(SystemPromptNow()));
 
                 LaunchDiagnostics.McpFailure = null;
             }

@@ -9,18 +9,19 @@
 
 ## About
 
-**Agen-Link** embeds a real terminal — running the **Claude Code**, **Antigravity** (`agy`; formerly Google Gemini), or **Codex** CLI — directly in a Unity Editor window, and connects it to a **live MCP bridge**. Through that bridge the AI can read and act on your open Editor: Console logs, compile errors, the scene hierarchy, assets, a project knowledge graph, and a one-click scene-optimization auditor. You can also browse your past AI sessions, map your project as a graph, and back the whole project up to GitHub — all without leaving Unity.
+**Agen-Link** embeds a real terminal — running the **Claude Code**, **Antigravity** (`agy`; formerly Google Gemini), or **Codex** CLI — directly in a Unity Editor window, and connects it to a **live MCP bridge**. Through that bridge the AI can read and act on your open Editor: Console logs, compile errors, the scene hierarchy, assets, a project knowledge graph, and a one-click scene-optimization auditor. You can also browse your past AI sessions, map your project as a graph, and back the whole project up to GitHub — all without leaving Unity. The AI can also keep a private, encrypted [memory](#your-memory) of how you make games, shared by all your projects on this PC.
 
 Most MCP setups have an **external** chat app drive Unity. Agen-Link **inverts that**: *Unity hosts the CLI*, and the MCP server is the AI's window back into the live Editor.
 
 > **It's your real CLI — you keep everything.** Agen-Link launches the *actual* Claude Code, Antigravity, or Codex CLI, not a stripped-down copy. Your login / subscription, skills, plugins, slash-commands, and config all work exactly as they do in a normal terminal — so you lose no features and your workflow doesn't change. Agen-Link only **adds** the live Unity connection on top. If you already use the CLI outside Unity, you use it the same way here.
 
-`Window ▸ Agen-Link` opens a six-tab panel. Chat and Terminal share the first tab; choose between them in **Settings ▸ View**.
+`Window ▸ Agen-Link` opens a seven-tab panel. Chat and Terminal share the first tab; choose between them in **Settings ▸ View**.
 
 - **Chat** — a simple message box for Claude, ChatGPT or Gemini, with approvals in plain English, pictures and documents by paste or drop, and one-click undo. New installs start here.
 - **Terminal** — the embedded AI CLI (Claude, Antigravity — formerly Google Gemini — or Codex). The session **survives script recompiles** (it reconnects and replays).
 - **Analysis** — one-click scene + asset optimization audit, play-mode performance profiling, and safe, Undo-able auto-fixes.
 - **History** — a read-only browser of your past AI conversations for this project, grouped by date.
+- **Memory** — a private notebook the AI keeps about how you make games: your style, your way of working, and mistakes with their fixes. See [Your memory](#your-memory).
 - **Neuron** — a live, Assets-only knowledge graph of your scripts / prefabs / scenes, auto-grouped into named "systems".
 - **GitHub** — whole-project backup with a browser sign-in (no passwords typed into Unity).
 - **Settings** — choose the CLI, font size, bridge port, and tool paths.
@@ -129,7 +130,7 @@ Describe what you want, press **Enter**, and watch it happen in your scene. Chat
 
 ### Terminal — Claude, Antigravity (formerly Google Gemini), or Codex, inside Unity
 
-The real CLI, in an Editor window, with the Unity bridge wired in. Sessions survive script recompiles (domain reloads) — they reconnect and replay automatically. Switch between Claude, Antigravity (formerly Google Gemini), and Codex in **Settings**; all three share the same project memory.
+The real CLI, in an Editor window, with the Unity bridge wired in. Sessions survive script recompiles (domain reloads) — they reconnect and replay automatically. Switch between Claude, Antigravity (formerly Google Gemini), and Codex in **Settings**; all three share the same project notes and [your memory](#your-memory).
 
 <div align="center">
 <table>
@@ -180,6 +181,58 @@ Switch the first tab between Chat and Terminal, choose the CLI (Claude / Antigra
   <img src="docs/images/settings.png" alt="The Settings tab showing the CLI picker and the localhost bridge on 127.0.0.1:6577" width="640">
 </p>
 
+## Your memory
+
+A private notebook that the AI keeps about how **you** make games: your style, your way of working, and mistakes with their fixes. It belongs to you, not to one project, so every project on this PC that uses Agen-Link shares it. Claude, ChatGPT and Gemini use the same one. It is for game development only.
+
+It is not the project notes (`AGENTS.md` and the `agen_memory_*` tools). Those live inside one project and describe that project.
+
+### How it is used
+
+- **The AI looks things up when a task starts,** and again when an error repeats. It searches with `agen_recall` and gets a few short cards back. It reads a note in full only when it asks for that note.
+- **The AI saves a lesson when you correct it,** or when you state a lasting preference, with `agen_remember`. Each note is one small fact: a style rule, a way of working, a mistake with its fix, a technique, or a plain note.
+- **Nothing is loaded when a session starts.** No note is read until the AI looks one up, so the memory costs nothing until it is used. All a session carries is two short tool descriptions and one sentence of instructions. With the memory off, not even those.
+- **A known mistake comes back with its fix.** When a compile error or a Console error matches a mistake you saved, the AI gets a one-line pointer to that note.
+- **Notes the AI wrote on its own conclusion are marked unconfirmed.** They become normal notes when you press **Looks right**, or when one helped in a later session. The AI can archive a note. Only you can delete one.
+- Agen-Link makes no AI calls of its own for the memory. All the thinking is done by the AI session you already have open.
+
+### The Memory tab
+
+Everything in the memory is yours to see and change.
+
+- **See and search.** The search is the same one the AI uses, so you see what the AI would find. Filter by **To review**, **Style**, **Workflow**, **Mistakes**, **Techniques**, **Notes**, **Archived** or **Trash**.
+- **Edit** a note, or write one of your own.
+- **Pin** up to five notes. A pinned note is told to the AI at the start of every session, so pin only what should always apply.
+- **Looks right** approves an unconfirmed note. **Archive** puts a note aside without deleting it.
+- **Delete** moves a note to the Trash, where it stays for 30 days. The last five earlier versions of a note are kept, and you can restore one.
+- **Back up…** writes the whole memory to one file, protected by a passphrase you choose. **Restore…** reads such a file back, on this PC or on another one. Without the passphrase the backup cannot be opened.
+- **Export a readable copy…** writes your notes as Markdown files that any text editor can open. That copy is plain text, not encrypted, and Agen-Link refuses to put it inside a Unity project or a git repository.
+
+### Switching it on and off
+
+- **For one project**, at the bottom of the Memory tab: **Use and learn** (the default: the AI looks notes up and saves new ones), **Use only** (the AI looks notes up and saves nothing) or **Off** (the AI gets no memory tools in this project).
+- **For everything**, the main memory switch in **Settings**.
+
+A change takes effect for AI sessions you start afterwards.
+
+### What stays private
+
+- **Stored in your Windows profile**, in `%APPDATA%\AgenLink\memory`, outside every project. Removing Agen-Link and adding it again keeps it.
+- **Encrypted.** Opened in a text editor, the files show nothing readable. A file that was changed, renamed or swapped by hand is refused and set aside.
+- **Tied to your Windows account.** Another Windows account on the same PC cannot open it, and neither can someone who copies the folder to another PC.
+- **Never written into a project.** No note text goes into project files, `AGENTS.md`, the project notes or a log. Every result tells the AI not to copy notes into files, the project-notes tool refuses text that was just looked up from the memory, and the GitHub tab checks for such text before **Commit now**, **Initialize repo** and **Push**.
+- **Secrets are filtered out before saving.** Keys, tokens and passwords are cut out of a note. A private key or a pasted credentials file is refused. Your user folder path and PC name are rewritten.
+
+### What it cannot do
+
+- **Keep a looked-up note from the AI's provider.** A note the AI looked up is part of that conversation. It is sent to that AI's provider (Anthropic, OpenAI or Google), and it stays in that AI's own history files on your PC, in plain text.
+- **Stop other tools from copying it.** Add-ons you installed that record AI sessions can copy a looked-up note into their own files.
+- **Stop a program that runs as you.** Any program running under your Windows account can read the memory, and the AIs are such programs. The encryption stops reading and editing by hand, other Windows accounts and copied folders. It does not stop malware.
+- **Stop an AI from writing a note into a file with its own file tools.** It is told not to, and Agen-Link's own commit buttons check, but a commit the AI makes by itself is not checked.
+- **Recognise every secret.** A password written as an ordinary word, with nothing around it that hints at a password, gets through. The Memory tab shows every saved note, so you can check.
+- **Survive a Windows reinstall or a new PC without a backup.** After a Windows reinstall or reset, on a new PC, or under another Windows account, the memory cannot be opened. Make a backup first, keep the file outside your Windows user folder, and restore it afterwards.
+- **Run outside Windows.**
+
 ## How it works
 
 Three processes keep the AI session alive across Unity's domain reloads (recompiles):
@@ -195,14 +248,16 @@ Three processes keep the AI session alive across Unity's domain reloads (recompi
     menu items, control play mode, set the selection, and capture Game/Scene-view screenshots.
   - **Run** — `agen_refresh_assets`, `agen_run_tests`, and (off by default) `agen_execute_code`.
   - Plus the scene-analysis tools (`agen_audit_scene`, `agen_audit_assets`, `agen_perf_*`,
-    `agen_apply_fixes`), the Neuron graph tools (`agen_graph_*`), and shared project-memory tools
+    `agen_apply_fixes`), the Neuron graph tools (`agen_graph_*`), and the shared project-notes tools
     (`agen_memory_*`).
+  - **Your memory** — `agen_recall` and `agen_remember`. See [Your memory](#your-memory).
 - The **Terminal** launches the CLI through a detached **pty-host** (Node + Windows ConPTY) that the
   Editor talks to over a localhost socket. It authenticates with a per-session token, replays a ring
   buffer on reconnect, and watches the parent Editor PID — so the session survives recompiles and is
   torn down when Unity exits.
 - All three CLIs share one **local project memory** (an `AGENTS.md` plus the `agen_memory_*` tools), so you
-  don't have to re-explain the project when you switch between them.
+  don't have to re-explain the project when you switch between them. These project notes live inside the
+  project. [Your memory](#your-memory) is separate: private, encrypted, and outside every project.
 
 ## Scope & safety
 
@@ -232,6 +287,9 @@ Agen-Link runs on your machine and is designed to stay local:
   The daily version checks send nothing about you or your project.
 - **Don't log secrets.** The bridge can read the Unity Console — keep API keys/tokens out of it,
   in git-ignored config loaded at runtime.
+- **Your memory is private, within limits.** It is encrypted, tied to your Windows account and kept
+  outside every project. A note the AI looked up still goes to that AI's provider. See
+  [What stays private](#what-stays-private) and [What it cannot do](#what-it-cannot-do).
 
 Found a vulnerability? Please report it privately — see [SECURITY.md](SECURITY.md). Don't open a
 public issue for security problems.

@@ -1,0 +1,1354 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading.Tasks;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.UIElements;
+using AgenLink.Setup;
+using static AgenLink.Chat.ChatUi;
+
+namespace AgenLink.UserMemory
+{
+    /// <summary>
+    /// Everything the Memory tab needs from Unity and from the rest of the package, as functions that a test can
+    /// replace. The defaults do nothing, so a view built with plain ports touches no setting, no dialog and no thread.
+    /// <see cref="Real"/> is the one place that names the host, the settings and Unity's dialogs.
+    /// </summary>
+    internal sealed class MemoryPorts
+    {
+        /// <summary>Where the day of the last backup is kept. Tests give the settings a prefix of their own.</summary>
+        internal static string LastBackupKey { get { return MemorySettings.KeyPrefix + "LastBackup"; } }
+
+        /// <summary>The whole-memory switch in Settings. Main thread.</summary>
+        public Func<bool> SwitchedOn = () => true;
+        /// <summary>The store, or null while the memory cannot be used here. Any thread. Building it writes nothing.</summary>
+        public Func<MemoryStore> Store = () => null;
+        /// <summary>One plain sentence that says why there is no store. Any thread.</summary>
+        public Func<string> Problem = () => null;
+        /// <summary>What the open project does with the memory: learn, use or off. Main thread.</summary>
+        public Func<string> Mode = () => "learn";
+        public Action<string> SetMode = mode => { };
+        /// <summary>The open project, or null before it is known. Main thread.</summary>
+        public Func<MemoryProject> Project = () => null;
+        public Func<string> AppData = () => "";
+        public Func<DateTime> Now = () => DateTime.UtcNow;
+        public Func<DateTime?> LastBackup = () => null;
+        public Action<DateTime> SetLastBackup = when => { };
+        /// <summary>Title, message, the word for yes, the word for no.</summary>
+        public Func<string, string, string, string, bool> Confirm = (title, message, yes, no) => false;
+        public Action<string, string> Tell = (title, message) => { };
+        /// <summary>Title and the offered file name. Null when the user cancelled.</summary>
+        public Func<string, string, string> SaveFile = (title, name) => null;
+        public Func<string, string> OpenFile = title => null;
+        public Func<string, string> PickFolder = title => null;
+        /// <summary>True asks twice (a new backup). Null when the user cancelled.</summary>
+        public Func<bool, MemoryLimits, string> AskPassphrase = (twice, limits) => null;
+        public Action<string> Reveal = path => { };
+        public Action<string> Copy = text => { };
+        public Action OpenSettings = () => { };
+        /// <summary>Runs work off the UI thread. Tests run it at once.</summary>
+        public Action<Action> Background = work => work();
+        /// <summary>Brings work back to the UI thread. Tests run it at once.</summary>
+        public Action<Action> ToMain = work => work();
+
+        public static MemoryPorts Real(Action openSettings)
+        {
+            var ports = new MemoryPorts();
+            ports.SwitchedOn = () => MemorySettings.Enabled;
+            ports.Store = () => UserMemoryHost.Store;
+            ports.Problem = () => UserMemoryHost.Problem;
+            ports.Mode = () => MemorySettings.ProjectMode;
+            ports.SetMode = mode => MemorySettings.ProjectMode = mode;
+            ports.Project = () =>
+            {
+                if (UserMemoryHost.Context == null) UserMemoryHost.Load();   // the host's first look at the project; it happens once
+                MemoryContext context = UserMemoryHost.Context;
+                if (context == null) return null;
+                return new MemoryProject
+                {
+                    Folder = context.ProjectFolder ?? "", Key = context.ProjectKey ?? "", Label = context.ProjectLabel ?? "",
+                    UnityVersion = context.UnityVersion ?? "", UnityMajor = context.UnityMajor ?? "",
+                    Pipeline = context.Pipeline ?? "", Platform = context.Platform ?? "", Shared = context.Shared,
+                };
+            };
+            ports.AppData = () => Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            ports.LastBackup = () => Note.ParseStamp(EditorPrefs.GetString(LastBackupKey, ""));
+            ports.SetLastBackup = when => EditorPrefs.SetString(LastBackupKey, Note.Stamp(when));
+            ports.Confirm = (title, message, yes, no) => EditorUtility.DisplayDialog(title, message, yes, no);
+            ports.Tell = (title, message) => EditorUtility.DisplayDialog(title, message, MemoryTexts.Ok);
+            ports.SaveFile = (title, name) => Chosen(EditorUtility.SaveFilePanel(title, Documents(), name, MemoryListModel.BackupExtension));
+            ports.OpenFile = title => Chosen(EditorUtility.OpenFilePanelWithFilters(title, Documents(),
+                new[] { MemoryTexts.BackupFileKind, MemoryListModel.BackupExtension, "All files", "*" }));
+            ports.PickFolder = title => Chosen(EditorUtility.OpenFolderPanel(title, Documents(), ""));
+            ports.AskPassphrase = (twice, limits) => MemoryDialogs.AskPassphrase(twice, limits);
+            ports.Reveal = path => EditorUtility.RevealInFinder(path);
+            ports.Copy = text => EditorGUIUtility.systemCopyBuffer = text;
+            if (openSettings != null) ports.OpenSettings = openSettings;
+            ports.Background = work => Task.Run(work);
+            ports.ToMain = work => MainThreadDispatcher.RunAsync(work);
+            return ports;
+        }
+
+        /// <summary>The limits the wording depends on, read from the code that enforces them.</summary>
+        internal static MemoryLimits Limits()
+        {
+            return new MemoryLimits { MaxPinned = MemoryService.MaxPinned, TrashDays = MemoryStore.TrashDays, MinPassphrase = MemoryBackup.MinPassphrase };
+        }
+
+        private static string Documents()
+        {
+            return Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        }
+
+        private static string Chosen(string path)
+        {
+            return string.IsNullOrEmpty(path) ? null : path;
+        }
+    }
+
+    /// <summary>
+    /// The Memory tab: the user's private notes, with search, the note pane, editing, the project switch and backup.
+    /// UI Toolkit laid over the window like the Chat, in the chat's colours. Every read and every write of the store
+    /// runs off the UI thread and comes back through the ports; a hidden view does no work; the tab never starts an AI.
+    /// What to show is decided in <see cref="MemoryListModel"/>; this class only draws it and carries out the buttons.
+    /// </summary>
+    internal sealed class MemoryView : VisualElement
+    {
+        private static readonly string StylePath = PackageFiles.Asset("Editor/Chat/ChatView.uss");
+        /// <summary>Who changed a note, for the store's activity list.</summary>
+        internal const string Actor = "user";
+        /// <summary>Below this width the list and the note share one column.</summary>
+        internal const float NarrowBelow = 560f;
+        /// <summary>Rows drawn at once. "Show more" adds the next page.</summary>
+        internal const int PageSize = 200;
+
+        private readonly MemoryPorts _ports;
+        private readonly VisualElement _head, _chips, _body, _screen, _foot;
+        private readonly ScrollView _list, _detail;
+        private readonly TextField _search;
+        private readonly Label _searchHint, _status;
+        private readonly Button _newButton;
+        private readonly Dictionary<string, Button> _rowButtons = new Dictionary<string, Button>();
+
+        private MemorySnapshot _snapshot;
+        private List<MemoryRow> _rows = new List<MemoryRow>();
+        private MemoryFilter _filter = MemoryFilter.All;
+        private MemoryProject _project;
+        private DateTime? _lastBackup;
+        private string _query = "", _mode = "learn", _drawn;
+        private string _cursorId, _openId;
+        private bool _openInTrash, _reading;
+        private Note _note, _earlier, _editing;
+        private IReadOnlyList<HistoryItem> _versions;
+        private TextField _fTitle, _fWhen, _fBody, _fTags, _fTriggers, _fApplies;
+        private VisualElement _typeRow;
+        private Label _formProblem;
+        private string _fType = NoteTypes.Plain;
+        private bool _started, _loading, _again, _busy, _trashStale = true;
+        private int _shown = PageSize, _listStamp, _readStamp, _ticks;
+
+        public MemoryView(MemoryPorts ports)
+        {
+            _ports = ports ?? MemoryPorts.Real(null);
+            AddToClassList("chat");
+            AddToClassList("mem");
+            var sheet = AssetDatabase.LoadAssetAtPath<StyleSheet>(StylePath);
+            if (sheet != null) styleSheets.Add(sheet);
+
+            _search = new TextField { name = "search" };
+            _search.AddToClassList("input");
+            _search.AddToClassList("mem-field");
+            _search.RegisterValueChangedCallback(e => SetQuery(e.newValue));
+            _searchHint = Text(MemoryTexts.SearchHint, "placeholder");
+            _searchHint.pickingMode = PickingMode.Ignore;
+            _newButton = ActionButton(MemoryActions.New);
+            Add(_head = Box("head mem-head", Text(MemoryTexts.TabName, "mem-name"), Box("mem-search", _search, _searchHint), _newButton));
+            Add(_chips = Box("mem-chips"));
+            _list = new ScrollView { name = "list", focusable = true };
+            _list.AddToClassList("mem-list");
+            _detail = new ScrollView { name = "detail" };
+            _detail.AddToClassList("mem-detail");
+            Add(_body = Box("mem-body", Box("mem-list-pane", _list), Box("mem-detail-pane", _detail)));
+            Add(_screen = Box("mem-screen"));
+            Add(_status = Text("", "notice mem-status wrap"));
+            _status.name = "status";
+            Add(_foot = Box("mem-foot"));
+
+            RegisterCallback<GeometryChangedEvent>(e => EnableInClassList("mem-narrow", e.newRect.width < NarrowBelow));
+            RegisterCallback<KeyDownEvent>(OnKey, TrickleDown.TrickleDown);
+            schedule.Execute(ApplyTheme).Every(1000);   // Unity's theme can be switched while the tab is open
+            schedule.Execute(Tick).Every(1000);
+            ApplyTheme();
+            Say("", false);
+            Draw();
+        }
+
+        // ---- for the window and for tests ---------------------------------------------------------------------------
+
+        internal MemorySnapshot Snapshot { get { return _snapshot; } }
+        internal IReadOnlyList<MemoryRow> Rows { get { return _rows; } }
+        internal string OpenId { get { return _openId; } }
+        internal string CursorId { get { return _cursorId; } }
+        internal bool Editing { get { return _editing != null; } }
+        internal string StatusText { get { return _status.text; } }
+
+        /// <summary>Called when the tab comes into view. The first call opens the memory; nothing is read before that.</summary>
+        internal void Activate()
+        {
+            _started = true;
+            Refresh();
+            _list.Focus();   // so that Ctrl+F and the arrow keys work at once
+        }
+
+        /// <summary>Looks at the memory again and draws what changed. Reads run off the UI thread.</summary>
+        internal void Refresh()
+        {
+            if (_loading)
+            {
+                _again = true;
+                return;
+            }
+            bool on = true;
+            string appData = "";
+            DateTime now = DateTime.UtcNow;
+            try
+            {
+                on = _ports.SwitchedOn();
+                _mode = _ports.Mode() ?? "learn";
+                _project = _ports.Project();
+                _lastBackup = _ports.LastBackup();
+                appData = _ports.AppData() ?? "";
+                now = _ports.Now();
+            }
+            catch (Exception)
+            {
+                // A setting that cannot be read right now. The last known values stay.
+            }
+            if (!on)
+            {
+                Apply(new MemorySnapshot { SwitchedOn = false });
+                return;
+            }
+            if (_project == null)
+            {
+                Apply(new MemorySnapshot());   // the project is not known yet: still opening
+                return;
+            }
+
+            _loading = true;
+            MemoryPorts ports = _ports;
+            MemoryProject project = _project;
+            MemorySnapshot before = _snapshot;
+            bool readTrash = _trashStale || _filter == MemoryFilter.Trash;
+            _trashStale = false;
+            ports.Background(() =>
+            {
+                MemorySnapshot snapshot;
+                try
+                {
+                    snapshot = Load(ports, project, appData, now, before, readTrash);
+                }
+                catch (Exception e)
+                {
+                    snapshot = new MemorySnapshot { State = "Unavailable", StateDetail = Sentence(e) };
+                }
+                ports.ToMain(() =>
+                {
+                    _loading = false;
+                    Apply(snapshot);
+                    if (!_again) return;
+                    _again = false;
+                    Refresh();
+                });
+            });
+        }
+
+        /// <summary>Draws a given state of the memory, as a look at the store would. For tests of the screens.</summary>
+        internal void ShowState(MemorySnapshot snapshot)
+        {
+            _started = true;
+            _drawn = null;
+            Apply(snapshot);
+        }
+
+        internal void SetFilter(MemoryFilter filter)
+        {
+            _filter = filter;
+            _shown = PageSize;
+            DrawChips();
+            if (filter == MemoryFilter.Trash) Refresh();
+            Relist();
+        }
+
+        internal void SetQuery(string text)
+        {
+            _query = text ?? "";
+            _searchHint.style.display = _query.Length == 0 ? DisplayStyle.Flex : DisplayStyle.None;
+            _shown = PageSize;
+            Relist();
+        }
+
+        /// <summary>Shows a note in the right pane. Its content is read off the UI thread.</summary>
+        internal void Open(string id, bool inTrash = false)
+        {
+            if (id == null || _editing != null) return;
+            _openId = id;
+            _cursorId = id;
+            _openInTrash = inTrash;
+            _note = null;
+            _earlier = null;
+            _versions = null;
+            EnableInClassList("mem-open", true);
+            Highlight();
+            if (inTrash)
+            {
+                _reading = false;
+                DrawDetail();
+                return;
+            }
+            _reading = true;
+            DrawDetail();
+            int stamp = ++_readStamp;
+            MemoryPorts ports = _ports;
+            ports.Background(() =>
+            {
+                Note note = null;
+                IReadOnlyList<HistoryItem> versions = null;
+                try
+                {
+                    MemoryStore store = ports.Store();
+                    if (store != null)
+                    {
+                        note = store.Read(id);
+                        if (note != null) versions = store.History(id);
+                    }
+                }
+                catch (Exception)
+                {
+                    note = null;
+                }
+                ports.ToMain(() =>
+                {
+                    if (stamp != _readStamp || _openId != id) return;
+                    _reading = false;
+                    _note = note;
+                    _versions = versions;
+                    if (_editing == null) DrawDetail();
+                });
+            });
+        }
+
+        /// <summary>Shows an earlier version of the open note.</summary>
+        internal void OpenVersion(long rev)
+        {
+            string id = _openId;
+            if (id == null || _note == null || _editing != null) return;
+            MemoryPorts ports = _ports;
+            ports.Background(() =>
+            {
+                Note old = null;
+                try
+                {
+                    MemoryStore store = ports.Store();
+                    if (store != null) old = store.ReadHistory(id, rev);
+                }
+                catch (Exception)
+                {
+                    old = null;
+                }
+                ports.ToMain(() =>
+                {
+                    if (_openId != id || _editing != null) return;
+                    if (old == null)
+                    {
+                        Say(MemoryTexts.NoteGone, true);
+                        return;
+                    }
+                    _earlier = old;
+                    DrawDetail();
+                });
+            });
+        }
+
+        /// <summary>Carries out a button. The ids are those of <see cref="MemoryActions"/>.</summary>
+        internal void Do(string action)
+        {
+            switch (action)
+            {
+                case MemoryActions.New: StartEdit(MemoryListModel.NewNote(_project == null ? "" : _project.Key, _project == null ? "" : _project.Label, _project == null ? "" : _project.UnityVersion)); break;
+                case MemoryActions.Edit: if (_note != null && _earlier == null && !_openInTrash) StartEdit(_note); break;
+                case MemoryActions.Save: SaveEdit(); break;
+                case MemoryActions.Cancel: CancelEdit(); break;
+                case MemoryActions.Pin: SetPinned(true); break;
+                case MemoryActions.Unpin: SetPinned(false); break;
+                case MemoryActions.LooksRight: LooksRight(); break;
+                case MemoryActions.Archive: SetStatus(NoteStatus.Archived, MemoryTexts.ArchivedDone); break;
+                case MemoryActions.Restore: SetStatus(NoteStatus.Active, MemoryTexts.RestoredDone); break;
+                case MemoryActions.Delete: Delete(_openId); break;
+                case MemoryActions.RestoreFromTrash: RestoreFromTrash(); break;
+                case MemoryActions.DeleteForever: DeleteForever(_openId); break;
+                case MemoryActions.RestoreVersion: RestoreVersion(); break;
+                case MemoryActions.Back: _earlier = null; DrawDetail(); break;
+                case MemoryActions.Copy: CopyNote(); break;
+                case MemoryActions.BackUp: BackUp(); break;
+                case MemoryActions.RestoreBackup: RestoreBackup(); break;
+                case MemoryActions.Export: Export(); break;
+                case MemoryActions.StartNew: StartNew(); break;
+                case MemoryActions.OpenSettings: _ports.OpenSettings(); break;
+            }
+        }
+
+        /// <summary>Fills the edit form, as typing would. For tests.</summary>
+        internal void FillForm(MemoryEdit edit)
+        {
+            if (_editing == null || edit == null) return;
+            _fTitle.SetValueWithoutNotify(edit.Title ?? "");
+            _fWhen.SetValueWithoutNotify(edit.When ?? "");
+            _fBody.SetValueWithoutNotify(edit.Body ?? "");
+            _fTags.SetValueWithoutNotify(edit.Tags ?? "");
+            _fTriggers.SetValueWithoutNotify(edit.Triggers ?? "");
+            _fApplies.SetValueWithoutNotify(edit.AppliesTo ?? "");
+            SetType(edit.Type);
+        }
+
+        internal void SetMode(string mode)
+        {
+            try
+            {
+                _ports.SetMode(mode);
+                _mode = mode;
+                Say(MemoryTexts.ModeApplies, false);
+            }
+            catch (Exception)
+            {
+                Say(MemoryTexts.Problem, true);
+            }
+            DrawFooter();
+        }
+
+        // ---- loading ------------------------------------------------------------------------------------------------
+
+        /// <summary>Reads what the tab shows. Worker thread. It only reads: nothing is created on disk here.</summary>
+        private static MemorySnapshot Load(MemoryPorts ports, MemoryProject project, string appData, DateTime now, MemorySnapshot before, bool readTrash)
+        {
+            var snapshot = new MemorySnapshot { AppData = appData ?? "", Shared = project != null && project.Shared, Limits = MemoryPorts.Limits() };
+            MemoryStore store = ports.Store();
+            if (store == null)
+            {
+                snapshot.State = "Unavailable";
+                snapshot.StateDetail = ports.Problem() ?? "";
+                return snapshot;
+            }
+            StoreState state = store.State;
+            snapshot.State = state.ToString();
+            snapshot.StateDetail = store.StateDetail ?? "";
+            snapshot.CanWrite = store.CanWrite;
+            snapshot.Folder = store.Folder ?? "";
+            if (state != StoreState.Ready) return snapshot;
+
+            snapshot.Entries = new List<IndexEntry>(store.Entries());
+            foreach (IndexEntry entry in snapshot.Entries)
+            {
+                if (entry == null || entry.Id == null) continue;
+                NoteUsage usage = store.Usage(entry.Id);
+                if (usage == null) continue;
+                if (usage.Uses <= 0 && usage.Recurrences <= 0) continue;
+                snapshot.Use[entry.Id] = new MemoryUse { Uses = usage.Uses, LastUsed = usage.LastUsed, CameBack = usage.Recurrences };
+            }
+
+            // Listing the trash opens every file in it, so it is read again only when it may have changed.
+            bool same = before != null && before.State == snapshot.State && before.Trash != null && before.Entries != null && before.Entries.Count == snapshot.Entries.Count;
+            if (readTrash || !same)
+            {
+                foreach (TrashItem item in store.Trash())
+                    if (item != null) snapshot.Trash.Add(new MemoryTrashEntry { Id = item.Id, Title = item.Title, Type = item.Type, DeletedAt = item.DeletedAt });
+            }
+            else
+            {
+                snapshot.Trash = before.Trash;
+            }
+
+            snapshot.CharsThisWeek = store.CharsServedSince(now.AddDays(-7));
+            snapshot.QuarantineFolder = Path.Combine(snapshot.Folder, "quarantine");
+            snapshot.Quarantined = CountFiles(snapshot.QuarantineFolder);
+            return snapshot;
+        }
+
+        private static int CountFiles(string folder)
+        {
+            try
+            {
+                return Directory.Exists(folder) ? Directory.GetFiles(folder).Length : 0;
+            }
+            catch (Exception)
+            {
+                return 0;
+            }
+        }
+
+        private void Apply(MemorySnapshot snapshot)
+        {
+            _snapshot = snapshot;
+            string signature = MemoryListModel.Signature(snapshot) + "|" + _mode + "|" + (_lastBackup.HasValue ? _lastBackup.Value.Ticks : 0L) + "|" + SafeDay();
+            if (signature == _drawn) return;
+            _drawn = signature;
+            Draw();
+        }
+
+        /// <summary>The user's day, so that "today" turns into "yesterday" after midnight.</summary>
+        private string SafeDay()
+        {
+            try
+            {
+                return MemoryListModel.ToLocal(_ports.Now()).ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture);
+            }
+            catch (Exception)
+            {
+                return "";
+            }
+        }
+
+        private void Tick()
+        {
+            if (!_started || !IsShown()) return;   // a hidden tab does no work
+            _ticks++;
+            bool waiting = MemoryListModel.ScreenOf(_snapshot) == MemoryScreen.Loading;
+            if (waiting || _ticks % 3 == 0) Refresh();
+        }
+
+        private bool IsShown()
+        {
+            if (panel == null) return false;
+            for (VisualElement e = this; e != null; e = e.parent)
+                if (e.resolvedStyle.display == DisplayStyle.None) return false;
+            return true;
+        }
+
+        private void ApplyTheme()
+        {
+            EnableInClassList("light", !EditorGUIUtility.isProSkin);
+        }
+
+        // ---- drawing ------------------------------------------------------------------------------------------------
+
+        private static void Show(VisualElement e, bool on)
+        {
+            e.style.display = on ? DisplayStyle.Flex : DisplayStyle.None;
+        }
+
+        private MemoryLimits Limits
+        {
+            get { return _snapshot == null || _snapshot.Limits == null ? new MemoryLimits() : _snapshot.Limits; }
+        }
+
+        private void Draw()
+        {
+            MemoryScreen screen = MemoryListModel.ScreenOf(_snapshot);
+            bool notes = screen == MemoryScreen.Notes;
+            bool open = notes || screen == MemoryScreen.Empty;
+            if (!open) _editing = null;                 // the memory went away under the form
+            bool form = _editing != null;
+
+            Show(_head, notes);
+            Show(_chips, notes);
+            Show(_body, notes || form);
+            Show(_screen, !notes && !form);
+            Show(_foot, open);
+            EnableInClassList("mem-solo", !notes);      // nothing to list: the form takes the whole width
+            _newButton.SetEnabled(MemoryListModel.Writable(_snapshot));
+
+            if (!notes && !form) DrawScreen(screen);
+            if (notes)
+            {
+                DrawChips();
+                Relist();
+            }
+            if (!form)
+            {
+                FollowOpenNote();
+                DrawDetail();
+            }
+            if (open) DrawFooter();
+        }
+
+        private void DrawScreen(MemoryScreen screen)
+        {
+            _screen.Clear();
+            MemoryScreenText text = MemoryListModel.ScreenText(_snapshot);
+            VisualElement column = Box("mem-screen-col");
+            if (text.Title.Length > 0)
+            {
+                Label title = Text(text.Title, "empty-title wrap");
+                title.name = "screen-title";
+                column.Add(title);
+            }
+            foreach (string line in text.Lines) column.Add(Text(line, "empty-sub mem-screen-line wrap"));
+            if (text.Buttons.Count > 0)
+            {
+                VisualElement buttons = Box("buttons");
+                for (int i = 0; i < text.Buttons.Count; i++)
+                {
+                    Button button = ActionButton(text.Buttons[i]);
+                    if (i == 0) button.AddToClassList("primary");
+                    buttons.Add(button);
+                }
+                column.Add(buttons);
+            }
+            if ((screen == MemoryScreen.Locked || screen == MemoryScreen.Newer) && _snapshot != null && !string.IsNullOrEmpty(_snapshot.Folder))
+                column.Add(Text(MemoryTexts.StoredIn + MemoryListModel.FolderText(_snapshot.Folder, _snapshot.AppData), "hint mem-screen-folder wrap"));
+            _screen.Add(column);
+        }
+
+        private void DrawChips()
+        {
+            _chips.Clear();
+            foreach (MemoryChip chip in MemoryListModel.Chips(MemoryListModel.Counts(_snapshot), Limits))
+            {
+                MemoryFilter filter = chip.Filter;
+                Button button = Button(null, chip.Label, "mem-chip" + (filter == _filter ? " on" : ""), () => SetFilter(filter), chip.Tooltip);
+                button.name = "chip-" + filter;
+                _chips.Add(button);
+            }
+        }
+
+        /// <summary>Works out the rows off the UI thread (the search runs there too) and draws them when they are still wanted.</summary>
+        private void Relist()
+        {
+            MemorySnapshot snapshot = _snapshot;
+            if (snapshot == null) return;
+            MemoryFilter filter = _filter;
+            string query = _query;
+            MemoryProject project = _project;
+            DateTime now = _ports.Now();
+            int stamp = ++_listStamp;
+            MemoryPorts ports = _ports;
+            ports.Background(() =>
+            {
+                List<MemoryRow> rows;
+                try
+                {
+                    var context = new SearchContext { Now = now };
+                    if (project != null)
+                    {
+                        context.UnityMajor = project.UnityMajor;
+                        context.Pipeline = project.Pipeline;
+                        context.Platform = project.Platform;
+                        context.ProjectKey = project.Key;
+                    }
+                    context.Usage = id =>
+                    {
+                        MemoryUse use = MemoryListModel.UseOf(snapshot, id);
+                        return use == null ? null : new NoteUsage { Uses = use.Uses, LastUsed = use.LastUsed };
+                    };
+                    rows = MemoryListModel.Rows(snapshot, filter, query, context, now);
+                }
+                catch (Exception)
+                {
+                    rows = new List<MemoryRow>();
+                }
+                ports.ToMain(() =>
+                {
+                    if (stamp != _listStamp) return;
+                    _rows = rows;
+                    DrawList();
+                });
+            });
+        }
+
+        private void DrawList()
+        {
+            _list.Clear();
+            _rowButtons.Clear();
+            if (_rows.Count == 0)
+            {
+                Label none = Text(MemoryListModel.EmptyListText(_filter, _query), "hint mem-none wrap");
+                none.name = "list-empty";
+                _list.Add(none);
+                return;
+            }
+            bool trash = _filter == MemoryFilter.Trash;
+            int count = Math.Min(_rows.Count, _shown);
+            for (int i = 0; i < count; i++)
+            {
+                MemoryRow row = _rows[i];
+                string id = row.Id;
+                var button = new Button(() => Open(id, trash)) { name = "row-" + id };
+                button.ClearClassList();
+                button.AddToClassList("b");
+                button.AddToClassList("mem-row");
+                VisualElement mark = Box(row.Unconfirmed ? "mem-mark new" : row.Pinned ? "mem-mark pin" : "mem-mark");
+                button.Add(mark);
+                button.Add(Box("mem-row-text", Text(row.Title, "mem-row-title"), Text(row.Detail, "hint mem-row-detail")));
+                _rowButtons[id] = button;
+                _list.Add(button);
+            }
+            if (_rows.Count > count)
+            {
+                Button more = Button(null, "Show " + MemoryListModel.Number(Math.Min(PageSize, _rows.Count - count)) + " more", "btn quiet mem-more", () => { _shown += PageSize; DrawList(); });
+                more.name = "more";
+                _list.Add(more);
+            }
+            Highlight();
+        }
+
+        private void Highlight()
+        {
+            foreach (KeyValuePair<string, Button> row in _rowButtons)
+            {
+                row.Value.EnableInClassList("on", row.Key == _openId);
+                row.Value.EnableInClassList("at", row.Key == _cursorId);
+            }
+        }
+
+        /// <summary>The open note may have changed or gone while the tab looked away.</summary>
+        private void FollowOpenNote()
+        {
+            if (_openId == null || _openInTrash || _note == null || _snapshot == null || _snapshot.Entries == null) return;
+            IndexEntry found = null;
+            foreach (IndexEntry entry in _snapshot.Entries)
+                if (entry != null && entry.Id == _openId) found = entry;
+            if (found == null)
+            {
+                _note = null;
+                _earlier = null;
+                _reading = false;
+            }
+            else if (found.Rev != _note.Rev && !_reading)
+            {
+                Open(_openId);
+            }
+        }
+
+        private void DrawDetail()
+        {
+            _detail.Clear();
+            if (_editing != null) return;   // the form is drawn once, when editing starts
+            if (_openId == null)
+            {
+                _detail.Add(Text(MemoryTexts.PickANote, "hint mem-none wrap"));
+                return;
+            }
+
+            DateTime now = _ports.Now();
+            MemoryDetail detail = null;
+            if (_openInTrash)
+            {
+                MemoryTrashEntry item = MemoryListModel.TrashEntry(_snapshot, _openId);
+                if (item != null) detail = MemoryListModel.TrashDetail(item, _snapshot, now);
+            }
+            else if (_note != null)
+            {
+                detail = _earlier != null ? MemoryListModel.EarlierDetail(_earlier, _snapshot, now) : MemoryListModel.Detail(_note, _snapshot, now);
+            }
+
+            Button back = Button(null, "\u2190 " + MemoryTexts.AllNotes, "btn quiet mem-back", CloseNote);
+            back.name = "to-list";
+            _detail.Add(back);
+            if (detail == null)
+            {
+                Label gone = Text(_reading ? MemoryTexts.Loading : MemoryTexts.NoteGone, "hint mem-none wrap");
+                gone.name = "note-gone";
+                _detail.Add(gone);
+                return;
+            }
+
+            Label title = Selectable(detail.Title, "mem-title wrap");
+            title.name = "note-title";
+            _detail.Add(title);
+            Label meta = Text(detail.Meta, "hint mem-meta wrap");
+            meta.name = "note-meta";
+            _detail.Add(meta);
+            foreach (string notice in detail.Notices) _detail.Add(Text(notice, "mem-flag wrap"));
+            if (detail.When.Length > 0)
+            {
+                Label when = Selectable(detail.When, "mem-when wrap");
+                when.name = "note-when";
+                _detail.Add(when);
+            }
+            if (detail.Body.Length > 0)
+            {
+                Label body = Selectable(detail.Body, "mem-text wrap");
+                body.name = "note-body";
+                _detail.Add(body);
+            }
+            foreach (MemoryField field in detail.Fields)
+                _detail.Add(Box("mem-pair", Text(field.Label, "hint mem-pair-name"), Selectable(field.Text, "mem-pair-text wrap")));
+            if (detail.Counts.Length > 0)
+            {
+                Label counts = Text(detail.Counts, "hint mem-counts wrap");
+                counts.name = "note-counts";
+                _detail.Add(counts);
+            }
+
+            VisualElement buttons = Box("buttons");
+            foreach (string action in detail.Actions) buttons.Add(ActionButton(action));
+            _detail.Add(buttons);
+
+            if (detail.Related.Count > 0)
+            {
+                _detail.Add(Text(MemoryTexts.LabelRelated, "mem-sub"));
+                foreach (MemoryLink link in detail.Related)
+                {
+                    string id = link.Id;
+                    Button to = Button(null, link.Title, "mem-link", () => Open(id));
+                    to.name = "link-" + id;
+                    _detail.Add(to);
+                }
+            }
+            if (_earlier == null && !_openInTrash && _versions != null && _versions.Count > 0)
+            {
+                _detail.Add(Text(MemoryTexts.LabelVersions, "mem-sub"));
+                foreach (HistoryItem version in _versions)
+                {
+                    if (version == null) continue;
+                    long rev = version.Rev;
+                    Button to = Button(null, MemoryListModel.VersionText(rev, version.Updated, now), "mem-link", () => OpenVersion(rev));
+                    to.name = "version-" + rev;
+                    _detail.Add(to);
+                }
+            }
+        }
+
+        private void DrawFooter()
+        {
+            _foot.Clear();
+            MemoryFooter footer = MemoryListModel.Footer(_snapshot, _mode, _lastBackup, _ports.Now());
+            bool ready = _snapshot != null && _snapshot.State == "Ready";
+            bool hasNotes = ready && _snapshot.Entries != null && _snapshot.Entries.Count > 0;
+
+            VisualElement modes = Box("mem-modes", Text(MemoryTexts.ThisProject, "mem-foot-name"));
+            foreach (MemoryModeChoice choice in MemoryListModel.Modes())
+            {
+                string id = choice.Id;
+                Button button = Button(null, choice.Name, "mem-chip" + (choice.Name == footer.ModeName ? " on" : ""), () => SetMode(id), choice.Hint + " " + MemoryTexts.ModeApplies);
+                button.name = "mode-" + id;
+                modes.Add(button);
+            }
+            _foot.Add(modes);
+            FootLine(footer.ModeHint, "mode-hint", "hint");
+            FootLine(footer.Shared, "foot-shared", "hint");
+            FootLine(footer.Tokens, "foot-tokens", "hint");
+            FootLine(footer.Pinned, "foot-pinned", "hint");
+
+            Label folder = Text(footer.Folder, "hint mem-folder wrap");
+            folder.name = "foot-folder";
+            Button backUp = ActionButton(MemoryActions.BackUp);
+            backUp.SetEnabled(hasNotes);
+            Button restore = ActionButton(MemoryActions.RestoreBackup);
+            restore.Q<Label>().text = MemoryTexts.RestoreShort;
+            restore.SetEnabled(MemoryListModel.Writable(_snapshot));
+            Button export = ActionButton(MemoryActions.Export);
+            export.SetEnabled(hasNotes);
+            _foot.Add(Box("mem-foot-row", folder, Box("buttons mem-foot-buttons", backUp, restore, export)));
+
+            FootLine(footer.ReadOnly, "foot-read-only", "notice mem-warn");
+            FootLine(footer.Quarantine, "foot-set-aside", "notice mem-warn");
+            FootLine(footer.Reminder, "foot-reminder", "notice mem-warn");
+        }
+
+        private void FootLine(string text, string name, string classes)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            Label line = Text(text, classes + " wrap");
+            line.name = name;
+            _foot.Add(line);
+        }
+
+        private Button ActionButton(string action)
+        {
+            string icon = action == MemoryActions.New ? "plus" : action == MemoryActions.Edit ? "pen" : action == MemoryActions.Copy ? "copy" : action == MemoryActions.LooksRight ? "check" : null;
+            Button button = Button(icon, MemoryActions.Label(action), "btn", () => Do(action), MemoryActions.Tooltip(action, Limits));
+            button.name = "do-" + action;
+            return button;
+        }
+
+        private void Say(string text, bool bad)
+        {
+            _status.text = text ?? "";
+            _status.EnableInClassList("bad", bad);
+            Show(_status, !string.IsNullOrEmpty(text));
+        }
+
+        // ---- the edit form ------------------------------------------------------------------------------------------
+
+        private void StartEdit(Note note)
+        {
+            if (note == null || !MemoryListModel.Writable(_snapshot) || _busy) return;
+            _editing = note;
+            _earlier = null;
+            EnableInClassList("mem-open", true);
+            Show(_body, true);
+            Show(_screen, false);
+            Say("", false);
+
+            MemoryEdit edit = MemoryEdit.From(note);
+            _detail.Clear();
+            Label heading = Text(note.Id == null ? MemoryTexts.NewNoteTitle : MemoryTexts.EditNoteTitle, "mem-title");
+            heading.name = "form-title";
+            _detail.Add(heading);
+            _fTitle = Field("f-title", MemoryTexts.FieldTitle, null, edit.Title, false);
+            _fWhen = Field("f-when", MemoryTexts.FieldWhen, MemoryTexts.HintWhen, edit.When, false);
+            _fBody = Field("f-body", MemoryTexts.FieldBody, null, edit.Body, true);
+            _detail.Add(Text(MemoryTexts.FieldType, "hint mem-label"));
+            _typeRow = Box("mem-types");
+            foreach (MemoryTypeChoice type in MemoryListModel.Types())
+            {
+                string id = type.Id;
+                Button button = Button(null, type.Name, "mem-chip", () => SetType(id), type.Hint);
+                button.name = "type-" + id;
+                _typeRow.Add(button);
+            }
+            _detail.Add(_typeRow);
+            SetType(edit.Type);
+            _fTags = Field("f-tags", MemoryTexts.LabelTags, MemoryTexts.HintTags, edit.Tags, false);
+            _fTriggers = Field("f-triggers", MemoryTexts.LabelTriggers, MemoryTexts.HintTriggers, edit.Triggers, false);
+            _fApplies = Field("f-applies", MemoryTexts.LabelAppliesTo, MemoryTexts.HintAppliesTo, edit.AppliesTo, false);
+            _formProblem = Text("", "notice bad wrap");
+            _formProblem.name = "form-problem";
+            _detail.Add(_formProblem);
+            Button save = ActionButton(MemoryActions.Save);
+            save.AddToClassList("primary");
+            _detail.Add(Box("buttons", save, ActionButton(MemoryActions.Cancel)));
+            _fTitle.Focus();
+        }
+
+        private TextField Field(string name, string label, string hint, string value, bool area)
+        {
+            _detail.Add(Text(label, "hint mem-label"));
+            var field = new TextField { multiline = area, name = name };
+            field.AddToClassList("input");
+            field.AddToClassList("mem-field");
+            if (area) field.AddToClassList("mem-area");
+            field.SetValueWithoutNotify(value ?? "");
+            _detail.Add(field);
+            if (hint != null) _detail.Add(Text(hint, "hint mem-hint wrap"));
+            return field;
+        }
+
+        private void SetType(string type)
+        {
+            _fType = NoteTypes.IsValid(type) ? type : NoteTypes.Plain;
+            if (_typeRow == null) return;
+            foreach (VisualElement child in _typeRow.Children())
+                child.EnableInClassList("on", child.name == "type-" + _fType);
+        }
+
+        private void CancelEdit()
+        {
+            if (_editing == null) return;
+            _editing = null;
+            if (_openId == null) EnableInClassList("mem-open", false);
+            Say("", false);
+            _drawn = null;
+            Draw();
+        }
+
+        private void SaveEdit()
+        {
+            Note original = _editing;
+            if (original == null) return;
+            var edit = new MemoryEdit
+            {
+                Title = _fTitle.value, When = _fWhen.value, Body = _fBody.value, Type = _fType,
+                Tags = _fTags.value, Triggers = _fTriggers.value, AppliesTo = _fApplies.value,
+            };
+            Run(store =>
+            {
+                // The rules and the search for keys and passwords run here, off the UI thread.
+                MemoryEditResult ready = MemoryListModel.Prepare(original, edit);
+                if (!ready.Ok) return new Outcome { Said = ready.Problem, Bad = true, Then = () => FormProblem(ready.Problem) };
+                try
+                {
+                    Note saved = store.Save(ready.Note, Actor, original.Id == null ? -1 : original.Rev);
+                    string id = saved == null ? ready.Note.Id : saved.Id;
+                    return new Outcome
+                    {
+                        Said = ready.Notice.Length > 0 ? ready.Notice : MemoryTexts.Saved,
+                        Then = () =>
+                        {
+                            _editing = null;
+                            if (id == null) CloseNote();
+                            else Open(id);
+                        },
+                    };
+                }
+                catch (MemoryConflictException)
+                {
+                    // Someone changed the note meanwhile. The typed text stays; saving again puts it on top of the
+                    // other change, which the store keeps as an earlier version.
+                    Note fresh = store.Read(original.Id);
+                    return new Outcome
+                    {
+                        Said = MemoryTexts.Conflict, Bad = true,
+                        Then = () =>
+                        {
+                            if (fresh != null && _editing == original) _editing = fresh;
+                            FormProblem(MemoryTexts.Conflict);
+                        },
+                    };
+                }
+            });
+        }
+
+        private void FormProblem(string problem)
+        {
+            if (_formProblem != null && _editing != null) _formProblem.text = problem ?? "";
+        }
+
+        // ---- the buttons --------------------------------------------------------------------------------------------
+
+        private sealed class Outcome
+        {
+            public string Said = "";
+            public bool Bad;
+            /// <summary>Runs on the UI thread before the tab looks at the memory again.</summary>
+            public Action Then;
+        }
+
+        /// <summary>
+        /// One change to the memory: off the UI thread, one at a time. Whatever happens, the tab says one plain sentence
+        /// and looks at the memory again.
+        /// </summary>
+        private void Run(Func<MemoryStore, Outcome> work)
+        {
+            if (_busy) return;
+            _busy = true;
+            Say(MemoryTexts.Working, false);
+            MemoryPorts ports = _ports;
+            ports.Background(() =>
+            {
+                Outcome outcome;
+                try
+                {
+                    MemoryStore store = ports.Store();
+                    outcome = store == null ? new Outcome { Said = ports.Problem() ?? MemoryTexts.Problem, Bad = true } : work(store);
+                }
+                catch (Exception e)
+                {
+                    outcome = new Outcome { Said = Sentence(e), Bad = true };
+                }
+                if (outcome == null) outcome = new Outcome();
+                ports.ToMain(() =>
+                {
+                    _busy = false;
+                    _trashStale = true;
+                    Say(outcome.Said, outcome.Bad);
+                    try
+                    {
+                        if (outcome.Then != null) outcome.Then();
+                    }
+                    catch (Exception)
+                    {
+                        Say(MemoryTexts.Problem, true);
+                    }
+                    _drawn = null;
+                    Refresh();
+                });
+            });
+        }
+
+        /// <summary>
+        /// One plain sentence for an error. The memory's own errors carry such a sentence; anything else gets a fixed
+        /// one, because an unknown error's text could hold a path or a piece of a note.
+        /// </summary>
+        internal static string Sentence(Exception e)
+        {
+            if (e is MemoryConflictException || e is MemoryStateException || e is MemoryBusyException || e is MemoryBackupException)
+            {
+                string said = MemoryListModel.Plain(e.Message);
+                if (said.Length > 0) return said;
+            }
+            return MemoryTexts.Problem;
+        }
+
+        private static Outcome Gone()
+        {
+            return new Outcome { Said = MemoryTexts.NoteGone, Bad = true };
+        }
+
+        private void CloseNote()
+        {
+            _openId = null;
+            _openInTrash = false;
+            _note = null;
+            _earlier = null;
+            _versions = null;
+            _reading = false;
+            EnableInClassList("mem-open", false);
+            Highlight();
+            if (_editing == null) DrawDetail();
+        }
+
+        private void SetPinned(bool pin)
+        {
+            string id = _openId;
+            if (id == null || _openInTrash) return;
+            if (pin)
+            {
+                string problem = MemoryListModel.PinProblem(_snapshot, id);
+                if (problem != null)
+                {
+                    Say(problem, true);
+                    return;
+                }
+            }
+            Run(store =>
+            {
+                Note note = store.Read(id);
+                if (note == null) return Gone();
+                note.Pinned = pin;
+                store.Save(note, Actor, note.Rev, false);   // a pin is not a new wording: no earlier version is made
+                return new Outcome { Said = pin ? MemoryTexts.PinnedNote : MemoryTexts.UnpinnedDone, Then = () => Open(id) };
+            });
+        }
+
+        private void LooksRight()
+        {
+            string id = _openId;
+            if (id == null || _openInTrash) return;
+            DateTime now = _ports.Now();
+            Run(store =>
+            {
+                Note note = store.Read(id);
+                if (note == null) return Gone();
+                note.Status = NoteStatus.Active;
+                note.Confirmed = now;
+                store.Save(note, Actor, note.Rev, false);
+                return new Outcome { Said = MemoryTexts.ConfirmedDone, Then = () => Open(id) };
+            });
+        }
+
+        private void SetStatus(string status, string said)
+        {
+            string id = _openId;
+            if (id == null || _openInTrash) return;
+            Run(store => store.SetStatus(id, status, Actor) ? new Outcome { Said = said, Then = () => Open(id) } : Gone());
+        }
+
+        private void Delete(string id)
+        {
+            if (id == null || !MemoryListModel.Writable(_snapshot)) return;
+            if (!_ports.Confirm(MemoryTexts.DeleteTitle, MemoryListModel.DeleteQuestion(Limits), MemoryActions.Label(MemoryActions.Delete), MemoryActions.Label(MemoryActions.Cancel))) return;
+            Run(store => store.Delete(id, Actor) ? new Outcome { Said = MemoryTexts.DeletedDone, Then = () => { if (_openId == id) CloseNote(); } } : Gone());
+        }
+
+        private void RestoreFromTrash()
+        {
+            string id = _openId;
+            if (id == null || !_openInTrash) return;
+            Run(store => store.RestoreFromTrash(id, Actor) ? new Outcome { Said = MemoryTexts.TrashRestoredDone, Then = CloseNote } : Gone());
+        }
+
+        private void DeleteForever(string id)
+        {
+            if (id == null || !MemoryListModel.Writable(_snapshot)) return;
+            if (!_ports.Confirm(MemoryTexts.DeleteForeverTitle, MemoryTexts.DeleteForeverQuestion, MemoryActions.Label(MemoryActions.DeleteForever), MemoryActions.Label(MemoryActions.Cancel))) return;
+            Run(store => store.DeleteForever(id) ? new Outcome { Said = MemoryTexts.DeletedForeverDone, Then = () => { if (_openId == id) CloseNote(); } } : Gone());
+        }
+
+        private void RestoreVersion()
+        {
+            Note current = _note, old = _earlier;
+            if (current == null || old == null) return;
+            Run(store =>
+            {
+                MemoryEditResult ready = MemoryListModel.RestoreVersion(current, old);
+                if (!ready.Ok) return new Outcome { Said = ready.Problem, Bad = true };
+                store.Save(ready.Note, Actor, current.Rev);
+                return new Outcome { Said = MemoryTexts.VersionRestoredDone, Then = () => Open(current.Id) };
+            });
+        }
+
+        private void CopyNote()
+        {
+            Note note = _earlier ?? _note;
+            if (note == null) return;
+            _ports.Copy(MemoryListModel.CopyText(note));
+            Say(MemoryTexts.CopiedDone, false);
+        }
+
+        private void BackUp()
+        {
+            if (_busy) return;
+            string path = _ports.SaveFile(MemoryTexts.BackupTitle, MemoryListModel.BackupFileName(_ports.Now()));
+            if (string.IsNullOrEmpty(path)) return;
+            string projectFolder = _project == null ? null : _project.Folder;
+            MemoryLimits limits = Limits;
+            MemoryPorts ports = _ports;
+            _busy = true;
+            Say(MemoryTexts.Working, false);
+            ports.Background(() =>
+            {
+                // The place is checked before the passphrase is asked for.
+                string problem = null;
+                try
+                {
+                    RuleResult place = MemoryBackup.CheckDestination(path, projectFolder);
+                    if (place != null && !place.Ok) problem = string.IsNullOrEmpty(place.Problem) ? MemoryTexts.Problem : place.Problem;
+                }
+                catch (Exception e)
+                {
+                    problem = Sentence(e);
+                }
+                ports.ToMain(() =>
+                {
+                    _busy = false;
+                    Say(problem, problem != null);
+                    if (problem != null) return;
+                    string passphrase = ports.AskPassphrase(true, limits);
+                    if (string.IsNullOrEmpty(passphrase)) return;
+                    DateTime now = ports.Now();
+                    Run(store =>
+                    {
+                        int notes = MemoryBackup.Write(store, path, passphrase);
+                        long bytes = 0;
+                        try { bytes = new FileInfo(path).Length; }
+                        catch (Exception) { bytes = 0; }
+                        return new Outcome { Said = MemoryListModel.BackupDone(notes, bytes), Then = () => ports.SetLastBackup(now) };
+                    });
+                });
+            });
+        }
+
+        private void RestoreBackup()
+        {
+            if (_busy) return;
+            bool locked = _snapshot != null && _snapshot.State == "Locked";
+            string cancel = MemoryActions.Label(MemoryActions.Cancel);
+            if (locked && !_ports.Confirm(MemoryTexts.RestoreTitle, MemoryTexts.RestoreIntoNewQuestion, MemoryActions.Label(MemoryActions.StartNew), cancel)) return;
+            string path = _ports.OpenFile(MemoryTexts.RestoreTitle);
+            if (string.IsNullOrEmpty(path)) return;
+            string passphrase = _ports.AskPassphrase(false, Limits);
+            if (string.IsNullOrEmpty(passphrase)) return;
+            MemoryPorts ports = _ports;
+            Run(store =>
+            {
+                if (locked && store.State == StoreState.Locked) store.StartNew();
+                RestoreReport report = MemoryBackup.Restore(store, path, passphrase);
+                string said = MemoryListModel.RestoreDone(report.Added, report.Updated, report.Skipped, report.Refused);
+                return new Outcome { Said = said, Then = () => ports.Tell(MemoryTexts.RestoreTitle, said) };
+            });
+        }
+
+        private void Export()
+        {
+            if (_busy) return;
+            string folder = _ports.PickFolder(MemoryTexts.ExportPick);
+            if (string.IsNullOrEmpty(folder)) return;
+            string cancel = MemoryActions.Label(MemoryActions.Cancel);
+            if (!_ports.Confirm(MemoryTexts.ExportTitle, MemoryTexts.ExportWarning, MemoryTexts.ExportGo, cancel)) return;
+            string projectFolder = _project == null ? null : _project.Folder;
+            MemoryPorts ports = _ports;
+            Run(store =>
+            {
+                ExportReport report = MemoryBackup.ExportReadable(store, folder, projectFolder);
+                string said = MemoryListModel.ExportDone(report.Written);
+                string where = string.IsNullOrEmpty(report.Folder) ? folder : report.Folder;
+                return new Outcome
+                {
+                    Said = said,
+                    Then = () =>
+                    {
+                        if (report.Written > 0 && ports.Confirm(MemoryTexts.ExportTitle, said, MemoryActions.Label(MemoryActions.ShowFolder), MemoryTexts.Ok)) ports.Reveal(where);
+                    },
+                };
+            });
+        }
+
+        private void StartNew()
+        {
+            if (!_ports.Confirm(MemoryTexts.StartNewTitle, MemoryTexts.StartNewQuestion, MemoryActions.Label(MemoryActions.StartNew), MemoryActions.Label(MemoryActions.Cancel))) return;
+            Run(store =>
+            {
+                store.StartNew();
+                return new Outcome { Said = MemoryTexts.StartedNew };
+            });
+        }
+
+        // ---- the keyboard -------------------------------------------------------------------------------------------
+
+        private void OnKey(KeyDownEvent e)
+        {
+            if (MemoryListModel.ScreenOf(_snapshot) != MemoryScreen.Notes) return;
+            if (e.actionKey && e.keyCode == KeyCode.F)
+            {
+                _search.Focus();
+                Swallow(e);
+                return;
+            }
+            var target = e.target as VisualElement;
+            bool inSearch = Inside(target, _search);
+            if (_editing != null || (!inSearch && InTextField(target))) return;   // typing belongs to the field
+            bool inList = inSearch || target == this || Inside(target, _list);
+            switch (e.keyCode)
+            {
+                case KeyCode.DownArrow:
+                    MoveCursor(1, !inSearch);
+                    Swallow(e);
+                    break;
+                case KeyCode.UpArrow:
+                    MoveCursor(-1, !inSearch);
+                    Swallow(e);
+                    break;
+                case KeyCode.Return:
+                case KeyCode.KeypadEnter:
+                    if (!inList || _cursorId == null) break;   // Enter on another button presses that button
+                    Open(_cursorId, _filter == MemoryFilter.Trash);
+                    Swallow(e);
+                    break;
+                case KeyCode.Delete:
+                    if (inSearch) break;
+                    string id = _cursorId ?? _openId;
+                    if (id == null) break;
+                    if (_filter == MemoryFilter.Trash) DeleteForever(id);
+                    else Delete(id);
+                    Swallow(e);
+                    break;
+            }
+        }
+
+        /// <summary>Up and Down move a mark through the list; Enter opens the marked note.</summary>
+        internal void MoveCursor(int delta, bool takeFocus = false)
+        {
+            string id = MemoryListModel.Move(_rows, _cursorId, delta);
+            if (id == null) return;
+            _cursorId = id;
+            Button row;
+            if (!_rowButtons.TryGetValue(id, out row))
+            {
+                _shown = _rows.Count;   // the mark went past the rows drawn so far
+                DrawList();
+                _rowButtons.TryGetValue(id, out row);
+            }
+            Highlight();
+            if (row == null) return;
+            _list.ScrollTo(row);
+            if (takeFocus) row.Focus();
+        }
+
+        private static bool Inside(VisualElement e, VisualElement container)
+        {
+            for (; e != null; e = e.parent)
+                if (e == container) return true;
+            return false;
+        }
+
+        private static bool InTextField(VisualElement e)
+        {
+            for (; e != null; e = e.parent)
+                if (e is TextField) return true;
+            return false;
+        }
+
+        private void Swallow(KeyDownEvent e)
+        {
+            e.StopImmediatePropagation();
+#if UNITY_2023_2_OR_NEWER
+            focusController?.IgnoreEvent(e);
+#else
+            e.PreventDefault();
+#endif
+        }
+    }
+}

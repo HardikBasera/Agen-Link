@@ -248,6 +248,9 @@ namespace AgenLink
                 DenyHandleInheritance(_listener.Server);
                 _activePort = port;
                 _running = true;
+                // Before the first request can arrive: the personal memory puts this session's token where the AI's
+                // tool server reads it. Never throws.
+                UserMemory.UserMemoryHost.OnBridgeListening(port);
                 _acceptThread = new Thread(AcceptLoop) { IsBackground = true, Name = "AgenLink.Accept" };
                 _acceptThread.Start();
                 // Unity does not clear the Console on a domain reload, so a bind warning logged moments ago

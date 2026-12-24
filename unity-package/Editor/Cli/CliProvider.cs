@@ -57,6 +57,42 @@ namespace AgenLink.Cli
             "command interrupts them with a question, so use those only when no other tool can do the job, and do not run code or " +
             "take screenshots just to double-check a simple edit. Keep replies short and in plain words.";
 
+        /// <summary>
+        /// What tells an AI about the user's personal memory. Exactly the sentence the tool server sends as its own
+        /// instructions (MEMORY_INSTRUCTIONS in mcp-server/src/userMemory.ts): change both or neither.
+        /// </summary>
+        public const string MemoryPrompt =
+            "This user has a private game-dev memory. Before you start a task, and when an error repeats, call agen_recall " +
+            "with a few words about it. When the user corrects you or states a lasting preference, save it with agen_remember. " +
+            "Never copy memory notes into project files.";
+
+        /// <summary>The same for a project that reads the memory without adding to it (MEMORY_INSTRUCTIONS_USE).</summary>
+        public const string MemoryPromptUseOnly =
+            "This user has a private game-dev memory. Before you start a task, and when an error repeats, call agen_recall " +
+            "with a few words about it. Never copy memory notes into project files.";
+
+        /// <summary>
+        /// <see cref="SystemPrompt"/> for a session that starts now: with the memory sentence while the personal memory
+        /// is on for this project, without it otherwise. Also tells the memory which AI is starting.
+        /// </summary>
+        public string SystemPromptNow() => WithMemory(SystemPrompt);
+
+        /// <summary><see cref="ChatPrompt"/> for a session that starts now. See <see cref="SystemPromptNow"/>.</summary>
+        public string ChatPromptNow() => WithMemory(ChatPrompt);
+
+        private string WithMemory(string prompt)
+        {
+            try
+            {
+                AgenLink.UserMemory.UserMemoryHost.NoteAiStarting(ChatName);
+                return AgenLink.UserMemory.MemorySettings.AddInstructions(prompt);
+            }
+            catch (Exception)
+            {
+                return prompt;   // the memory must never keep an AI from starting
+            }
+        }
+
         /// <summary>What the chat helper needs to start this CLI, besides the path, folder, model and mode.</summary>
         public virtual JObject BuildChatConfig() => new JObject { ["args"] = new JArray(BuildArgs().ToArray()) };
 

@@ -282,7 +282,7 @@ Label { padding: 0; margin: 0; }
 .mem-foot-name { margin: 0 9px 5px 0; }
 .mem-foot-row { flex-direction: row; flex-wrap: wrap; align-items: center; }
 .mem-folder { flex-grow: 1; flex-shrink: 1; flex-basis: 0; min-width: 160px; margin-right: 8px; }
-/* Unity 2022 measures a wrapping row inside a wrapping row too small: its last button hung below the window. */
+/* Unity 2022 measures a wrapping row inside a wrapping row too small and moved the last button to a second line. */
 .mem-foot-buttons { flex-shrink: 0; flex-wrap: nowrap; }
 .mem-narrow .mem-foot-buttons { flex-wrap: wrap; width: 100%; }
 .mem-warn { color: var(--warn); margin-top: 4px; }

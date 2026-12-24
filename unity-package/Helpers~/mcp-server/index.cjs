@@ -36997,10 +36997,17 @@ var import_node_crypto3 = require("node:crypto");
 var import_node_fs2 = require("node:fs");
 var import_node_os = require("node:os");
 var import_node_path2 = require("node:path");
-var MEMORY_INSTRUCTIONS = "This user has a private game-dev memory. Before you start a task, and when an error repeats, call agen_recall with a few words about it. When the user corrects you or states a lasting preference, save it with agen_remember. Never copy memory notes into project files.";
-var MEMORY_INSTRUCTIONS_USE = "This user has a private game-dev memory. Before you start a task, and when an error repeats, call agen_recall with a few words about it. Never copy memory notes into project files.";
-var NEEDS_EDITOR = "The memory needs the Unity Editor with Agen-Link open. Try again in a moment.";
-var NO_ANSWER = "The memory gave no answer. Try again in a moment.";
+var MEMORY_INSTRUCTIONS = "This user has a private game-dev memory. Before a new kind of task, but not for simple editor operations, and when an error repeats, call agen_recall with a few words. When the user corrects you or states a lasting preference, save it with agen_remember. Never copy memory notes into project files.";
+var MEMORY_INSTRUCTIONS_USE = "This user has a private game-dev memory. Before a new kind of task, but not for simple editor operations, and when an error repeats, call agen_recall with a few words. Never copy memory notes into project files.";
+var NEEDS_EDITOR = "The memory needs the Unity Editor with Agen-Link open.";
+var NO_ANSWER = "The memory gave no answer.";
+function whatNow(problem, saves = false) {
+  if (/Go on without it\.|Do not save it anywhere else/.test(problem) && !saves) return problem;
+  if (!saves) return `${problem} Go on without it.`;
+  const said = problem.replace(/\s*Go on without it\.\s*$/, "");
+  if (said.includes("Do not save it anywhere else")) return said;
+  return `${said}${/not saved/i.test(said) ? "" : " Not saved."} Do not save it anywhere else; tell the user.`;
+}
 var UNSURE = "The memory did not answer. The change may have been made anyway: check with agen_recall before you send it again.";
 var KEEP_OUT = "That text comes from the user's private memory. It stays out of project notes.";
 var MemorySays = class extends Says {
@@ -37141,6 +37148,15 @@ function quietly(port, command, params) {
 }
 var pinnedState = "open";
 var pinnedRules;
+var pinnedIds = [];
+var toldIds = [];
+var ruleChars = 0;
+function pinnedBlock(rules) {
+  return rules.length > 0 ? `Rules this user pinned:
+${rules.map((r) => `- ${r}`).join("\n")}
+
+` : "";
+}
 async function takePinned(port) {
   if (pinnedState !== "open") return [];
   pinnedState = "held";
@@ -37152,13 +37168,19 @@ async function takePinned(port) {
     }
     const list = isObject2(data) && Array.isArray(data.rules) ? data.rules : [];
     pinnedRules = list.filter((r) => typeof r === "string").map((r) => r.replace(/\s+/g, " ").trim().slice(0, MAX_RULE_CHARS)).filter((r) => r !== "").slice(0, MAX_PINNED);
+    const ids = isObject2(data) && Array.isArray(data.ids) ? data.ids : [];
+    pinnedIds = ids.filter((id) => typeof id === "string").slice(0, MAX_PINNED);
     for (const rule of pinnedRules) keepShown(rule);
   }
   if (pinnedRules.length === 0) pinnedState = "done";
   return pinnedRules;
 }
 function settlePinned(rules, shown2) {
-  if (rules.length > 0) pinnedState = shown2 ? "done" : "open";
+  if (rules.length === 0) return;
+  pinnedState = shown2 ? "done" : "open";
+  if (!shown2) return;
+  toldIds = pinnedIds;
+  ruleChars += pinnedBlock(rules).length;
 }
 async function withPinned(port, work) {
   const pinned = takePinned(port);
@@ -37279,8 +37301,9 @@ function cameFromMemory(args) {
   return false;
 }
 async function recall(port, a) {
-  if (!readToken(port)) throw new MemorySays(NEEDS_EDITOR);
-  const pinned = takePinned(port);
+  if (!readToken(port)) throw new MemorySays(whatNow(NEEDS_EDITOR));
+  const rules = await takePinned(port);
+  const above = pinnedBlock(rules);
   let data;
   try {
     data = await ask(port, "memory_recall", {
@@ -37290,27 +37313,26 @@ async function recall(port, a) {
       limit: a.limit,
       session: sessionId(),
       sessionChars: session.chars,
-      includePinned: false
+      includePinned: false,
       // this server shows the pinned rules itself (see takePinned), so the Editor must not
+      pinnedIds: rules.length > 0 ? pinnedIds : toldIds,
+      reservedChars: above.length,
+      ruleChars: ruleChars + above.length
     });
   } catch (err) {
-    void pinned.then((rules2) => settlePinned(rules2, false));
-    throw new MemorySays(err instanceof BridgeRefusal ? err.message : err instanceof BridgeSilence ? NO_ANSWER : NEEDS_EDITOR);
+    settlePinned(rules, false);
+    throw new MemorySays(whatNow(err instanceof BridgeRefusal ? err.message : err instanceof BridgeSilence ? NO_ANSWER : NEEDS_EDITOR));
   }
-  const rules = await pinned;
   const reply = isObject2(data) ? data : {};
   if (typeof reply.text !== "string") {
     settlePinned(rules, false);
-    throw new MemorySays(NO_ANSWER);
+    throw new MemorySays(whatNow(NO_ANSWER));
   }
   if (typeof reply.chars === "number" && Number.isFinite(reply.chars) && reply.chars > 0) session.chars += reply.chars;
   keepBodies(reply.bodies);
   keepShown(reply.text);
   settlePinned(rules, true);
-  return rules.length > 0 ? `Rules this user pinned:
-${rules.map((r) => `- ${r}`).join("\n")}
-
-${reply.text}` : reply.text;
+  return above + reply.text;
 }
 var CHANGES_A_NOTE = /* @__PURE__ */ new Set(["save", "update", "forget"]);
 async function remember(port, a) {
@@ -37334,14 +37356,15 @@ async function remember(port, a) {
       sessionWrites: session.writes
     });
   } catch (err) {
-    if (err instanceof BridgeRefusal) throw new MemorySays(err.message);
-    if (!(err instanceof BridgeSilence)) throw new MemorySays(NEEDS_EDITOR);
+    const saves = action === "save" || action === "update";
+    if (err instanceof BridgeRefusal) throw new MemorySays(whatNow(err.message, saves));
+    if (!(err instanceof BridgeSilence)) throw new MemorySays(whatNow(NEEDS_EDITOR, saves));
     if (changes) session.writes++;
     throw new MemorySays(UNSURE);
   }
   const reply = isObject2(data) ? data : {};
   if (reply.wrote === true) session.writes++;
-  if (typeof reply.text !== "string") throw new MemorySays(NO_ANSWER);
+  if (typeof reply.text !== "string") throw new MemorySays(changes ? UNSURE : whatNow(NO_ANSWER));
   keepShown(reply.text);
   const worked = typeof reply.ok === "boolean" ? reply.ok : !changes || reply.wrote === true;
   if (!worked) throw new MemorySays(reply.text);

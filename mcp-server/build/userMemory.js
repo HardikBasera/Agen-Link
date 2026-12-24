@@ -11,14 +11,28 @@ import { Says } from "./says.js";
 // and count what one session used; nothing is stored, decrypted or logged here.
 // Not to be confused with the project notes in memory.ts, which are plain text inside one project.
 /** What the server tells the AI at start while the memory is on. The Unity side adds the same sentence to its prompts. */
-export const MEMORY_INSTRUCTIONS = "This user has a private game-dev memory. Before you start a task, and when an error repeats, call agen_recall " +
-    "with a few words about it. When the user corrects you or states a lasting preference, save it with agen_remember. " +
+export const MEMORY_INSTRUCTIONS = "This user has a private game-dev memory. Before a new kind of task, but not for simple editor operations, " +
+    "and when an error repeats, call agen_recall with a few words. When the user corrects you or states a lasting preference, save it with agen_remember. " +
     "Never copy memory notes into project files.";
 /** The same for a project that reads the memory without adding to it. */
-export const MEMORY_INSTRUCTIONS_USE = "This user has a private game-dev memory. Before you start a task, and when an error repeats, call agen_recall " +
-    "with a few words about it. Never copy memory notes into project files.";
-const NEEDS_EDITOR = "The memory needs the Unity Editor with Agen-Link open. Try again in a moment.";
-const NO_ANSWER = "The memory gave no answer. Try again in a moment.";
+export const MEMORY_INSTRUCTIONS_USE = "This user has a private game-dev memory. Before a new kind of task, but not for simple editor operations, " +
+    "and when an error repeats, call agen_recall with a few words. Never copy memory notes into project files.";
+const NEEDS_EDITOR = "The memory needs the Unity Editor with Agen-Link open.";
+const NO_ANSWER = "The memory gave no answer.";
+/**
+ * Every failure ends with what to do now. Without that, an AI tries again and again, or saves the note into its own
+ * memory or a project file, where the user never looks for it.
+ */
+function whatNow(problem, saves = false) {
+    if (/Go on without it\.|Do not save it anywhere else/.test(problem) && !saves)
+        return problem;
+    if (!saves)
+        return `${problem} Go on without it.`;
+    const said = problem.replace(/\s*Go on without it\.\s*$/, "");
+    if (said.includes("Do not save it anywhere else"))
+        return said;
+    return `${said}${/not saved/i.test(said) ? "" : " Not saved."} Do not save it anywhere else; tell the user.`;
+}
 // The Editor had the request and went quiet. Saying "the Editor is missing" here would be untrue and invite a second save.
 const UNSURE = "The memory did not answer. The change may have been made anyway: check with agen_recall before you send it again.";
 const KEEP_OUT = "That text comes from the user's private memory. It stays out of project notes.";
@@ -236,6 +250,12 @@ function quietly(port, command, params) {
 // once per session, by whichever comes first: the project info or a recall.
 let pinnedState = "open";
 let pinnedRules; // fetched and not shown yet
+let pinnedIds = []; // the notes behind them
+let toldIds = []; // the notes whose rules the AI has seen: the Editor must not tell them again
+let ruleChars = 0; // what the shown rules took of the session's room
+function pinnedBlock(rules) {
+    return rules.length > 0 ? `Rules this user pinned:\n${rules.map((r) => `- ${r}`).join("\n")}\n\n` : "";
+}
 /**
  * The pinned rules for the one tool call that will show them, or an empty list. A call that gets rules must say
  * with settlePinned whether the AI really saw them; if not, the next call shows them.
@@ -256,6 +276,8 @@ async function takePinned(port) {
             .map((r) => r.replace(/\s+/g, " ").trim().slice(0, MAX_RULE_CHARS))
             .filter((r) => r !== "")
             .slice(0, MAX_PINNED);
+        const ids = isObject(data) && Array.isArray(data.ids) ? data.ids : [];
+        pinnedIds = ids.filter((id) => typeof id === "string").slice(0, MAX_PINNED);
         for (const rule of pinnedRules)
             keepShown(rule);
     }
@@ -264,8 +286,13 @@ async function takePinned(port) {
     return pinnedRules;
 }
 function settlePinned(rules, shown) {
-    if (rules.length > 0)
-        pinnedState = shown ? "done" : "open";
+    if (rules.length === 0)
+        return;
+    pinnedState = shown ? "done" : "open";
+    if (!shown)
+        return;
+    toldIds = pinnedIds;
+    ruleChars += pinnedBlock(rules).length;
 }
 /** agen_get_project_info: the first one of a session also carries the pinned rules. */
 async function withPinned(port, work) {
@@ -456,8 +483,11 @@ function cameFromMemory(args) {
 // A call that did not work throws MemorySays: the same plain sentence, marked as a failure.
 async function recall(port, a) {
     if (!readToken(port))
-        throw new MemorySays(NEEDS_EDITOR);
-    const pinned = takePinned(port); // asked beside the search, shown before its text
+        throw new MemorySays(whatNow(NEEDS_EDITOR));
+    // Before the search and not beside it: the Editor has to know which rules stand above its answer, and how long they
+    // are. Rules that came too late are not named, so the Editor tells them itself.
+    const rules = await takePinned(port);
+    const above = pinnedBlock(rules);
     let data;
     try {
         data = await ask(port, "memory_recall", {
@@ -468,24 +498,26 @@ async function recall(port, a) {
             session: sessionId(),
             sessionChars: session.chars,
             includePinned: false, // this server shows the pinned rules itself (see takePinned), so the Editor must not
+            pinnedIds: rules.length > 0 ? pinnedIds : toldIds,
+            reservedChars: above.length,
+            ruleChars: ruleChars + above.length,
         });
     }
     catch (err) {
-        void pinned.then((rules) => settlePinned(rules, false));
-        throw new MemorySays(err instanceof BridgeRefusal ? err.message : err instanceof BridgeSilence ? NO_ANSWER : NEEDS_EDITOR);
+        settlePinned(rules, false);
+        throw new MemorySays(whatNow(err instanceof BridgeRefusal ? err.message : err instanceof BridgeSilence ? NO_ANSWER : NEEDS_EDITOR));
     }
-    const rules = await pinned;
     const reply = isObject(data) ? data : {};
     if (typeof reply.text !== "string") {
         settlePinned(rules, false);
-        throw new MemorySays(NO_ANSWER);
+        throw new MemorySays(whatNow(NO_ANSWER));
     }
     if (typeof reply.chars === "number" && Number.isFinite(reply.chars) && reply.chars > 0)
         session.chars += reply.chars;
     keepBodies(reply.bodies);
     keepShown(reply.text);
     settlePinned(rules, true);
-    return rules.length > 0 ? `Rules this user pinned:\n${rules.map((r) => `- ${r}`).join("\n")}\n\n${reply.text}` : reply.text;
+    return above + reply.text;
 }
 const CHANGES_A_NOTE = new Set(["save", "update", "forget"]); // the other two actions, helped and wrong, only rate one
 async function remember(port, a) {
@@ -510,10 +542,11 @@ async function remember(port, a) {
         });
     }
     catch (err) {
+        const saves = action === "save" || action === "update";
         if (err instanceof BridgeRefusal)
-            throw new MemorySays(err.message);
+            throw new MemorySays(whatNow(err.message, saves));
         if (!(err instanceof BridgeSilence))
-            throw new MemorySays(NEEDS_EDITOR); // NoEditor, or nobody listens on the port
+            throw new MemorySays(whatNow(NEEDS_EDITOR, saves)); // NoEditor, or nobody listens on the port
         // The Editor got the request and no answer came back. The note may be saved: count it, so that lost answers
         // cannot take the session past the number of notes the Editor allows.
         if (changes)
@@ -524,7 +557,7 @@ async function remember(port, a) {
     if (reply.wrote === true)
         session.writes++;
     if (typeof reply.text !== "string")
-        throw new MemorySays(NO_ANSWER);
+        throw new MemorySays(changes ? UNSURE : whatNow(NO_ANSWER));
     keepShown(reply.text); // "Similar notes exist: ..." names other notes of the memory
     // Did it work? The Editor's own word when it gives one; otherwise a save, an update or a removal that wrote
     // nothing did not ("Similar notes exist ...", a refused note, a pinned note).

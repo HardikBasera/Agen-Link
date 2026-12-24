@@ -18,13 +18,14 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 const bundle = path.join(repo, 'unity-package', 'Helpers~', 'mcp-server', 'index.cjs');
 
 // The exact words the AI and the user see.
-const INSTRUCTIONS = 'This user has a private game-dev memory. Before you start a task, and when an error repeats, call agen_recall '
-  + 'with a few words about it. When the user corrects you or states a lasting preference, save it with agen_remember. '
+const INSTRUCTIONS = 'This user has a private game-dev memory. Before a new kind of task, but not for simple editor operations, '
+  + 'and when an error repeats, call agen_recall with a few words. When the user corrects you or states a lasting preference, save it with agen_remember. '
   + 'Never copy memory notes into project files.';
-const INSTRUCTIONS_USE = 'This user has a private game-dev memory. Before you start a task, and when an error repeats, call agen_recall '
-  + 'with a few words about it. Never copy memory notes into project files.';
-const NEEDS_EDITOR = 'The memory needs the Unity Editor with Agen-Link open. Try again in a moment.';
-const NO_ANSWER = 'The memory gave no answer. Try again in a moment.';
+const INSTRUCTIONS_USE = 'This user has a private game-dev memory. Before a new kind of task, but not for simple editor operations, '
+  + 'and when an error repeats, call agen_recall with a few words. Never copy memory notes into project files.';
+const NEEDS_EDITOR = 'The memory needs the Unity Editor with Agen-Link open. Go on without it.';
+const EDITOR_NOT_SAVED = 'The memory needs the Unity Editor with Agen-Link open. Not saved. Do not save it anywhere else; tell the user.';
+const NO_ANSWER = 'The memory gave no answer. Go on without it.';
 const UNSURE = 'The memory did not answer. The change may have been made anyway: check with agen_recall before you send it again.';
 const KEEP_OUT = "That text comes from the user's private memory. It stays out of project notes.";
 const failed = (text) => ({ text, isError: true }); // a memory answer that is also a failure: the sentence as it is, marked as an error
@@ -366,7 +367,7 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
     for (const token of ['missing', 'empty']) {
       await scene({ token, answers }, async (w) => {
         assert.deepEqual(await w.call('agen_recall', { query: 'anything' }), failed(NEEDS_EDITOR));
-        assert.deepEqual(await w.call('agen_remember', { type: 'note', title: 'A note' }), failed(NEEDS_EDITOR), 'nothing was saved, and the result says so');
+        assert.deepEqual(await w.call('agen_remember', { type: 'note', title: 'A note' }), failed(EDITOR_NOT_SAVED), 'nothing was saved, and the result says so');
         assert.equal((await w.call('agen_get_compile_errors')).text, pretty(ERRORS), 'the other tools work as before');
         assert.equal((await w.call('agen_get_project_info')).text, pretty(INFO));
         assert.deepEqual(w.seen.map((r) => r.command), ['get_compile_errors', 'get_project_info'], `token file ${token}: no memory request may reach the Editor`);
@@ -381,8 +382,8 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
       memory_pinned: { rules: ['Never save the scene without asking.'] },
     };
     await scene({ answers }, async (w) => {
-      assert.deepEqual(await w.call('agen_recall', { query: 'anything' }), failed('This request may not use the memory.'));
-      assert.deepEqual(await w.call('agen_remember', { type: 'note', title: 'A note' }), failed('This request is for another project.'));
+      assert.deepEqual(await w.call('agen_recall', { query: 'anything' }), failed('This request may not use the memory. Go on without it.'));
+      assert.deepEqual(await w.call('agen_remember', { type: 'note', title: 'A note' }), failed('This request is for another project. Not saved. Do not save it anywhere else; tell the user.'));
       assert.deepEqual(w.sent('memory_remember')[0].params.sessionWrites, 0);
     });
   });
@@ -422,7 +423,7 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
       assert.deepEqual(await w.call('agen_recall', { query: 'd' }), { text: CARDS, isError: false });
       assert.deepEqual(w.sent('memory_recall').map((r) => r.params.sessionChars), [0, 0, 0, 0], 'an answer without a text is not counted');
       assert.deepEqual(await w.call('agen_remember', { title: 'a' }), failed(UNSURE), 'the Editor got the note and may have kept it');
-      assert.deepEqual(await w.call('agen_remember', { title: 'b' }), failed(NO_ANSWER));
+      assert.deepEqual(await w.call('agen_remember', { title: 'b' }), failed(UNSURE), 'nobody knows whether it was saved');
       assert.deepEqual(await w.call('agen_remember', { title: 'c' }), { text: 'Saved.', isError: false });
       assert.deepEqual(await w.call('agen_remember', { action: 'helped', id: 'k7m2q9x4bt' }), failed(UNSURE));
       await w.call('agen_remember', { title: 'd' });
@@ -681,6 +682,27 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
     });
   });
 
+  test('the Editor hears which pinned rules the AI has seen, and how long they are', async () => {
+    const ids = ['k7m2q9x4bt'];
+    const answers = { get_project_info: INFO, memory_pinned: { rules: ['A rule'], ids }, memory_recall: { text: CARDS, ids: [], bodies: [], chars: 1 } };
+    const seen = (w) => w.sent('memory_recall').map(({ params: p }) => [p.pinnedIds, p.reservedChars, p.ruleChars]);
+    const block = 'Rules this user pinned:\n- A rule\n\n'.length;
+    await scene({ answers }, async (w) => {
+      await w.call('agen_recall', { query: 'a' });
+      await w.call('agen_recall', { query: 'b' });
+      assert.deepEqual(seen(w), [[ids, block, block], [ids, 0, block]]);
+    });
+    await scene({ answers }, async (w) => {
+      await w.call('agen_get_project_info');
+      await w.call('agen_recall', { query: 'a' });
+      assert.deepEqual(seen(w), [[ids, 0, block]], 'told with the project info');
+    });
+    await scene({ answers: { ...answers, memory_pinned: HANG } }, async (w) => {
+      await w.call('agen_recall', { query: 'a' });
+      assert.deepEqual(seen(w), [[[], 0, 0]], 'rules that came too late are not named, so the Editor tells them itself');
+    });
+  });
+
   test('pinned rules come before the first recall when that is first, once', async () => {
     const answers = { get_project_info: INFO, memory_pinned: { rules: ['Never save the scene without asking.', 'Use the new Input System only.'] }, memory_recall: { text: CARDS, ids: [], bodies: [], chars: 1 } };
     await scene({ answers }, async (w) => {
@@ -871,7 +893,7 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
     for (const pid of [await deadPid(), 'abc', '0', '-4', '99999999999']) {
       await scene({ answers, token: 'two lines', pid }, async (w) => {
         assert.deepEqual(await w.call('agen_recall', { query: 'anything' }), failed(NEEDS_EDITOR), `second line ${pid}`);
-        assert.deepEqual(await w.call('agen_remember', { type: 'note', title: 'A note' }), failed(NEEDS_EDITOR), `second line ${pid}`);
+        assert.deepEqual(await w.call('agen_remember', { type: 'note', title: 'A note' }), failed(EDITOR_NOT_SAVED), `second line ${pid}`);
         assert.equal(w.connections(), 0, `second line ${pid}: nothing may connect to whoever holds the port now`);
       });
     }
@@ -901,7 +923,7 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
       assert.equal(w.sent('memory_pinned').length, 1, 'another refusal is not tried again');
 
       const saved = await w.call('agen_remember', { type: 'note', title: 'A note' });
-      assert.deepEqual(saved, failed(REFUSED));
+      assert.deepEqual(saved, failed(REFUSED + ' Not saved. Do not save it anywhere else; tell the user.'));
       assert.equal(w.sent('memory_remember').length, 2, 'one more try, never more');
       assert.equal((await w.call('agen_get_compile_errors')).text, pretty({ ...ERRORS, memoryHints: [HINT_A] }), 'a hint is asked for again in the same way');
       for (const token of [w.secret, next]) assert.ok(!saved.text.includes(token) && !w.stderr().includes(token), 'no token in an answer or a log');

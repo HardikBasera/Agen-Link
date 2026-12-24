@@ -157,7 +157,7 @@ namespace AgenLink.UserMemory
         public string Id, Name, Hint;
     }
 
-    /// <summary>What the edit form holds: plain text in every field, lists as text with commas.</summary>
+    /// <summary>What the edit form holds: plain text in every field, lists as text with commas, the triggers one on each line.</summary>
     internal sealed class MemoryEdit
     {
         public string Title = "", When = "", Body = "", Type = NoteTypes.Plain, Tags = "", Triggers = "", AppliesTo = "";
@@ -171,7 +171,7 @@ namespace AgenLink.UserMemory
             edit.Body = note.Body ?? "";
             edit.Type = string.IsNullOrEmpty(note.Type) ? NoteTypes.Plain : note.Type;
             edit.Tags = MemoryListModel.JoinList(note.Tags);
-            edit.Triggers = MemoryListModel.JoinList(note.Triggers);
+            edit.Triggers = MemoryListModel.JoinLines(note.Triggers);
             edit.AppliesTo = MemoryListModel.JoinList(note.Scope);
             return edit;
         }
@@ -355,13 +355,18 @@ namespace AgenLink.UserMemory
         internal const string FieldType = "Type";
         internal const string HintWhen = "One line: when this applies, or what the problem looks like.";
         internal const string HintTags = "Short words, separated by commas.";
-        internal const string HintTriggers = "Error codes or names that should bring this note back, separated by commas.";
+        internal const string HintTriggers = "Error codes or names that should bring this note back, one on each line.";
         internal const string HintAppliesTo = "Words like urp, mobile or unity6. Leave it empty when the note applies everywhere.";
 
         // What the tab says after a button.
         internal const string Saved = "Saved.";
         internal const string Conflict = "This note was changed while you were writing. It was opened again, and your text is still here. Save again to keep it.";
+        internal const string DeletedMeanwhile = "This note was deleted while you were writing. Your text is still here. Save again to keep it as a new note.";
+        internal const string NewNoteNotPinned = "The new note is not pinned.";
+        internal const string FormClosed = "The form was closed, because the memory is not open any more. Your text was not saved.";
         internal const string NoteGone = "This note is no longer there.";
+        internal const string VersionNotOpened = "This earlier version could not be opened. Try again in a moment.";
+        internal const string ReadTrouble = "The memory could not be read just now. Agen-Link tries again in a moment.";
         internal const string ChangedWhileReading = "This note changed while you were reading it. Please read it again.";
         internal const string ConfirmedDone = "Marked as right. It now counts like a note of your own.";
         internal const string ArchivedDone = "Archived. The AI no longer finds it.";
@@ -376,6 +381,8 @@ namespace AgenLink.UserMemory
         internal const string VersionRestoredDone = "The earlier version is back. The one it replaced is kept under Earlier versions.";
         internal const string StartedNew = "A new memory was started. The locked notes are kept in a folder of their own.";
 
+        internal const string BackupNotRestored = "The backup could not be restored.";
+
         // The footer.
         internal const string ThisProject = "This project:";
         internal const string ModeApplies = "A change applies to AI sessions you start from now on.";
@@ -389,7 +396,6 @@ namespace AgenLink.UserMemory
         // Questions and small windows.
         internal const string DeleteTitle = "Delete this note?";
         internal const string DeleteForeverTitle = "Delete this note forever?";
-        internal const string DeleteForeverQuestion = "The note is removed for good. This cannot be undone.";
         internal const string StartNewTitle = "Start a new memory?";
         internal const string StartNewQuestion = "You start with no notes. The locked notes are kept in a folder of their own, and Agen-Link no longer uses them.";
         internal const string RestoreIntoNewQuestion = "A backup can only be restored into a new memory. The locked notes are kept in a folder of their own.";
@@ -951,6 +957,31 @@ namespace AgenLink.UserMemory
             return pinned >= limits.MaxPinned ? "You can pin at most " + Number(limits.MaxPinned) + " notes. Unpin one first." : null;
         }
 
+        /// <summary>
+        /// True when a pinned note that comes back from the archive or the trash would be one pinned note too many: the
+        /// AI would never be told the last one. Such a note comes back without its pin.
+        /// </summary>
+        public static bool NoRoomForPin(IEnumerable<IndexEntry> entries, string id, MemoryLimits limits)
+        {
+            int pinned = 0;
+            if (entries != null)
+                foreach (IndexEntry entry in entries)
+                    if (entry != null && entry.Pinned && entry.Status != NoteStatus.Archived && entry.Id != id) pinned++;
+            return pinned >= (limits ?? new MemoryLimits()).MaxPinned;
+        }
+
+        /// <summary>What the tab adds when a note came back without its pin.</summary>
+        public static string CameBackUnpinned(MemoryLimits limits)
+        {
+            return "It came back unpinned, because " + Number((limits ?? new MemoryLimits()).MaxPinned) + " notes are pinned already.";
+        }
+
+        /// <summary>What the tab adds when a note came out of the trash with its pin and the pin could not be taken away.</summary>
+        public static string TooManyPinned(MemoryLimits limits)
+        {
+            return "More than " + Number((limits ?? new MemoryLimits()).MaxPinned) + " notes are pinned now. Unpin one.";
+        }
+
         // ---- approving ----------------------------------------------------------------------------------------------
 
         /// <summary>
@@ -1305,6 +1336,41 @@ namespace AgenLink.UserMemory
             return items == null ? "" : string.Join(", ", items);
         }
 
+        /// <summary>The triggers in the form: one on each line, because an error text or a method signature may hold commas.</summary>
+        internal static string JoinLines(List<string> items)
+        {
+            return items == null ? "" : string.Join("\n", items);
+        }
+
+        private static List<string> SplitLines(string text)
+        {
+            var items = new List<string>();
+            foreach (string raw in (text ?? "").Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string item = raw.Trim();
+                if (item.Length > 0) items.Add(item);
+            }
+            return items;
+        }
+
+        /// <summary>The list as it was when its field still shows it unchanged: only what the user typed is taken apart.</summary>
+        private static List<string> Edited(List<string> before, string shown, string typed, Func<string, List<string>> split)
+        {
+            return before != null && string.Equals(shown, typed ?? "", StringComparison.Ordinal) ? new List<string>(before) : split(typed);
+        }
+
+        /// <summary>
+        /// The note for a form whose note was deleted meanwhile: a new one, so that the typed text can still be saved. It
+        /// does not take over a pin, because the pin may belong to another note by now.
+        /// </summary>
+        public static Note AsNewNote(Note note)
+        {
+            Note fresh = Copy(note);
+            fresh.Id = null;
+            fresh.Pinned = false;
+            return fresh;
+        }
+
         /// <summary>A note the user starts to type: trusted at once, and it gets its id when it is saved.</summary>
         public static Note NewNote(string projectKey, string projectLabel, string unityVersion)
         {
@@ -1333,9 +1399,9 @@ namespace AgenLink.UserMemory
                 note.Summary = edit.When ?? "";
                 note.Body = edit.Body ?? "";
                 if (NoteTypes.IsValid(edit.Type)) note.Type = edit.Type;
-                note.Tags = SplitList(edit.Tags, false);
-                note.Triggers = SplitList(edit.Triggers, false);
-                note.Scope = SplitList(edit.AppliesTo, true);
+                note.Tags = Edited(original.Tags, JoinList(original.Tags), edit.Tags, text => SplitList(text, false));
+                note.Triggers = Edited(original.Triggers, JoinLines(original.Triggers), edit.Triggers, SplitLines);
+                note.Scope = Edited(original.Scope, JoinList(original.Scope), edit.AppliesTo, text => SplitList(text, true));
                 if (approvedAt.HasValue)
                 {
                     if (note.Status == NoteStatus.Candidate) note.Status = NoteStatus.Active;
@@ -1431,10 +1497,22 @@ namespace AgenLink.UserMemory
             return "Choose a passphrase of at least " + Number(limits.MinPassphrase) + " characters. Without it the backup cannot be opened.";
         }
 
-        public static string DeleteQuestion(MemoryLimits limits)
+        /// <summary>The question names the note: with the keyboard the marked note need not be the one that is open.</summary>
+        public static string DeleteQuestion(MemoryLimits limits, string title)
         {
             limits = limits ?? new MemoryLimits();
-            return "The note goes to the trash. It stays there for " + Number(limits.TrashDays) + " days and can be restored.";
+            return Named(title) + " goes to the trash. It stays there for " + Number(limits.TrashDays) + " days and can be restored.";
+        }
+
+        public static string DeleteForeverQuestion(string title)
+        {
+            return Named(title) + " is removed for good. This cannot be undone.";
+        }
+
+        private static string Named(string title)
+        {
+            string name = Plain(title);
+            return name.Length == 0 ? "The note" : "\"" + name + "\"";
         }
 
         public static string BackupDone(int notes, long bytes)

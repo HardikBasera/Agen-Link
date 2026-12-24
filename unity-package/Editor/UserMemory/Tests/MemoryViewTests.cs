@@ -47,7 +47,7 @@ public class MemoryViewTests
     private MemoryProject _project;
     private DateTime? _lastBackup;
     private int _storeAsked, _settingsOpened;
-    private List<string> _asked, _told;
+    private List<string> _asked, _questions, _told;
 
     [SetUp]
     public void SetUp()
@@ -66,6 +66,7 @@ public class MemoryViewTests
         _lastBackup = null;
         _storeAsked = _settingsOpened = 0;
         _asked = new List<string>();
+        _questions = new List<string>();
         _told = new List<string>();
         _own = false;
         // The tests work in the temp folder, which a real backup refuses. Here Windows "resets" a folder of the test.
@@ -99,7 +100,7 @@ public class MemoryViewTests
         ports.Now = () => _now;
         ports.LastBackup = () => _lastBackup;
         ports.SetLastBackup = when => _lastBackup = when;
-        ports.Confirm = (title, message, yes, no) => { _asked.Add(title); return _yes; };
+        ports.Confirm = (title, message, yes, no) => { _asked.Add(title); _questions.Add(message); return _yes; };
         ports.Tell = (title, message) => _told.Add(message);
         ports.SaveFile = (title, name) => _file;
         ports.OpenFile = title => _file;
@@ -343,6 +344,35 @@ public class MemoryViewTests
         Assert.AreEqual(view.Rows[0].Id, view.OpenId, "Enter opens the marked note");
     }
 
+    [Test]
+    public void Keys_DeleteNamesTheNoteAndNeverTakesOneThatIsNotListed()
+    {
+        Note open = Add("Use tabs in shaders", "Four wide.", null, NoteTypes.Style);
+        Note marked = Add("Check the light bake", "It was wrong twice.", null, NoteTypes.Mistake);
+        MemoryView view = View();
+        view.Activate();
+        view.Open(marked.Id);
+        view.Open(open.Id);
+        while (view.CursorId != marked.Id) view.MoveCursor(view.Rows[0].Id == marked.Id ? -1 : 1);
+
+        _yes = false;
+        Press(view, KeyCode.Delete, view);
+        StringAssert.Contains("Check the light bake", _questions[0], "the question names the marked note, not the one that is open");
+
+        view.SetFilter(MemoryFilter.Style);   // the marked note is not in this list
+        _yes = true;
+        Press(view, KeyCode.Delete, view);
+        StringAssert.Contains("Use tabs in shaders", _questions[1], "the open note is asked about when the mark is not listed");
+        Assert.IsNotNull(_store.Read(marked.Id), "a note that is not listed is never deleted");
+        Assert.IsNull(_store.Read(open.Id), "the open note went to the trash");
+
+        view.SetFilter(MemoryFilter.Trash);
+        view.MoveCursor(1);
+        Press(view, KeyCode.Delete, view);
+        StringAssert.Contains("Use tabs in shaders", _questions[2], "deleting for good names the note too");
+        Assert.AreEqual(0, _store.Trash().Count);
+    }
+
     // ---- notes that wait for the user -------------------------------------------------------------------------------
 
     [Test]
@@ -443,6 +473,105 @@ public class MemoryViewTests
         Assert.AreEqual(NoteStatus.Archived, _store.Read(note.Id).Status);
         view.Do(MemoryActions.Restore);
         Assert.AreEqual(NoteStatus.Active, _store.Read(note.Id).Status);
+    }
+
+    [Test]
+    public void Detail_ANoteWhoseFileIsInUseIsNotCalledGoneAndShowsLater()
+    {
+        Note note = Add("Use tabs in shaders");
+        Add("Name prefabs after their room");
+        MemoryView view = View();
+        view.Activate();
+        string file = Directory.GetFiles(Path.Combine(_folder, "notes"), note.Id + "*")[0];
+        using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            view.Open(note.Id);
+            StringAssert.StartsWith("A file of the memory is in use", TextOf(view, "note-gone"), "the note is still there, and the pane says what is wrong");
+        }
+
+        view.MoveCursor(1);
+        if (view.CursorId == note.Id) view.MoveCursor(1);
+        string mark = view.CursorId;
+        view.Refresh();
+        Assert.AreEqual("Use tabs in shaders", TextOf(view, "note-title"), "the next look shows the note");
+        Assert.AreEqual(mark, view.CursorId, "and leaves the mark where the user put it");
+    }
+
+    [Test]
+    public void Detail_AnEarlierVersionThatCannotBeOpenedDoesNotMeanTheNoteIsGone()
+    {
+        Note note = Add("Use tabs in shaders");
+        MemoryView view = View();
+        view.Activate();
+        view.Open(note.Id);
+
+        view.OpenVersion(77);
+
+        Assert.AreEqual("This earlier version could not be opened. Try again in a moment.", view.StatusText);
+        Assert.AreEqual("Use tabs in shaders", TextOf(view, "note-title"));
+    }
+
+    // ---- the limit of pinned notes ----------------------------------------------------------------------------------
+
+    /// <summary>Five pinned notes besides the given one, saved after it.</summary>
+    private void PinFive()
+    {
+        for (int i = 1; i <= 5; i++)
+        {
+            Note rule = MemoryListModel.NewNote(_project.Key, _project.Label, _project.UnityVersion);
+            rule.Title = "Standing rule " + i;
+            rule.Body = "Keep to it.";
+            rule.Pinned = true;
+            _store.Save(rule, "user");
+        }
+    }
+
+    private Note AddPinned(string title)
+    {
+        Note note = Add(title);
+        note.Pinned = true;
+        note.Confirmed = _now;
+        return _store.Save(note, "user", note.Rev);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Pin_ANoteThatComesBackNeverMakesASixth(bool fromTrash)
+    {
+        Note note = AddPinned("Use tabs in shaders");
+        MemoryView view = View();
+        view.Activate();
+        view.Open(note.Id);
+        view.Do(fromTrash ? MemoryActions.Delete : MemoryActions.Archive);
+        PinFive();
+        view.Refresh();
+        if (fromTrash) view.SetFilter(MemoryFilter.Trash);
+        view.Open(note.Id, fromTrash);
+
+        view.Do(fromTrash ? MemoryActions.RestoreFromTrash : MemoryActions.Restore);
+
+        Note back = _store.Read(note.Id);
+        Assert.AreEqual(NoteStatus.Active, back.Status, "the note is back");
+        Assert.IsFalse(back.Pinned, "five notes are pinned already");
+        Assert.AreEqual(5, MemoryListModel.Counts(view.Snapshot).Pinned);
+        StringAssert.EndsWith("It came back unpinned, because 5 notes are pinned already.", view.StatusText, "the tab says so");
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Pin_ANoteThatComesBackKeepsItsPinWhileThereIsRoom(bool fromTrash)
+    {
+        Note note = AddPinned("Use tabs in shaders");
+        MemoryView view = View();
+        view.Activate();
+        view.Open(note.Id);
+        view.Do(fromTrash ? MemoryActions.Delete : MemoryActions.Archive);
+        if (fromTrash) view.Open(note.Id, true);
+
+        view.Do(fromTrash ? MemoryActions.RestoreFromTrash : MemoryActions.Restore);
+
+        Assert.IsTrue(_store.Read(note.Id).Pinned, "nothing is changed that need not be");
+        Assert.AreEqual(fromTrash ? MemoryTexts.TrashRestoredDone : MemoryTexts.RestoredDone, view.StatusText);
     }
 
     // ---- note text is shown as it was written -----------------------------------------------------------------------
@@ -774,6 +903,80 @@ public class MemoryViewTests
         Assert.AreEqual("Typed by the user", _store.Read(note.Id).Title);
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Edit_ANoteDeletedMeanwhileIsKeptAsANewNote(bool pinned)
+    {
+        Note note = pinned ? AddPinned("Use tabs in shaders") : Add("Use tabs in shaders");
+        Add("Name prefabs after their room");
+        MemoryView view = View();
+        view.Activate();
+        view.Open(note.Id);
+        view.Do(MemoryActions.Edit);
+        view.FillForm(new MemoryEdit { Title = "Typed by the user", When = "", Body = "Four wide.", Type = NoteTypes.Plain, Tags = "", Triggers = "", AppliesTo = "" });
+        Assert.IsTrue(_store.Delete(note.Id, "user"), "a second Editor deletes the note");
+
+        view.Do(MemoryActions.Save);
+        Assert.IsTrue(view.Editing, "the form stays open");
+        string said = "This note was deleted while you were writing. Your text is still here. Save again to keep it as a new note." + (pinned ? " The new note is not pinned." : "");
+        Assert.AreEqual(said, TextOf(view, "form-problem"));
+        Assert.AreEqual(MemoryTexts.NewNoteTitle, TextOf(view, "form-title"));
+        Assert.AreEqual("Typed by the user", view.Q<TextField>("f-title").value, "what was typed is still there");
+
+        view.Do(MemoryActions.Save);
+        Assert.IsFalse(view.Editing, "saving again works");
+        Assert.AreNotEqual(note.Id, view.OpenId);
+        Assert.AreEqual("Typed by the user", _store.Read(view.OpenId).Title);
+        Assert.IsFalse(_store.Read(view.OpenId).Pinned);
+        Assert.AreEqual(1, _store.Trash().Count, "the deleted note stays in the trash");
+    }
+
+    [Test]
+    public void Edit_AFailedLookAtTheMemoryKeepsTheListAndTheForm()
+    {
+        Add("Use tabs in shaders");
+        MemoryView view = View();
+        view.Activate();
+        view.Do(MemoryActions.New);
+        view.FillForm(new MemoryEdit { Title = "Typed by the user", When = "", Body = "Not saved yet.", Type = NoteTypes.Plain, Tags = "", Triggers = "", AppliesTo = "" });
+        Func<MemoryStore> store = _ports.Store;
+
+        _ports.Store = () => { throw new IOException("The folder could not be read. Try again in a moment."); };
+        view.Refresh();
+        Assert.IsTrue(view.Editing, "the form stays open");
+        Assert.AreEqual("Typed by the user", view.Q<TextField>("f-title").value, "what was typed is still there");
+        Assert.AreEqual(1, view.Rows.Count, "the list stays");
+        Assert.AreEqual("The folder could not be read. Try again in a moment.", view.StatusText);
+
+        _ports.Store = () => { throw new InvalidOperationException("Something inside."); };
+        view.Refresh();
+        Assert.IsTrue(view.Editing);
+        Assert.AreEqual("The memory could not be read just now. Agen-Link tries again in a moment.", view.StatusText, "an unknown error is not shown");
+
+        _ports.Store = store;
+        view.Refresh();
+        Assert.AreEqual("", view.StatusText, "the sentence goes away with the trouble");
+        view.Do(MemoryActions.Save);
+        Assert.IsFalse(view.Editing);
+        Assert.AreEqual(2, _store.Entries().Count, "the typed note was saved");
+    }
+
+    [Test]
+    public void Edit_AFormThatMustCloseSaysSo()
+    {
+        Add("Use tabs in shaders");
+        MemoryView view = View();
+        view.Activate();
+        view.Do(MemoryActions.New);
+
+        _on = false;   // the memory is switched off in Settings
+        view.Refresh();
+
+        Assert.IsFalse(view.Editing);
+        AssertScreen(view, MemoryScreen.Off);
+        Assert.AreEqual("The form was closed, because the memory is not open any more. Your text was not saved.", view.StatusText);
+    }
+
     // ---- the screens ------------------------------------------------------------------------------------------------
 
     [Test]
@@ -962,6 +1165,57 @@ public class MemoryViewTests
         _file = null;   // the user closed the file window
         view.Do(MemoryActions.RestoreBackup);
         Assert.AreEqual(1, _told.Count, "no file, no restore");
+    }
+
+    [Test]
+    public void RestoreBackup_ALockedMemoryIsSetAsideOnlyForABackupThatOpens()
+    {
+        MemoryBackup.IterationsForTests = 1000;
+        Note note = Add("Use tabs in shaders");
+        _file = Path.Combine(_root, "backup." + MemoryListModel.BackupExtension);
+        MemoryBackup.Write(_store, _file, "a long enough passphrase");
+        _store.Dispose();
+        File.Delete(Path.Combine(_folder, "keyring.alk"));
+        _store = new MemoryStore(_folder, new StandInProtector(), () => _now);
+        MemoryView view = View();
+        view.Activate();
+        AssertScreen(view, MemoryScreen.Locked);
+
+        _pass = "not the passphrase of it";
+        view.Do(MemoryActions.RestoreBackup);
+        Assert.AreEqual(MemoryBackup.WrongOrDamaged, view.StatusText);
+        Assert.AreEqual(StoreState.Locked, _store.State, "a mistyped passphrase changes nothing");
+        Assert.AreEqual(0, Directory.GetDirectories(_root, "memory.locked-*").Length, "the locked folder keeps its name");
+
+        _pass = "a long enough passphrase";
+        view.Do(MemoryActions.RestoreBackup);
+        Assert.IsNotNull(_store.Read(note.Id), "the note is back");
+        Assert.AreEqual(1, Directory.GetDirectories(_root, "memory.locked-*").Length, "the locked notes are kept");
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void RestoreBackup_AFailureAfterTheNewMemoryWasStartedSaysThatItWas(bool known)
+    {
+        MemoryBackup.IterationsForTests = 1000;
+        Add("Use tabs in shaders");
+        _file = Path.Combine(_root, "backup." + MemoryListModel.BackupExtension);
+        _pass = "a long enough passphrase";
+        MemoryBackup.Write(_store, _file, _pass);
+        _store.Dispose();
+        File.Delete(Path.Combine(_folder, "keyring.alk"));
+        _store = new MemoryStore(_folder, new StandInProtector(), () => _now);
+        MemoryView view = View();
+        view.Activate();
+        _ports.RestoreFile = (store, path, passphrase, own) =>
+        {
+            if (known) throw new MemoryBackupException(MemoryBackup.DoesNotFit);
+            throw new InvalidOperationException("Something inside.");
+        };
+
+        view.Do(MemoryActions.RestoreBackup);
+
+        Assert.AreEqual(MemoryTexts.StartedNew + " " + (known ? MemoryBackup.DoesNotFit : "The backup could not be restored."), view.StatusText);
     }
 
     [TestCase(false)]

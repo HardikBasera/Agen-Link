@@ -46,6 +46,8 @@ namespace AgenLink.UserMemory
         public Func<bool, MemoryLimits, PassphraseAnswer> AskPassphrase = (twice, limits) => null;
         /// <summary>The memory, the backup file, its passphrase, and whether the user calls it their own backup. Any thread.</summary>
         public Func<MemoryStore, string, string, bool, RestoredCounts> RestoreFile = RestoreFromFile;
+        /// <summary>Opens a backup without changing anything, and throws its plain sentence when it does not open. Any thread.</summary>
+        public Action<string, string> TryBackup = (path, passphrase) => MemoryBackup.OpenBackup(MemoryFiles.ReadShared(path), passphrase);
         public Action<string> Reveal = path => { };
         public Action<string> Copy = text => { };
         public Action OpenSettings = () => { };
@@ -175,6 +177,8 @@ namespace AgenLink.UserMemory
         private string _query = "", _mode = "learn", _drawn;
         private string _cursorId, _openId;
         private bool _openInTrash, _reading;
+        private string _readProblem;   // why the open note could not be read; it is tried again at the next look
+        private string _trouble;       // what the status line says about a look at the memory that failed
         private Note _note, _earlier, _editing;
         private IReadOnlyList<HistoryItem> _versions;
         private TextField _fTitle, _fWhen, _fBody, _fTags, _fTriggers, _fApplies;
@@ -326,23 +330,44 @@ namespace AgenLink.UserMemory
             ports.Background(() =>
             {
                 MemorySnapshot snapshot;
+                string trouble = null;
                 try
                 {
                     snapshot = Load(ports, project, appData, now, before, readTrash);
                 }
                 catch (Exception e)
                 {
-                    snapshot = new MemorySnapshot { State = "Unavailable", StateDetail = Sentence(e) };
+                    trouble = StoreSentence(e);
+                    if (trouble == MemoryTexts.Problem) trouble = MemoryTexts.ReadTrouble;
+                    snapshot = new MemorySnapshot { State = "Unavailable", StateDetail = trouble };
                 }
                 ports.ToMain(() =>
                 {
                     _loading = false;
-                    Apply(snapshot);
+                    if (trouble != null) _trashStale = true;
+                    if (trouble != null && IsKnown(_snapshot))
+                    {
+                        // One look that failed says nothing about the memory: the list and a half-typed form stay.
+                        _trouble = trouble;
+                        Say(trouble, true);
+                    }
+                    else
+                    {
+                        if (_trouble != null && _status.text == _trouble) Say("", false);
+                        _trouble = null;
+                        Apply(snapshot);
+                    }
                     if (!_again) return;
                     _again = false;
                     Refresh();
                 });
             });
+        }
+
+        /// <summary>True for a state the store itself reported.</summary>
+        private static bool IsKnown(MemorySnapshot snapshot)
+        {
+            return snapshot != null && snapshot.SwitchedOn && !string.IsNullOrEmpty(snapshot.State) && snapshot.State != "Unavailable";
         }
 
         /// <summary>Draws a given state of the memory, as a look at the store would. For tests of the screens.</summary>
@@ -380,6 +405,7 @@ namespace AgenLink.UserMemory
             _note = null;
             _earlier = null;
             _versions = null;
+            _readProblem = null;
             EnableInClassList("mem-open", true);
             Highlight();
             if (inTrash)
@@ -390,12 +416,20 @@ namespace AgenLink.UserMemory
             }
             _reading = true;
             DrawDetail();
+            ReadOpenNote();
+        }
+
+        private void ReadOpenNote()
+        {
+            string id = _openId;
+            _reading = true;
             int stamp = ++_readStamp;
             MemoryPorts ports = _ports;
             ports.Background(() =>
             {
                 Note note = null;
                 IReadOnlyList<HistoryItem> versions = null;
+                string problem = null;
                 try
                 {
                     MemoryStore store = ports.Store();
@@ -405,9 +439,11 @@ namespace AgenLink.UserMemory
                         if (note != null) versions = store.History(id);
                     }
                 }
-                catch (Exception)
+                catch (Exception e)
                 {
                     note = null;
+                    problem = StoreSentence(e);
+                    if (problem == MemoryTexts.Problem) problem = MemoryTexts.ReadTrouble;
                 }
                 ports.ToMain(() =>
                 {
@@ -415,6 +451,7 @@ namespace AgenLink.UserMemory
                     _reading = false;
                     _note = note;
                     _versions = versions;
+                    _readProblem = problem;
                     if (_editing == null) DrawDetail();
                 });
             });
@@ -443,7 +480,7 @@ namespace AgenLink.UserMemory
                     if (_openId != id || _editing != null) return;
                     if (old == null)
                     {
-                        Say(MemoryTexts.NoteGone, true);
+                        Say(MemoryTexts.VersionNotOpened, true);
                         return;
                     }
                     _earlier = old;
@@ -572,9 +609,36 @@ namespace AgenLink.UserMemory
         {
             _snapshot = snapshot;
             string signature = MemoryListModel.Signature(snapshot) + "|" + _mode + "|" + (_lastBackup.HasValue ? _lastBackup.Value.Ticks : 0L) + "|" + SafeDay();
-            if (signature == _drawn) return;
-            _drawn = signature;
-            Draw();
+            if (signature != _drawn)
+            {
+                _drawn = signature;
+                Draw();
+            }
+            RetryOpenNote();
+        }
+
+        /// <summary>
+        /// The open note could not be read, because its file was in use for example. While the note is still listed it is
+        /// read again at every look, without a word and without moving the mark.
+        /// </summary>
+        private void RetryOpenNote()
+        {
+            if (_readProblem == null || _reading || _openInTrash || _openId == null || _editing != null || !IsKnown(_snapshot)) return;
+            if (EntryOf(_openId) != null)
+            {
+                ReadOpenNote();
+                return;
+            }
+            _readProblem = null;
+            DrawDetail();
+        }
+
+        private IndexEntry EntryOf(string id)
+        {
+            if (_snapshot != null && _snapshot.Entries != null)
+                foreach (IndexEntry entry in _snapshot.Entries)
+                    if (entry != null && entry.Id == id) return entry;
+            return null;
         }
 
         /// <summary>The user's day, so that "today" turns into "yesterday" after midnight.</summary>
@@ -628,7 +692,11 @@ namespace AgenLink.UserMemory
             MemoryScreen screen = MemoryListModel.ScreenOf(_snapshot);
             bool notes = screen == MemoryScreen.Notes;
             bool open = notes || screen == MemoryScreen.Empty;
-            if (!open) _editing = null;                 // the memory went away under the form
+            if (!open && screen != MemoryScreen.Loading && _editing != null)
+            {
+                _editing = null;                        // the memory went away under the form
+                Say(MemoryTexts.FormClosed, true);
+            }
             bool form = _editing != null;
 
             Show(_head, notes);
@@ -800,9 +868,7 @@ namespace AgenLink.UserMemory
         private void FollowOpenNote()
         {
             if (_openId == null || _openInTrash || _note == null || _snapshot == null || _snapshot.Entries == null) return;
-            IndexEntry found = null;
-            foreach (IndexEntry entry in _snapshot.Entries)
-                if (entry != null && entry.Id == _openId) found = entry;
+            IndexEntry found = EntryOf(_openId);
             if (found == null)
             {
                 _note = null;
@@ -848,7 +914,7 @@ namespace AgenLink.UserMemory
             _detail.Add(back);
             if (detail == null)
             {
-                Label gone = Text(_reading ? MemoryTexts.Loading : MemoryTexts.NoteGone, "hint mem-none wrap");
+                Label gone = Text(_readProblem ?? (_reading ? MemoryTexts.Loading : MemoryTexts.NoteGone), "hint mem-none wrap");
                 gone.name = "note-gone";
                 _detail.Add(gone);
                 return;
@@ -1020,7 +1086,8 @@ namespace AgenLink.UserMemory
             _detail.Add(_typeRow);
             SetType(edit.Type);
             _fTags = Field("f-tags", MemoryTexts.LabelTags, MemoryTexts.HintTags, edit.Tags, false);
-            _fTriggers = Field("f-triggers", MemoryTexts.LabelTriggers, MemoryTexts.HintTriggers, edit.Triggers, false);
+            _fTriggers = Field("f-triggers", MemoryTexts.LabelTriggers, MemoryTexts.HintTriggers, edit.Triggers, true);
+            _fTriggers.AddToClassList("mem-lines");
             _fApplies = Field("f-applies", MemoryTexts.LabelAppliesTo, MemoryTexts.HintAppliesTo, edit.AppliesTo, false);
             _formProblem = Text("", "notice bad wrap");
             _formProblem.name = "form-problem";
@@ -1097,15 +1164,21 @@ namespace AgenLink.UserMemory
                 catch (MemoryConflictException)
                 {
                     // Someone changed the note meanwhile. The typed text stays; saving again puts it on top of the
-                    // other change, which the store keeps as an earlier version.
+                    // other change, which the store keeps as an earlier version. A note that was deleted meanwhile
+                    // cannot be saved any more, so the form goes on as a new note.
                     Note fresh = store.Read(original.Id);
+                    bool deleted = fresh == null;
+                    if (deleted) fresh = MemoryListModel.AsNewNote(original);
+                    string said = !deleted ? MemoryTexts.Conflict : original.Pinned ? MemoryTexts.DeletedMeanwhile + " " + MemoryTexts.NewNoteNotPinned : MemoryTexts.DeletedMeanwhile;
                     return new Outcome
                     {
-                        Said = MemoryTexts.Conflict, Bad = true,
+                        Said = said, Bad = true,
                         Then = () =>
                         {
-                            if (fresh != null && _editing == original) _editing = fresh;
-                            FormProblem(MemoryTexts.Conflict);
+                            if (_editing != original) return;
+                            _editing = fresh;
+                            if (deleted) _detail.Q<Label>("form-title").text = MemoryTexts.NewNoteTitle;
+                            FormProblem(said);
                         },
                     };
                 }
@@ -1196,6 +1269,7 @@ namespace AgenLink.UserMemory
             _earlier = null;
             _versions = null;
             _reading = false;
+            _readProblem = null;
             EnableInClassList("mem-open", false);
             Highlight();
             if (_editing == null) DrawDetail();
@@ -1280,6 +1354,7 @@ namespace AgenLink.UserMemory
         {
             string id = _openId;
             if (id == null || _openInTrash) return;
+            MemoryLimits limits = Limits;
             Run(store =>
             {
                 Note note = store.Read(id);
@@ -1288,14 +1363,29 @@ namespace AgenLink.UserMemory
                 MemoryEditResult back = MemoryListModel.BringBack(note);
                 if (!back.Ok) return new Outcome { Said = back.Problem, Bad = true };
                 string said = MemoryListModel.RestoredText(note);
+                if (note.Pinned && MemoryListModel.NoRoomForPin(store.Entries(), id, limits))
+                {
+                    note.Status = MemoryListModel.RestoredStatus(note);
+                    note.Pinned = false;
+                    store.Save(note, Actor, note.Rev, false);
+                    return new Outcome { Said = said + " " + MemoryListModel.CameBackUnpinned(limits), Then = () => Open(id) };
+                }
                 return store.SetStatus(id, MemoryListModel.RestoredStatus(note), Actor) ? new Outcome { Said = said, Then = () => Open(id) } : Gone();
             });
+        }
+
+        private string TitleOf(string id)
+        {
+            IndexEntry entry = EntryOf(id);
+            if (entry != null) return entry.Title;
+            MemoryTrashEntry item = MemoryListModel.TrashEntry(_snapshot, id);
+            return item == null ? "" : item.Title;
         }
 
         private void Delete(string id)
         {
             if (id == null || !MemoryListModel.Writable(_snapshot)) return;
-            if (!_ports.Confirm(MemoryTexts.DeleteTitle, MemoryListModel.DeleteQuestion(Limits), MemoryActions.Label(MemoryActions.Delete), MemoryActions.Label(MemoryActions.Cancel))) return;
+            if (!_ports.Confirm(MemoryTexts.DeleteTitle, MemoryListModel.DeleteQuestion(Limits, TitleOf(id)), MemoryActions.Label(MemoryActions.Delete), MemoryActions.Label(MemoryActions.Cancel))) return;
             Run(store => store.Delete(id, Actor) ? new Outcome { Said = MemoryTexts.DeletedDone, Then = () => { if (_openId == id) CloseNote(); } } : Gone());
         }
 
@@ -1303,13 +1393,43 @@ namespace AgenLink.UserMemory
         {
             string id = _openId;
             if (id == null || !_openInTrash) return;
-            Run(store => store.RestoreFromTrash(id, Actor) ? new Outcome { Said = MemoryTexts.TrashRestoredDone, Then = CloseNote } : Gone());
+            MemoryLimits limits = Limits;
+            Run(store =>
+            {
+                if (!store.RestoreFromTrash(id, Actor)) return Gone();
+                string about = AfterTrash(store, id, limits);
+                return new Outcome { Said = MemoryTexts.TrashRestoredDone + (about.Length > 0 ? " " + about : ""), Then = CloseNote };
+            });
+        }
+
+        /// <summary>
+        /// The trash does not say which notes are pinned, so this looks at the note once it is back and takes the pin
+        /// away when there is no room for it. Gives what the tab has to add. Whatever fails here, the note is back.
+        /// </summary>
+        private static string AfterTrash(MemoryStore store, string id, MemoryLimits limits)
+        {
+            bool tooMany = false;
+            try
+            {
+                foreach (IndexEntry entry in store.Entries())
+                    if (entry.Id == id) tooMany = entry.Pinned && entry.Status != NoteStatus.Archived && MemoryListModel.NoRoomForPin(store.Entries(), id, limits);
+                if (!tooMany) return "";
+                Note note = store.Read(id);
+                if (note == null || !note.Pinned) return "";
+                note.Pinned = false;
+                store.Save(note, Actor, note.Rev, false);
+                return MemoryListModel.CameBackUnpinned(limits);
+            }
+            catch (Exception)
+            {
+                return tooMany ? MemoryListModel.TooManyPinned(limits) : "";
+            }
         }
 
         private void DeleteForever(string id)
         {
             if (id == null || !MemoryListModel.Writable(_snapshot)) return;
-            if (!_ports.Confirm(MemoryTexts.DeleteForeverTitle, MemoryTexts.DeleteForeverQuestion, MemoryActions.Label(MemoryActions.DeleteForever), MemoryActions.Label(MemoryActions.Cancel))) return;
+            if (!_ports.Confirm(MemoryTexts.DeleteForeverTitle, MemoryListModel.DeleteForeverQuestion(TitleOf(id)), MemoryActions.Label(MemoryActions.DeleteForever), MemoryActions.Label(MemoryActions.Cancel))) return;
             Run(store =>
             {
                 try
@@ -1413,8 +1533,22 @@ namespace AgenLink.UserMemory
             MemoryPorts ports = _ports;
             Run(store =>
             {
-                if (locked && store.State == StoreState.Locked) store.StartNew();
-                RestoredCounts done = ports.RestoreFile(store, path, answer.Passphrase, answer.OwnBackup);
+                bool started = locked && store.State == StoreState.Locked;
+                if (started)
+                {
+                    ports.TryBackup(path, answer.Passphrase);   // a wrong file or passphrase ends here, with nothing changed
+                    store.StartNew();
+                }
+                RestoredCounts done;
+                try
+                {
+                    done = ports.RestoreFile(store, path, answer.Passphrase, answer.OwnBackup);
+                }
+                catch (Exception e) when (started)
+                {
+                    string why = Sentence(e);
+                    return new Outcome { Said = MemoryTexts.StartedNew + " " + (why == MemoryTexts.Problem ? MemoryTexts.BackupNotRestored : why), Bad = true };
+                }
                 string said = MemoryListModel.RestoreDone(done.Added, done.Updated, done.Skipped, done.Refused, done.Unconfirmed, done.SetAside);
                 return new Outcome { Said = said, Then = () => ports.Tell(MemoryTexts.RestoreTitle, said) };
             });
@@ -1488,9 +1622,11 @@ namespace AgenLink.UserMemory
                     break;
                 case KeyCode.Delete:
                     if (inSearch) break;
-                    string id = _cursorId ?? _openId;
+                    // The marked note only while it is listed; otherwise the open one, which is on screen too.
+                    MemoryRow marked = _rows.Find(row => row.Id == _cursorId);
+                    string id = marked == null ? _openId : marked.Id;
                     if (id == null) break;
-                    if (_filter == MemoryFilter.Trash) DeleteForever(id);
+                    if (marked == null ? _openInTrash : marked.InTrash) DeleteForever(id);
                     else Delete(id);
                     Swallow(e);
                     break;

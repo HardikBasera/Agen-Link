@@ -994,6 +994,31 @@ public class MemoryListModelTests
         Assert.AreEqual("You can pin at most 2 notes. Unpin one first.", MemoryListModel.PinProblem(full, Id("fr")));
     }
 
+    [Test]
+    public void NoRoomForPin_CountsTheOtherPinnedNotesTheAiIsToldAbout()
+    {
+        var entries = new List<IndexEntry>();
+        for (int i = 0; i < 5; i++) entries.Add(E("p" + L(i), "Pinned rule " + i, pinned: true));
+        Assert.IsTrue(MemoryListModel.NoRoomForPin(entries, Id("bk"), new MemoryLimits()));
+        Assert.IsFalse(MemoryListModel.NoRoomForPin(entries, entries[0].Id, new MemoryLimits()), "the note itself does not count");
+        entries[0].Status = NoteStatus.Archived;
+        Assert.IsFalse(MemoryListModel.NoRoomForPin(entries, Id("bk"), new MemoryLimits()), "an archived note takes no room");
+        Assert.IsFalse(MemoryListModel.NoRoomForPin(null, Id("bk"), null));
+    }
+
+    [Test]
+    public void AsNewNote_KeepsTheNoteButNeitherItsIdNorItsPin()
+    {
+        Note note = N("mk", "Smooth the camera");
+        note.Pinned = true;
+        Note fresh = MemoryListModel.AsNewNote(note);
+        Assert.IsNull(fresh.Id);
+        Assert.IsFalse(fresh.Pinned);
+        Assert.AreEqual(note.Title, fresh.Title);
+        Assert.IsTrue(note.Pinned && note.Id != null, "the note that was given is not changed");
+        Assert.IsTrue(MemoryListModel.Prepare(fresh, MemoryEdit.From(note), Now).Ok);
+    }
+
     // ---- the footer --------------------------------------------------------------------------------------------------
 
     [Test]
@@ -1140,7 +1165,7 @@ public class MemoryListModelTests
         var edit = new MemoryEdit
         {
             Title = "  Qualify   Debug\u200B in mixed files ", When = "CS0104", Body = "Line one.\r\n\r\n\r\n\r\nLine two.", Type = NoteTypes.Style,
-            Tags = "Scripting, Level Design, 123", Triggers = "CS0104, ambiguous reference", AppliesTo = "URP unity6",
+            Tags = "Scripting, Level Design, 123", Triggers = "CS0104\n ambiguous reference \r\n", AppliesTo = "URP unity6",
         };
 
         MemoryEditResult result = MemoryListModel.Prepare(original, edit);
@@ -1170,6 +1195,30 @@ public class MemoryListModelTests
         Assert.AreEqual("SpaceGame", note.OriginLabel);
         Assert.AreEqual(7, (int)note.Extra["fromTheFuture"], "fields of a newer version travel along");
         Assert.AreEqual(SecretScrubber.Version, note.Scrub);
+    }
+
+    [Test]
+    public void Prepare_AnUntouchedFormChangesNoList()
+    {
+        Note original = N("mk", "Smooth the camera");
+        original.Tags = new List<string> { "scripting", "a, b; c" };
+        original.Triggers = new List<string> { "Lerp(Vector3, Vector3, float)", "Dictionary<string, int>", "error; expected" };
+        original.Scope = new List<string> { "unity6", "two words" };
+        MemoryEdit edit = MemoryEdit.From(original);
+        Assert.AreEqual("Lerp(Vector3, Vector3, float)\nDictionary<string, int>\nerror; expected", edit.Triggers, "one trigger on each line");
+
+        MemoryEditResult result = MemoryListModel.Prepare(original, edit);
+        Assert.IsTrue(result.Ok, result.Problem);
+        Note untouched = original.Clone();
+        Assert.IsTrue(NoteRules.Normalize(untouched).Ok);
+        CollectionAssert.AreEqual(original.Triggers, result.Note.Triggers, "a trigger with commas stays one trigger");
+        CollectionAssert.AreEqual(untouched.Tags, result.Note.Tags);
+        CollectionAssert.AreEqual(untouched.Scope, result.Note.Scope);
+        CollectionAssert.AreEqual(new[] { "scripting", "a, b; c" }, original.Tags, "the note that was opened is not changed");
+
+        edit.Triggers += "\nCS0104";
+        CollectionAssert.AreEqual(new[] { "Lerp(Vector3, Vector3, float)", "Dictionary<string, int>", "error; expected", "CS0104" },
+            MemoryListModel.Prepare(original, edit).Note.Triggers, "adding one trigger leaves the others whole");
     }
 
     [Test]
@@ -1481,7 +1530,9 @@ public class MemoryListModelTests
             Assert.IsTrue(text.IndexOf("start of every session", StringComparison.OrdinalIgnoreCase) < 0, "a pinned note is not told at the start of every session: " + text);
         StringAssert.Contains("30 days", MemoryActions.Tooltip(MemoryActions.Delete, new MemoryLimits()));
         StringAssert.Contains("7 days", MemoryActions.Tooltip(MemoryActions.Delete, new MemoryLimits { TrashDays = 7 }));
-        StringAssert.Contains("30 days", MemoryListModel.DeleteQuestion(new MemoryLimits()));
+        Assert.AreEqual("\"Use tabs\" goes to the trash. It stays there for 30 days and can be restored.", MemoryListModel.DeleteQuestion(new MemoryLimits(), "Use tabs"));
+        Assert.AreEqual("The note goes to the trash. It stays there for 30 days and can be restored.", MemoryListModel.DeleteQuestion(new MemoryLimits(), ""));
+        Assert.AreEqual("\"Use tabs\" is removed for good. This cannot be undone.", MemoryListModel.DeleteForeverQuestion("Use tabs"));
     }
 
     /// <summary>Everything the tab can say, so that one test can read all of it.</summary>
@@ -1545,7 +1596,10 @@ public class MemoryListModelTests
         said.Add(MemoryListModel.BackupDone(3, 2000));
         said.Add(MemoryListModel.RestoreDone(1, 2, 3, 4));
         said.Add(MemoryListModel.ExportDone(3));
-        said.Add(MemoryListModel.DeleteQuestion(limits));
+        said.Add(MemoryListModel.DeleteQuestion(limits, "A note"));
+        said.Add(MemoryListModel.DeleteForeverQuestion("A note"));
+        said.Add(MemoryListModel.CameBackUnpinned(limits));
+        said.Add(MemoryListModel.TooManyPinned(limits));
         said.Add(MemoryListModel.BackupIntro(limits));
         said.Add(MemoryListModel.PassphraseProblem("a", "b", true, limits) ?? "");
         return said;

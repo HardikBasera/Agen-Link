@@ -361,6 +361,43 @@ public class TokenizerTests
         Assert.AreEqual(2, counts["beta"]);
     }
 
+    /// <summary>
+    /// A word can be as long as whoever wrote the text wants. A stack overflow cannot be caught and would end the whole
+    /// Editor, so no step may go deeper with a longer word. The time must not grow with the square of the length either.
+    /// </summary>
+    [TestCase("y", "")]
+    [TestCase("y", "ing")]
+    [TestCase("xy", "ed")]
+    [TestCase("y", "e")]
+    [TestCase("_y", "s")]
+    [TestCase("1.", "2")]
+    [TestCase("(1,", "2")]
+    [TestCase("a.", "b")]
+    [TestCase("a/", "b")]
+    [TestCase("1_", "2")]
+    [TestCase("aB", "s")]
+    public void Tokens_AVeryLongWordIsHarmless(string unit, string ending)
+    {
+        var word = new System.Text.StringBuilder(200010);
+        while (word.Length < 200000) word.Append(unit);
+        word.Append(ending);
+        string text = word.ToString();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Assert.DoesNotThrow(() => Tokenizer.Tokens(text));
+        Assert.DoesNotThrow(() => Tokenizer.Words(text));
+        Assert.Less(clock.ElapsedMilliseconds, 2000);
+    }
+
+    [Test]
+    public void Tokens_AWordOverSixtyFourLettersIsKeptAsItIs()
+    {
+        string most = new string('b', 60) + "ings", more = new string('b', 61) + "ings";
+        Assert.AreEqual(64, most.Length);
+        Assert.AreNotEqual(most, Tokenizer.Tokens(most)[0], "64 letters: the plural goes");
+        CollectionAssert.AreEqual(new[] { more }, Tokenizer.Tokens(more), "65 letters: no word of any language");
+        CollectionAssert.AreEqual(new[] { new string('y', 65) }, Tokenizer.Tokens(new string('y', 65)));
+    }
+
     [Test]
     public void TermCounts_DefaultLimitIsTwoHundred_AndNothingForNothing()
     {

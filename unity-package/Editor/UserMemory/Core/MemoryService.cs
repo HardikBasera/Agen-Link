@@ -127,7 +127,6 @@ namespace AgenLink.UserMemory
         internal const string GoOn = " Go on without it.";
         internal const string NotElsewhere = " Do not save it anywhere else; tell the user.";
         internal const string StandingStart = "Always for this user:";
-        internal const string MoreStanding = "More: agen_recall with type style.";
         internal const string ApprovedByUser = "The user approved this note. Save the new version as a new note; the user decides which one stays.";
         internal const string StaysUnconfirmed = " It stays unconfirmed until the user approves it in the Memory tab.";
         /// <summary>How many AI sessions are remembered, how many standing rules ride on a first lookup and in how many characters, and how many recalled ids are kept.</summary>
@@ -147,7 +146,7 @@ namespace AgenLink.UserMemory
         internal const string NeedsTitle = "A note needs a title.";
         internal const string NeedsId = "This action needs the id of a note, as shown in brackets.";
         internal const string NoSuchNote = "No note has that id.";
-        internal const string PinnedByUser = "Pinned notes are changed only by the user.";
+        internal const string AskTheUserToArchive = "The user approved this note. Ask the user to archive it in the Memory tab.";
         internal const string NewerNote = "This note was written by a newer Agen-Link. Update Agen-Link to change it.";
         internal const string ArchivedNote = "This note is archived. The user can bring it back in the Memory tab.";
         internal const string AlreadyCounted = "That was already counted for this session.";
@@ -158,7 +157,14 @@ namespace AgenLink.UserMemory
         private readonly Func<MemoryContext> _context;
         private readonly Func<DateTime> _clock;
 
-        /// <summary>For tests only: runs after a rating has read its note and before it writes, where another window could change the note.</summary>
+        /// <summary>
+        /// Held from the check whether a note exists already until the new one is written, so that two callers with the
+        /// same note at the same moment do not both save it. Always taken before the locks of the store and _gate.
+        /// It covers this Editor; a second open Editor has its own.
+        /// </summary>
+        private readonly object _saving = new object();
+
+        /// <summary>For tests only: runs after a call has read what it decides on and before it writes, where another caller or window could come in between.</summary>
         internal Action BetweenReadAndWrite;
 
         private readonly object _gate = new object();
@@ -220,10 +226,16 @@ namespace AgenLink.UserMemory
             public int Chars, Writes, Pending;
             /// <summary>This session's first lookup that worked is over.</summary>
             public bool Looked;
-            /// <summary>The standing rules went out with a lookup. From then on memory_pinned gives nothing.</summary>
+            /// <summary>The first answer had no room for the standing rules, so the next one is still "the first".</summary>
+            public bool WasFull;
+            /// <summary>The standing rules went out with a lookup. From then on memory_pinned gives only pinned rules not told yet.</summary>
             public bool Told;
-            /// <summary>The ids of the pinned rules that went out through memory_pinned.</summary>
+            /// <summary>The block went out, but not with every pinned rule. The next lookup brings the rest.</summary>
+            public bool PinnedLeft;
+            /// <summary>The ids of the pinned rules this session was really told: through the block, the prefix or memory_pinned.</summary>
             public readonly HashSet<string> Pinned = new HashSet<string>(StringComparer.Ordinal);
+            /// <summary>The ids of all standing rules the session has heard, and of the notes a list of one type has shown it. Such a list begins with the others.</summary>
+            public readonly HashSet<string> Heard = new HashSet<string>(StringComparer.Ordinal);
         }
 
         /// <summary>Guarded by _gate. At most <see cref="MaxSessions"/>: a caller that invents session names cannot make it grow.</summary>
@@ -296,7 +308,8 @@ namespace AgenLink.UserMemory
 
         /// <summary>
         /// Notes for the AI. With ids: those notes in full. With a question: one line per note that answers it, or the
-        /// note itself when there is exactly one. With neither: three lines about what the memory holds.
+        /// note itself when there is exactly one. With only a type: one line per note of that type. With none of them:
+        /// three lines about what the memory holds.
         /// The question is used for the search and then forgotten: it is never stored or logged.
         /// </summary>
         public ServiceReply Recall(RecallRequest request)
@@ -317,20 +330,6 @@ namespace AgenLink.UserMemory
                 if (CountShowable(entries) == 0) return Say(reply, true, NoNotesYet);
 
                 string actor = Actor(context);
-                string prefix = "";
-                // The notes this answer shows already. The standing rules below do not name them a second time.
-                var shown = new HashSet<string>(StringComparer.Ordinal);
-                if (request.IncludePinned)
-                {
-                    var ruleIds = new List<string>();
-                    List<string> rules = PinnedTitles(entries, actor, ruleIds);
-                    if (rules.Count > 0)
-                    {
-                        prefix = PinnedStart + "\n- " + string.Join("\n- ", rules.ToArray()) + "\n\n";
-                        shown.UnionWith(ruleIds);
-                    }
-                }
-                int room = MaxResultChars - prefix.Length;
                 // The larger of what the caller says it has read and what this service gave it: a caller that says
                 // nothing, or gives no session name, still has a budget.
                 Session session = SessionFor(SessionOf(request.Session));
@@ -339,37 +338,66 @@ namespace AgenLink.UserMemory
                 bool budgetLeft = used < MaxSessionChars;
 
                 Found found;
-                List<string> asked = CleanIds(request.Ids);
-                if (asked != null) found = ByIds(asked, entries, actor, budgetLeft, room);
-                else if (!string.IsNullOrWhiteSpace(request.Query)) found = ByQuery(request, context, entries, actor, budgetLeft, room);
-                else found = Overview(entries);
-
-                string text = prefix + found.Text;
-                bool fromMemory = found.FromMemory || prefix.Length > 0;
-                if (found.Ok)
+                string text;
+                bool fromMemory;
+                // Held for the whole lookup: which rules this session has heard decides how much room the result gets.
+                lock (session)
                 {
-                    shown.UnionWith(found.Ids);
-                    lock (session)
+                    // The notes this answer shows already. The standing rules below do not name them a second time.
+                    var shown = new HashSet<string>(StringComparer.Ordinal);
+                    string prefix = "";
+                    if (request.IncludePinned)
                     {
-                        // The standing rules ride on a session's first lookup and on no other. A session that says it
-                        // has read from the memory before is not at its first one: Unity reloaded the scripts since,
-                        // and this service is new.
-                        bool first = !session.Looked;
+                        var ruleIds = new List<string>();
+                        List<string> rules = PinnedTitles(entries, actor, ruleIds, session.Pinned, false);
+                        if (rules.Count > 0)
+                        {
+                            prefix = PinnedStart + "\n- " + string.Join("\n- ", rules.ToArray()) + "\n\n";
+                            shown.UnionWith(ruleIds);
+                        }
+                    }
+
+                    // The standing rules ride on a session's first lookup. A session that says it has read from the
+                    // memory before is not at its first one: Unity reloaded the scripts since, and this service is new.
+                    // Rules that had no room in that first answer ride on the next ones until all have arrived.
+                    bool first = !session.Looked && (request.SessionChars <= 0 || session.WasFull);
+                    bool rides = budgetLeft && (first || session.PinnedLeft);
+                    // The room for the pinned rules is taken before the result is fitted: a full result must not push out a rule.
+                    int room = MaxResultChars - prefix.Length - (rides ? RoomForPinned(entries, actor, shown, session.Pinned) : 0);
+
+                    List<string> asked = CleanIds(request.Ids);
+                    bool hasQuery = !string.IsNullOrWhiteSpace(request.Query), hasType = Word(request.Type).Length > 0;
+                    // Some AI programs fill a list they do not need with an empty text. That must not cancel the search.
+                    if (asked != null && asked.Count == 0 && (hasQuery || hasType)) asked = null;
+                    if (asked != null) found = ByIds(asked, entries, actor, budgetLeft, room);
+                    else if (hasQuery) found = ByQuery(request, context, entries, actor, budgetLeft, room);
+                    else if (hasType) found = ByType(request, entries, session, !(rides && first), actor, budgetLeft, room);
+                    else found = Overview(entries);
+
+                    text = prefix + Cut(found.Text, room);
+                    fromMemory = found.FromMemory || prefix.Length > 0;
+                    session.Pinned.UnionWith(shown); // what stands in the prefix has been told as a rule
+                    if (found.Ok)
+                    {
+                        shown.UnionWith(found.Ids);
                         session.Looked = true;
-                        if (first && budgetLeft && request.SessionChars <= 0)
+                        if (rides)
                         {
                             bool noRoom;
-                            string rules = Standing(entries, actor, shown, session.Pinned, MaxResultChars - text.Length - 2, out noRoom);
+                            string rules = Standing(entries, actor, shown, session, !first, MaxResultChars - text.Length - 2, out noRoom);
                             if (rules != null)
                             {
                                 text += "\n\n" + rules;
                                 fromMemory = true;
                                 session.Told = true;
                             }
-                            else if (noRoom)
+                            else if (noRoom && first)
                             {
                                 session.Looked = false;   // this answer was full: the next lookup carries them
+                                session.WasFull = true;
                             }
+                            // Also true when a pinned note was only part of the result: it was not told as a rule yet.
+                            session.PinnedLeft = PinnedTitles(entries, actor, null, session.Pinned, true).Count > 0;
                         }
                     }
                 }
@@ -395,17 +423,18 @@ namespace AgenLink.UserMemory
         /// The rules that hold for every task of this user, as one block of titles: the pinned notes, then the approved
         /// style notes, then the approved workflow notes, in each group the one that helped most first. A task seldom
         /// shares a word with the style note it needs, so no search finds these. Left out: what this answer shows
-        /// already (<paramref name="shown"/>) and the pinned rules the session was told before (<paramref name="told"/>).
-        /// At most 5 titles and 600 characters. Null when there is nothing to say; <paramref name="noRoom"/> tells
-        /// when there was something but no room for it.
+        /// already (<paramref name="shown"/>) and the pinned rules the <paramref name="session"/> was told before.
+        /// At most 5 titles and 600 characters; when more are left, the last line names a type that has them. Null when
+        /// there is nothing to say; <paramref name="noRoom"/> tells when there was something but no room for it. The ids of
+        /// the rules that stand in the block are kept with the session. With <paramref name="onlyPinned"/> it is a later answer that brings what was left.
         /// </summary>
-        private string Standing(IReadOnlyList<IndexEntry> entries, string actor, ICollection<string> shown, ICollection<string> told, int room, out bool noRoom)
+        private string Standing(IReadOnlyList<IndexEntry> entries, string actor, ICollection<string> shown, Session session, bool onlyPinned, int room, out bool noRoom)
         {
             noRoom = false;
             List<IndexEntry> all = PinnedEntries(entries);
             var styles = new List<IndexEntry>();
             var workflows = new List<IndexEntry>();
-            for (int e = 0; e < entries.Count; e++)
+            for (int e = 0; e < entries.Count && !onlyPinned; e++)
             {
                 IndexEntry entry = entries[e];
                 // Only what the user approved is a rule. What an AI saved waits in the Memory tab.
@@ -419,10 +448,11 @@ namespace AgenLink.UserMemory
             all.AddRange(workflows);
 
             var titles = new List<string>();
+            var rules = new List<IndexEntry>();
             bool more = false;
             foreach (IndexEntry entry in all)
             {
-                if (entry.Id == null || shown.Contains(entry.Id) || told.Contains(entry.Id)) continue;
+                if (entry.Id == null || shown.Contains(entry.Id) || session.Pinned.Contains(entry.Id)) continue;
                 if (titles.Count == MaxStanding)
                 {
                     more = true;
@@ -431,7 +461,9 @@ namespace AgenLink.UserMemory
                 IndexEntry clean = Shown(entry, actor);
                 if (clean == null) continue;
                 string title = Cut(OneLine(clean.Title), MaxPinnedChars);
-                if (title.Length > 0) titles.Add(title);
+                if (title.Length == 0) continue;
+                titles.Add(title);
+                rules.Add(entry);
             }
             if (titles.Count == 0) return null;
 
@@ -440,14 +472,58 @@ namespace AgenLink.UserMemory
             {
                 var sb = new StringBuilder(StandingStart);
                 foreach (string title in titles) sb.Append("\n- ").Append(title);
-                if (more) sb.Append('\n').Append(MoreStanding);
-                if (sb.Length <= limit) return sb.ToString();
+                if (more) sb.Append('\n').Append(MoreOf(TypeWithMore(all, rules, shown, session.Pinned)));
+                if (sb.Length <= limit)
+                {
+                    foreach (IndexEntry rule in rules)
+                    {
+                        session.Heard.Add(rule.Id);
+                        if (rule.Pinned) session.Pinned.Add(rule.Id);
+                    }
+                    return sb.ToString();
+                }
                 titles.RemoveAt(titles.Count - 1);
+                rules.RemoveAt(rules.Count - 1);
                 more = true;
                 if (titles.Count > 0) continue;
                 noRoom = true;
                 return null;
             }
+        }
+
+        /// <summary>The advice that leads to more notes of one type.</summary>
+        internal static string MoreOf(string type)
+        {
+            return "More: agen_recall with type " + type + ".";
+        }
+
+        /// <summary>The type to name in "More:": style when a style note was left out, else the type of the first rule that was.</summary>
+        private static string TypeWithMore(List<IndexEntry> all, List<IndexEntry> kept, ICollection<string> shown, ICollection<string> told)
+        {
+            string type = null;
+            foreach (IndexEntry entry in all)
+            {
+                if (entry.Id == null || shown.Contains(entry.Id) || told.Contains(entry.Id) || kept.Contains(entry)) continue;
+                if (!NoteTypes.IsValid(entry.Type)) continue;
+                if (entry.Type == NoteTypes.Style) return entry.Type;
+                if (type == null) type = entry.Type;
+            }
+            return type ?? NoteTypes.Style;
+        }
+
+        /// <summary>
+        /// How much of an answer to keep free for the pinned rules this session has not heard: the length of the block
+        /// that names all of them, or the most that block may have. 0 when there is none.
+        /// </summary>
+        private int RoomForPinned(IReadOnlyList<IndexEntry> entries, string actor, ICollection<string> shown, ICollection<string> told)
+        {
+            var known = new HashSet<string>(told, StringComparer.Ordinal);
+            known.UnionWith(shown);
+            List<string> titles = PinnedTitles(entries, actor, null, known, true);
+            if (titles.Count == 0) return 0;
+            int length = StandingStart.Length + 1 + MoreOf(NoteTypes.Technique).Length; // the longest type
+            foreach (string title in titles) length += 3 + title.Length;
+            return Math.Min(MaxStandingChars, length) + 2;
         }
 
         /// <summary>The note that helped more often than it was wrong comes first; of two equals the newer one.</summary>
@@ -554,6 +630,68 @@ namespace AgenLink.UserMemory
 
             var found = new Found { Text = text, FromMemory = true };
             for (int i = 0; i < kept; i++) found.Ids.Add(shown[i].Id);
+            return found;
+        }
+
+        /// <summary>
+        /// The notes of one type, one line each: approved ones before unconfirmed ones, and among the approved ones first
+        /// what this session has not heard yet, so that "More: agen_recall with type style." really leads to more.
+        /// With <paramref name="saysMore"/> the last line says when there are still others it has not heard.
+        /// </summary>
+        private Found ByType(RecallRequest request, IReadOnlyList<IndexEntry> entries, Session session, bool saysMore, string actor, bool budgetLeft, int room)
+        {
+            string type = Word(request.Type);
+            if (!NoteTypes.IsValid(type)) return Found.Sentence(UnknownType, false);
+
+            var fresh = new List<IndexEntry>();
+            var heard = new List<IndexEntry>();
+            var unconfirmed = new List<IndexEntry>();
+            for (int e = 0; e < entries.Count; e++)
+            {
+                IndexEntry entry = entries[e];
+                if (entry == null || entry.Id == null || entry.Status == NoteStatus.Archived || entry.Type != type) continue;
+                if (entry.Status != NoteStatus.Active) unconfirmed.Add(entry);
+                else if (session.Heard.Contains(entry.Id) || session.Pinned.Contains(entry.Id)) heard.Add(entry);
+                else fresh.Add(entry);
+            }
+            fresh.Sort(BestFirst);
+            heard.Sort(BestFirst);
+            unconfirmed.Sort(BestFirst);
+            var all = new List<IndexEntry>(fresh);
+            all.AddRange(heard);
+            all.AddRange(unconfirmed);
+
+            int limit = request.Limit <= 0 ? DefaultLimit : Math.Min(request.Limit, MaxLimit);
+            var shown = new List<IndexEntry>();
+            bool more = false;
+            for (int i = 0; i < all.Count; i++)
+            {
+                if (shown.Count == limit)
+                {
+                    more = i < fresh.Count;
+                    break;
+                }
+                IndexEntry entry = Shown(all[i], actor);
+                if (entry != null) shown.Add(entry);
+            }
+            if (shown.Count == 0) return Found.Sentence(NoMatch);
+
+            Found found;
+            if (budgetLeft)
+            {
+                var cards = new List<string>();
+                foreach (IndexEntry entry in shown) cards.Add(Card(entry));
+                int kept;
+                string last = ReadInFull + (more && saysMore ? "\n" + MoreOf(type) : "");
+                string text = Fit(cards, "\n", room, k => MoreMatched(cards.Count - k), last, out kept);
+                found = new Found { Text = text, FromMemory = true };
+                for (int i = 0; i < kept; i++) found.Ids.Add(shown[i].Id);
+            }
+            else
+            {
+                found = TitlesOnly(shown);
+            }
+            session.Heard.UnionWith(found.Ids);
             return found;
         }
 
@@ -858,7 +996,7 @@ namespace AgenLink.UserMemory
 
                 MemoryContext context = Context();
                 string mode = ModeOf(context);
-                if (mode == ModeOff) return Say(reply, true, SwitchedOff + (saving ? NotElsewhere : GoOn));
+                if (mode == ModeOff) return Say(reply, false, SwitchedOff + (saving ? NotElsewhere : GoOn));
                 if (mode == ModeUse) return Say(reply, false, UseOnly + notSaved);
 
                 StoreState state = _store.State;
@@ -932,6 +1070,12 @@ namespace AgenLink.UserMemory
             string refusal = Gates(note, context, out scrub);
             if (refusal != null) return Say(reply, false, refusal + NotElsewhere);
 
+            lock (_saving) return SaveNew(note, request, scrub, actor, reply);
+        }
+
+        /// <summary>Writes a note that passed the gates, unless it or one like it is there already. The caller holds _saving.</summary>
+        private ServiceReply SaveNew(Note note, RememberRequest request, ScrubResult scrub, string actor, ServiceReply reply)
+        {
             // The same note again: nothing to do. Only notes with this very title are opened to compare the bodies.
             IReadOnlyList<IndexEntry> entries = _store.Entries();
             for (int e = 0; e < entries.Count; e++)
@@ -949,7 +1093,7 @@ namespace AgenLink.UserMemory
             if (!request.Force)
             {
                 var alike = new List<string>();
-                foreach (IndexEntry similar in SearchEngine.Similar(entries, note.Title, note.Summary))
+                foreach (IndexEntry similar in SearchEngine.Similar(entries, note.Title, note.Summary, 3, note.Triggers, note.Type))
                 {
                     IndexEntry shown = Shown(similar, actor);
                     if (shown == null) continue;
@@ -961,6 +1105,7 @@ namespace AgenLink.UserMemory
                         + ". Update one (action update with its id), or repeat with force if this one is different.");
             }
 
+            if (BetweenReadAndWrite != null) BetweenReadAndWrite();
             Note saved = _store.Save(note, actor) ?? note;
             MarkScrubbed(saved.Id, saved.Rev);
             reply.Ids.Add(saved.Id);
@@ -981,7 +1126,7 @@ namespace AgenLink.UserMemory
             if (note.Status == NoteStatus.Archived) return Say(reply, false, ArchivedNote);
             // An AI rewrites only what no user stands behind yet. A note the user approved, pinned or wrote in the
             // Memory tab is trusted text: an AI must not be able to change it, nor to un-approve a rule by editing it.
-            if (note.Pinned || note.Status != NoteStatus.Candidate) return Say(reply, false, ApprovedByUser);
+            if (UserStandsBehind(note)) return Say(reply, false, ApprovedByUser);
             reply.Ids.Add(note.Id);
 
             long rev = note.Rev;
@@ -1027,6 +1172,10 @@ namespace AgenLink.UserMemory
             note.Body = HideProjectPath(note.Body, context.ProjectFolder);
             if (note.Triggers != null)
                 for (int i = 0; i < note.Triggers.Count; i++) note.Triggers[i] = HideProjectPath(note.Triggers[i], context.ProjectFolder);
+            // A tag or a scope word that is a path says nothing about the note. It has to go before the shape is tidied:
+            // that takes the colon out, and nothing would know the path again.
+            DropProjectPath(note.Tags, context.ProjectFolder);
+            DropProjectPath(note.Scope, context.ProjectFolder);
 
             RuleResult shape = NoteRules.Normalize(note);
             if (!shape.Ok) return OrProblem(shape.Problem);
@@ -1046,7 +1195,17 @@ namespace AgenLink.UserMemory
             return string.IsNullOrEmpty(sentence) ? HadAProblem : sentence;
         }
 
-        /// <summary>"helped" and "wrong": each counts once per AI session and note, and is saved without a history copy.</summary>
+        /// <summary>A note the user approved, pinned or wrote. An AI may report on it, but neither change it nor put it away.</summary>
+        private static bool UserStandsBehind(Note note)
+        {
+            return note.Pinned || note.Status != NoteStatus.Candidate;
+        }
+
+        /// <summary>
+        /// "helped" and "wrong": each counts once per AI session and note, and is saved without a history copy. A note
+        /// that nobody approved is put away when it was wrong twice and more often than it helped. An approved one is
+        /// only counted: the numbers in the list of notes let the Memory tab show what an AI reported.
+        /// </summary>
         private ServiceReply Rate(RememberRequest request, string actor, bool helped)
         {
             var reply = new ServiceReply();
@@ -1077,6 +1236,11 @@ namespace AgenLink.UserMemory
                 note.ConfirmSessions.Add(mark);
                 while (note.ConfirmSessions.Count > SessionsKept) note.ConfirmSessions.RemoveAt(0);
 
+                // One write with the revision that was read: when the user approves the note in between, the write fails
+                // and the approved note is judged again.
+                bool archive = !helped && note.Wrong >= 2 && note.Wrong > note.Helped && !UserStandsBehind(note);
+                if (archive) note.Status = NoteStatus.Archived;
+
                 long rev = note.Rev;
                 if (BetweenReadAndWrite != null) BetweenReadAndWrite();
                 try
@@ -1092,36 +1256,45 @@ namespace AgenLink.UserMemory
                 reply.Wrote = true;
                 if (helped) return Say(reply, true, "Counted: [" + note.Id + "] helped.");
 
-                bool archived = false;
-                if (note.Wrong >= 2 && note.Wrong > note.Helped && !note.Pinned)
-                {
-                    try
-                    {
-                        archived = _store.SetStatus(note.Id, NoteStatus.Archived, actor);
-                    }
-                    catch (Exception)
-                    {
-                        // The count is saved. Putting the note away is tried again with the next report.
-                    }
-                }
                 return Say(reply, true, "Counted: [" + note.Id + "] was wrong."
-                    + (archived ? " It was wrong more often than it helped, so it is archived now." : ""));
+                    + (archive ? " It was wrong more often than it helped, so it is archived now." : ""));
             }
         }
 
-        /// <summary>Puts a note away. An AI can never delete one: the user brings it back, or deletes it, in the Memory tab.</summary>
+        /// <summary>
+        /// Puts a note away that nobody approved. An AI can never delete one: the user brings it back, or deletes it, in
+        /// the Memory tab. A note the user approved or pinned is put away only by the user.
+        /// </summary>
         private ServiceReply Forget(RememberRequest request, string actor)
         {
             var reply = new ServiceReply();
-            Note note = NoteFor(request.Id, reply);
-            if (note == null) return reply;
-            if (note.Pinned) return Say(reply, false, PinnedByUser);
-            if (note.IsNewer) return Say(reply, false, NewerNote);
-            reply.Ids.Add(note.Id);
-            if (note.Status == NoteStatus.Archived) return Say(reply, true, "[" + note.Id + "] is already archived.");
-            if (!_store.SetStatus(note.Id, NoteStatus.Archived, actor)) return Say(reply, false, NoSuchNote);
-            reply.Wrote = true;
-            return Say(reply, true, "Archived [" + note.Id + "]. The user can bring it back in the Memory tab.");
+            for (bool again = false; ; again = true)
+            {
+                reply.Ids.Clear();
+                Note note = NoteFor(request.Id, reply);
+                if (note == null) return reply;
+                if (note.IsNewer) return Say(reply, false, NewerNote);
+                reply.Ids.Add(note.Id);
+                if (note.Status == NoteStatus.Archived) return Say(reply, true, "[" + note.Id + "] is already archived.");
+                if (UserStandsBehind(note)) return Say(reply, false, AskTheUserToArchive);
+
+                long rev = note.Rev;
+                note.Status = NoteStatus.Archived;
+                if (BetweenReadAndWrite != null) BetweenReadAndWrite();
+                try
+                {
+                    // With the revision that was read: an approval in between is never overridden.
+                    _store.Save(note, actor, rev, false);
+                }
+                catch (MemoryConflictException)
+                {
+                    // Somebody changed the note, perhaps the user approved it. Read it again and decide again, once.
+                    if (again) throw;
+                    continue;
+                }
+                reply.Wrote = true;
+                return Say(reply, true, "Archived [" + note.Id + "]. The user can bring it back in the Memory tab.");
+            }
         }
 
         /// <summary>The note an action is about. Null when there is none: the reply then already says why.</summary>
@@ -1206,12 +1379,11 @@ namespace AgenLink.UserMemory
                 Session asking = SessionFor(name);
                 lock (asking)
                 {
-                    if (named && asking.Told) return new List<string>();
                     var ids = new List<string>();
-                    List<string> titles = PinnedTitles(_store.Entries(), Actor(context), ids);
-                    if (named)
-                        foreach (string id in ids)
-                            if (asking.Pinned.Count < MaxSessions) asking.Pinned.Add(id);
+                    // Before the first lookup a session may ask twice and gets the rules twice, the ones it has not heard
+                    // first. After it, only what is still missing.
+                    List<string> titles = PinnedTitles(_store.Entries(), Actor(context), ids, named ? asking.Pinned : null, named && asking.Told);
+                    if (named) asking.Pinned.UnionWith(ids);
                     return titles;
                 }
             }
@@ -1238,11 +1410,21 @@ namespace AgenLink.UserMemory
             return pinned;
         }
 
+        /// <summary>The titles of at most 5 pinned notes. When there are more, the ones the session has not heard come first.</summary>
         /// <param name="ids">When given, the id of each note whose title is returned is added to it.</param>
-        private List<string> PinnedTitles(IReadOnlyList<IndexEntry> entries, string actor, List<string> ids = null)
+        /// <param name="told">The ids the session has heard already. May be null.</param>
+        /// <param name="onlyNew">Leaves out what the session has heard.</param>
+        private List<string> PinnedTitles(IReadOnlyList<IndexEntry> entries, string actor, List<string> ids, ICollection<string> told, bool onlyNew)
         {
+            List<IndexEntry> pinned = PinnedEntries(entries);
+            if (told != null && told.Count > 0 && (onlyNew || pinned.Count > MaxPinned))
+            {
+                var ordered = pinned.FindAll(entry => !told.Contains(entry.Id));
+                if (!onlyNew) ordered.AddRange(pinned.FindAll(entry => told.Contains(entry.Id)));
+                pinned = ordered;
+            }
             var titles = new List<string>();
-            foreach (IndexEntry entry in PinnedEntries(entries))
+            foreach (IndexEntry entry in pinned)
             {
                 if (titles.Count == MaxPinned) break;
                 IndexEntry shown = Shown(entry, actor);
@@ -1421,8 +1603,9 @@ namespace AgenLink.UserMemory
 
         /// <summary>
         /// Replaces every mention of the open project's folder with "&lt;project&gt;". It is found however it is written:
-        /// with '/', with '\' or with the doubled '\\' of source code, and in any upper and lower case. A longer folder
-        /// name that only starts the same (Game and Game2) is another folder and stays.
+        /// with '/', with '\' or with the doubled '\\' of source code, with the drive as "D:/", as Git Bash writes it ("/d/")
+        /// or as Linux on Windows does ("/mnt/d/"), and in any upper and lower case. A longer folder name that only starts
+        /// the same (Game and Game2) is another folder and stays.
         /// </summary>
         internal static string HideProjectPath(string text, string projectFolder)
         {
@@ -1430,6 +1613,12 @@ namespace AgenLink.UserMemory
             string folder = projectFolder.Trim().TrimEnd(Slashes);
             // "C:" or "/" alone is no project folder, and replacing it would tear ordinary text apart.
             if (folder.Length < 4 || folder.IndexOfAny(Slashes) < 0) return text;
+            string bash = null, linux = null;
+            if (folder[1] == ':' && (folder[2] == '/' || folder[2] == '\\'))
+            {
+                bash = "/" + folder[0] + folder.Substring(2);
+                linux = "/mnt" + bash;
+            }
 
             StringBuilder sb = null;
             int copied = 0;
@@ -1437,6 +1626,11 @@ namespace AgenLink.UserMemory
             {
                 if (i > 0 && IsNameChar(text[i - 1])) continue;
                 int end = PathEnd(text, i, folder);
+                if (end < 0 && bash != null)
+                {
+                    end = PathEnd(text, i, bash);
+                    if (end < 0) end = PathEnd(text, i, linux);
+                }
                 if (end < 0) continue;
                 if (sb == null) sb = new StringBuilder(text.Length);
                 sb.Append(text, copied, i - copied).Append(ProjectPlaceholder);
@@ -1445,6 +1639,12 @@ namespace AgenLink.UserMemory
             }
             if (sb == null) return text;
             return sb.Append(text, copied, text.Length - copied).ToString();
+        }
+
+        /// <summary>Takes the items out that hold the project's folder path, see <see cref="HideProjectPath"/>.</summary>
+        private static void DropProjectPath(List<string> items, string projectFolder)
+        {
+            if (items != null) items.RemoveAll(item => !string.Equals(HideProjectPath(item, projectFolder), item, StringComparison.Ordinal));
         }
 
         /// <summary>Where the folder path ends when it starts at <paramref name="start"/> of the text, or -1 when it does not start there.</summary>

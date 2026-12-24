@@ -517,7 +517,100 @@ public class SearchEngineTests
         Assert.AreEqual("", Ids(SearchEngine.Similar(notes, "Pool bullets with ObjectPool", "When many bullets spawn", 0)));
     }
 
+    /// <summary>One lesson, written down twice in different words. Title and summary share almost nothing.</summary>
+    private static List<IndexEntry> OneLesson()
+    {
+        return new List<IndexEntry>
+        {
+            E("d1", "Qualify Debug in files that import System.Diagnostics", "Two namespaces define the same class", type: NoteTypes.Mistake,
+                triggers: "CS0104|ambiguous reference|error"),
+            E("d2", "Pool audio sources", "For overlapping sounds", type: NoteTypes.Mistake, triggers: "AudioSource|error|not found"),
+        };
+    }
+
+    [Test]
+    public void Similar_TwoSharedTriggersAreTheSameLesson_HoweverItIsWorded()
+    {
+        const string title = "Write UnityEngine in front of the logger", summary = "The compiler cannot choose between them";
+        Assert.AreEqual("", Ids(SearchEngine.Similar(OneLesson(), title, summary)), "the words alone do not show it");
+        Assert.AreEqual("d1", Ids(SearchEngine.Similar(OneLesson(), title, summary, 3, new[] { " cs0104 ", "Ambiguous  Reference" }, "Mistake")));
+        Assert.AreEqual("", Ids(SearchEngine.Similar(OneLesson(), title, summary, 3, new[] { "CS0104", "ambiguous reference" }, NoteTypes.Technique)), "another type is another note");
+        Assert.AreEqual("", Ids(SearchEngine.Similar(OneLesson(), title, summary, 3, new[] { "CS0104", "ambiguous reference" })), "without a type triggers say nothing");
+        Assert.AreEqual("", Ids(SearchEngine.Similar(OneLesson(), title, summary, 3, new[] { "CS0104", "cs0104", null, "" }, NoteTypes.Mistake)), "one trigger written twice is one trigger");
+        Assert.AreEqual("", Ids(SearchEngine.Similar(OneLesson(), title, summary, 3, new[] { "error", "not found" }, NoteTypes.Mistake)), "triggers that fit any text are no evidence");
+
+        List<IndexEntry> archived = OneLesson();
+        archived[0].Status = NoteStatus.Archived;
+        Assert.AreEqual("", Ids(SearchEngine.Similar(archived, title, summary, 3, new[] { "CS0104", "ambiguous reference" }, NoteTypes.Mistake)));
+    }
+
+    [Test]
+    public void Similar_OneSharedTriggerNeedsSomeSharedWordsToo()
+    {
+        // Half of the words are shared: too few by themselves, enough together with a trigger.
+        const string title = "Qualify Debug when System.Diagnostics is there", summary = "Two namespaces hold one name";
+        Assert.AreEqual("", Ids(SearchEngine.Similar(OneLesson(), title, summary, 3, null, NoteTypes.Mistake)));
+        Assert.AreEqual("d1", Ids(SearchEngine.Similar(OneLesson(), title, summary, 3, new[] { "CS0104" }, NoteTypes.Mistake)));
+        Assert.AreEqual("", Ids(SearchEngine.Similar(OneLesson(), "Shorten the build", "Strip unused shaders", 3, new[] { "CS0104" }, NoteTypes.Mistake)));
+    }
+
+    [Test]
+    public void Similar_OneCodeWrittenTwiceIsOneSharedTrigger()
+    {
+        const string title = "Pick UnityEngine.Random over System.Random in spawners", summary = "Rolling loot tables";
+        var notes = new List<IndexEntry>
+        {
+            E("d1", "Qualify Debug when System.Diagnostics is imported", "Compile error after a using line", type: NoteTypes.Mistake, triggers: "CS0104|error CS0104|CS0246|spawner prefab"),
+        };
+        Assert.AreEqual("", Ids(SearchEngine.Similar(notes, title, summary, 3, new[] { "CS0104", "error CS0104" }, NoteTypes.Mistake)), "one code, written twice");
+        Assert.AreEqual("d1", Ids(SearchEngine.Similar(notes, title, summary, 3, new[] { "error CS0104", "CS0246" }, NoteTypes.Mistake)), "two codes are two triggers");
+        Assert.AreEqual("d1", Ids(SearchEngine.Similar(notes, title, summary, 3, new[] { "error CS0104", "spawner prefab" }, NoteTypes.Mistake)), "a code and something else as well");
+    }
+
     // ---- triggers ---------------------------------------------------------------------------------------------------
+
+    [Test]
+    public void MatchTriggers_WordsTheCompilerAlwaysPrintsAreNoEvidenceForACode()
+    {
+        const string random = "error CS0104: 'Random' is an ambiguous reference between 'UnityEngine.Random' and 'System.Random'";
+        const string debug = "error CS0104: 'Debug' is an ambiguous reference between 'UnityEngine.Debug' and 'System.Diagnostics.Debug'";
+        const string missing = "error CS0246: The type or namespace name 'Foo' could not be found (are you missing a using directive or an assembly reference?)";
+
+        var note = new List<IndexEntry> { E("m1", "Qualify UnityEngine.Debug in files that import System.Diagnostics", triggers: "CS0104") };
+        Assert.AreEqual("", Ids(SearchEngine.MatchTriggers(note, new[] { random }, null, 5)), "System stands in both, and says nothing");
+        Assert.AreEqual("m1", Ids(SearchEngine.MatchTriggers(note, new[] { debug }, null, 5)));
+
+        var vague = new List<IndexEntry> { E("m2", "Missing assembly references: ambiguous namespaces, types and directives of the system", triggers: "CS0104|CS0246") };
+        Assert.AreEqual("", Ids(SearchEngine.MatchTriggers(vague, new[] { random, missing }, null, 5)));
+        var foo = new List<IndexEntry> { E("m3", "Missing assembly reference for Foo", triggers: "CS0246") };
+        Assert.AreEqual("m3", Ids(SearchEngine.MatchTriggers(foo, new[] { missing }, null, 5)));
+    }
+
+    [Test]
+    public void MatchTriggers_ABareCompilerCodeAloneIsNoHint()
+    {
+        const string about = "error CS0104: 'Debug' is an ambiguous reference between 'UnityEngine.Debug' and 'System.Diagnostics.Debug'";
+        const string other = "error CS0104: 'Image' is an ambiguous reference between 'UnityEngine.UI.Image' and 'UnityEngine.UIElements.Image'";
+
+        var one = new List<IndexEntry> { E("m1", "Qualify Debug beside System.Diagnostics", "an ambiguous reference", triggers: "CS0104") };
+        Assert.AreEqual("m1", Ids(SearchEngine.MatchTriggers(one, new[] { about }, null, 5)), "a word of the title stands in the error too");
+        Assert.AreEqual("", Ids(SearchEngine.MatchTriggers(one, new[] { other }, null, 5)), "the same code about something else");
+        Assert.AreEqual("", Ids(SearchEngine.MatchTriggers(one, new[] { other, "Debug session ended" }, null, 5)), "the title's word has to stand in the same text");
+
+        var plain = new List<IndexEntry> { E("m2", "CS0104 is an error in the script", triggers: "CS0104|error CS0104") };
+        Assert.AreEqual("", Ids(SearchEngine.MatchTriggers(plain, new[] { "error CS0104 in a script" }, null, 5)),
+            "neither the code in the title nor a word that fits any text is evidence, and \"error\" before a code adds nothing");
+
+        var two = new List<IndexEntry> { E("m3", "Name the namespace", triggers: "CS0104|UIElements") };
+        Assert.AreEqual("m3", Ids(SearchEngine.MatchTriggers(two, new[] { other }, null, 5)), "a second trigger in the same text");
+        Assert.AreEqual("m3", Ids(SearchEngine.MatchTriggers(two, new[] { about, "UIElements loaded" }, null, 5)), "a trigger that is no code works alone, as before");
+        var codes = new List<IndexEntry> { E("m4", "Name the namespace", triggers: "CS0104|CS0246") };
+        Assert.AreEqual("m4", Ids(SearchEngine.MatchTriggers(codes, new[] { "CS0104 and CS0246" }, null, 5)));
+        Assert.AreEqual("", Ids(SearchEngine.MatchTriggers(codes, new[] { "CS0104", "CS0246" }, null, 5)), "two codes in two texts are two bare codes");
+
+        // The code still finds the note when someone asks for it.
+        Assert.AreEqual(1, SearchEngine.Search(one, "CS0104", null, 5, null).Count);
+    }
 
     private static readonly string[] Errors =
     {
@@ -550,8 +643,8 @@ public class SearchEngineTests
     {
         var notes = new List<IndexEntry>
         {
-            E("a", "One", triggers: "CS0104"), E("b", "Two", type: NoteTypes.Mistake, triggers: "CS0104", status: NoteStatus.Candidate),
-            E("d", "Four", type: NoteTypes.Mistake, triggers: "cs0104"), E("c", "Three", type: NoteTypes.Mistake, triggers: "CS0104"),
+            E("a", "Debug one", triggers: "CS0104"), E("b", "Debug two", type: NoteTypes.Mistake, triggers: "CS0104", status: NoteStatus.Candidate),
+            E("d", "Debug four", type: NoteTypes.Mistake, triggers: "cs0104"), E("c", "Debug three", type: NoteTypes.Mistake, triggers: "CS0104"),
         };
         Assert.AreEqual("c,d,b,a", Ids(SearchEngine.MatchTriggers(notes, Errors, null, 9)));
     }
@@ -591,9 +684,9 @@ public class SearchEngineTests
     [Test]
     public void MatchTriggers_ReadsTheStartOfEachText_AndTheFirstTextsOnly()
     {
-        var notes = new List<IndexEntry> { E("a", "One", triggers: "CS0104"), E("b", "Two", triggers: "CS0246") };
+        var notes = new List<IndexEntry> { E("a", "Debug", triggers: "CS0104"), E("b", "Spawner", triggers: "CS0246") };
 
-        var longText = new StringBuilder("error CS0104 ");
+        var longText = new StringBuilder("error CS0104 Debug Spawner ");
         while (longText.Length < SearchEngine.MaxTextLength + 50) longText.Append("filler ");
         longText.Append("error CS0246");
         Assert.AreEqual("a", Ids(SearchEngine.MatchTriggers(notes, new[] { longText.ToString() }, null, 9)),
@@ -603,8 +696,8 @@ public class SearchEngineTests
         for (int i = 0; i < SearchEngine.MaxErrorTexts - 1; i++) many.Add("warning number " + i);
         many.Add(null);
         many.Add("");
-        many.Add("error CS0104");
-        many.Add("error CS0246");
+        many.Add("error CS0104 Debug");
+        many.Add("error CS0246 Spawner");
         Assert.AreEqual("a", Ids(SearchEngine.MatchTriggers(notes, many, null, 9)),
             "the first " + SearchEngine.MaxErrorTexts + " texts that are not empty are read, the next one is not");
     }

@@ -63,6 +63,8 @@ namespace AgenLink.UserMemory
         public const int MaxLimit = 20;
         /// <summary>Two notes with this much word overlap in title and summary are about the same thing.</summary>
         public const double SimilarOverlap = 0.6;
+        /// <summary>The word overlap that is enough when two notes of one type also share a trigger.</summary>
+        public const double SimilarOverlapWithTrigger = 0.3;
         /// <summary>How much of a question or of an error text is read, in characters. The rest is not looked at.</summary>
         public const int MaxTextLength = 2000;
         /// <summary>How many error texts are searched for triggers: the first ones that are not empty.</summary>
@@ -98,6 +100,13 @@ namespace AgenLink.UserMemory
             "time", "file", "line", "name", "type", "not", "no", "never", "without", "found", "see", "know", "think", "show", "give", "take",
             "put", "keep", "let", "run", "running", "start", "call", "called", "happen", "wrong", "right", "sure", "really", "still", "even",
             "back", "well", "other", "many", "much", "more", "most", "few", "lot", "thank", "ok", "okay", "yes", "hello", "hi", "hey");
+
+        /// <summary>
+        /// Words of the compiler's own sentences and of nearly every class name it prints. For a trigger that is only a
+        /// compiler code they are no evidence: "System" stands in every CS0104 about a class of .NET.
+        /// </summary>
+        private static readonly HashSet<string> CompilerWords = AsSearchWords(
+            "system", "reference", "namespace", "type", "assembly", "directive", "missing", "ambiguous");
 
         /// <summary>The words as they are listed and as the tokenizer folds them, so that "called" and "call" are both known.</summary>
         private static HashSet<string> AsSearchWords(params string[] words)
@@ -380,14 +389,24 @@ namespace AgenLink.UserMemory
 
         /// <summary>
         /// Notes that say about the same as a note that is about to be saved: the same title (however it is spelled and
-        /// punctuated), or enough shared words in title and summary. Archived notes are skipped. Best first.
+        /// punctuated), or enough shared words in title and summary. With <paramref name="triggers"/> and
+        /// <paramref name="type"/> also a note of the same type that shares two triggers, or one trigger and some words:
+        /// one lesson is often written down twice in different words, but the error it is about stays the same. A trigger
+        /// that fits any text ("error") does not count. Archived notes are skipped. Best first.
+        /// Of a very long title or summary only the start is read, see <see cref="MaxTextLength"/>, and of the triggers
+        /// the first <see cref="MaxErrorTexts"/>.
         /// </summary>
-        public static List<IndexEntry> Similar(IReadOnlyList<IndexEntry> entries, string title, string summary, int max = 3)
+        public static List<IndexEntry> Similar(IReadOnlyList<IndexEntry> entries, string title, string summary, int max = 3,
+            IEnumerable<string> triggers = null, string type = null)
         {
             var result = new List<IndexEntry>();
             if (entries == null || max <= 0) return result;
+            title = StartOf(title ?? "");
+            summary = StartOf(summary ?? "");
             string wanted = string.Join(" ", Tokenizer.Words(title));
-            var words = new HashSet<string>(Tokenizer.Tokens((title ?? "") + "\n" + (summary ?? "")), StringComparer.Ordinal);
+            string sameType = type == null ? "" : type.Trim();
+            HashSet<string> wantedTriggers = sameType.Length > 0 ? Telling(triggers) : new HashSet<string>(StringComparer.Ordinal);
+            var words = new HashSet<string>(Tokenizer.Tokens(title + "\n" + summary), StringComparer.Ordinal);
 
             var found = new List<KeyValuePair<double, IndexEntry>>();
             for (int e = 0; e < entries.Count; e++)
@@ -398,6 +417,12 @@ namespace AgenLink.UserMemory
                 double overlap = Jaccard(words, prepared.Head);
                 if (wanted.Length > 0 && wanted == prepared.NormalTitle) found.Add(new KeyValuePair<double, IndexEntry>(2.0 + overlap, entry));
                 else if (overlap >= SimilarOverlap) found.Add(new KeyValuePair<double, IndexEntry>(overlap, entry));
+                else if (wantedTriggers.Count > 0 && string.Equals(entry.Type, sameType, StringComparison.OrdinalIgnoreCase))
+                {
+                    int shared = SharedTriggers(prepared, wantedTriggers);
+                    // After the notes that share most of their words, and among themselves by shared words.
+                    if (shared >= 2 || (shared == 1 && overlap >= SimilarOverlapWithTrigger)) found.Add(new KeyValuePair<double, IndexEntry>(overlap, entry));
+                }
             }
             found.Sort((a, b) =>
             {
@@ -406,6 +431,41 @@ namespace AgenLink.UserMemory
             });
             for (int i = 0; i < found.Count && i < max; i++) result.Add(found[i].Value);
             return result;
+        }
+
+        /// <summary>How many triggers a note shares with the wanted ones. "CS0104" and "error CS0104" are one code written twice and count once.</summary>
+        private static int SharedTriggers(Prepared prepared, HashSet<string> wanted)
+        {
+            int shared = 0;
+            var codes = new List<string[]>();
+            for (int t = 0; t < prepared.TriggerTexts.Length; t++)
+            {
+                if (!wanted.Contains(prepared.TriggerTexts[t])) continue;
+                if (prepared.TriggerIsCode[t])
+                {
+                    string[] code = prepared.TriggerWords[t];
+                    if (codes.Exists(known => SameCode(known, code))) continue;
+                    codes.Add(code);
+                }
+                shared++;
+            }
+            return shared;
+        }
+
+        /// <summary>The triggers that do not fit any text, each once, written the way <see cref="Prepared.TriggerTexts"/> writes them.</summary>
+        private static HashSet<string> Telling(IEnumerable<string> triggers)
+        {
+            var telling = new HashSet<string>(StringComparer.Ordinal);
+            if (triggers == null) return telling;
+            int read = 0;
+            foreach (string trigger in triggers)
+            {
+                if (string.IsNullOrEmpty(trigger)) continue;
+                string text = StartOf(trigger);
+                if (Prepared.SaysSomething(Tokenizer.Tokens(text))) telling.Add(string.Join(" ", Tokenizer.Words(text)));
+                if (++read == MaxErrorTexts) break;
+            }
+            return telling;
         }
 
         private static double Jaccard(HashSet<string> a, HashSet<string> b)
@@ -424,7 +484,8 @@ namespace AgenLink.UserMemory
         /// <summary>
         /// The notes whose triggers stand in one of the error texts. A trigger matches when its words appear in a text as
         /// a run of whole words, whatever the case: CS0104 in "error CS0104: 'Debug' is an ambiguous reference". A trigger
-        /// made only of words that fit any text ("error", "not found", a lone letter or number) never matches. Archived
+        /// made only of words that fit any text ("error", "not found", a lone letter or number) never matches, and one that
+        /// is only a compiler code needs more in the same text to count, see <see cref="CodeFits"/>. Archived
         /// notes and the ids in <paramref name="exclude"/> are skipped. Order: more matching triggers, then the longer
         /// trigger, then mistakes, then confirmed notes before unconfirmed ones, then by id.
         /// Of the texts, the first <see cref="MaxErrorTexts"/> that are not empty are read, and of each its first
@@ -435,16 +496,18 @@ namespace AgenLink.UserMemory
             var result = new List<IndexEntry>();
             if (entries == null || errorTexts == null || max <= 0) return result;
             var places = new WordPlaces();
-            int read = 0;
+            var texts = new List<ErrorText>();
             foreach (string text in errorTexts)
             {
                 if (string.IsNullOrEmpty(text)) continue;
-                string[] words = Tokenizer.Words(StartOf(text));
+                string start = StartOf(text);
+                string[] words = Tokenizer.Words(start);
                 if (words.Length == 0) continue;
                 places.Add(words);
-                if (++read == MaxErrorTexts) break;
+                texts.Add(new ErrorText(start, words));
+                if (texts.Count == MaxErrorTexts) break;
             }
-            if (read == 0) return result;
+            if (texts.Count == 0) return result;
 
             var found = new List<TriggerMatch>();
             for (int e = 0; e < entries.Count; e++)
@@ -457,8 +520,9 @@ namespace AgenLink.UserMemory
                 for (int t = 0; t < prepared.TriggerWords.Length; t++)
                 {
                     if (!places.Holds(prepared.TriggerWords[t])) continue;
+                    if (prepared.TriggerIsCode[t] && !CodeFits(prepared, t, texts)) continue;
                     matching++;
-                    longest = Math.Max(longest, prepared.TriggerLengths[t]);
+                    longest = Math.Max(longest, prepared.TriggerTexts[t].Length);
                 }
                 if (matching > 0) found.Add(new TriggerMatch { Entry = entry, Matching = matching, Longest = longest });
             }
@@ -474,6 +538,69 @@ namespace AgenLink.UserMemory
             });
             for (int i = 0; i < found.Count && i < max; i++) result.Add(found[i].Entry);
             return result;
+        }
+
+        /// <summary>
+        /// A compiler code names a kind of error and not this one: CS0104 is about any two classes with one name. So a
+        /// trigger that is only a code counts when the same text also holds another trigger of the note, or a word of
+        /// its title that says something (not the code itself, no other code, no word that fits any note, and none that
+        /// the compiler always prints).
+        /// </summary>
+        private static bool CodeFits(Prepared prepared, int code, List<ErrorText> texts)
+        {
+            foreach (ErrorText text in texts)
+            {
+                if (!text.Places.Holds(prepared.TriggerWords[code])) continue;
+                for (int t = 0; t < prepared.TriggerWords.Length; t++)
+                {
+                    if (t == code || !text.Places.Holds(prepared.TriggerWords[t])) continue;
+                    // "CS0104" and "error CS0104" are one code written twice, not two triggers.
+                    if (!prepared.TriggerIsCode[t] || !SameCode(prepared.TriggerWords[code], prepared.TriggerWords[t])) return true;
+                }
+                foreach (string word in prepared.Title)
+                    if (!Ordinary.Contains(word) && !CompilerWords.Contains(word) && !Tokenizer.IsCode(word) && text.Tokens.Contains(word)) return true;
+            }
+            return false;
+        }
+
+        private static bool SameCode(string[] a, string[] b)
+        {
+            foreach (string word in a)
+                if (Tokenizer.IsCode(word) && Array.IndexOf(b, word) >= 0) return true;
+            return false;
+        }
+
+        /// <summary>One error text by itself. Its places and search words are worked out only when a bare code asks for them.</summary>
+        private sealed class ErrorText
+        {
+            private readonly string _text;
+            private readonly string[] _words;
+            private WordPlaces _places;
+            private HashSet<string> _tokens;
+
+            public ErrorText(string text, string[] words)
+            {
+                _text = text;
+                _words = words;
+            }
+
+            public WordPlaces Places
+            {
+                get
+                {
+                    if (_places == null)
+                    {
+                        _places = new WordPlaces();
+                        _places.Add(_words);
+                    }
+                    return _places;
+                }
+            }
+
+            public HashSet<string> Tokens
+            {
+                get { return _tokens ?? (_tokens = new HashSet<string>(Tokenizer.Tokens(_text), StringComparer.Ordinal)); }
+            }
         }
 
         private static int TypeRank(IndexEntry entry)
@@ -651,11 +778,12 @@ namespace AgenLink.UserMemory
         {
             public readonly Dictionary<string, Tf> Terms = new Dictionary<string, Tf>(StringComparer.Ordinal);
             /// <summary>
-            /// Each trigger that can match as its plain words in order, and the length of those words written out. A
-            /// trigger that fits any text is not here: "error", "not found", "C", "12".
+            /// Each trigger that can match as its plain words in order, those words written out as one text, and whether
+            /// it is only a compiler code. A trigger that fits any text is not here: "error", "not found", "C", "12".
             /// </summary>
             public readonly string[][] TriggerWords;
-            public readonly int[] TriggerLengths;
+            public readonly string[] TriggerTexts;
+            public readonly bool[] TriggerIsCode;
             /// <summary>The scope words as they were written, lower case.</summary>
             public readonly string[] Scope;
             /// <summary>The search words of the title alone.</summary>
@@ -695,7 +823,8 @@ namespace AgenLink.UserMemory
                     foreach (string tag in entry.Tags) Add(Tokenizer.Tokens(tag), TagWeight, true);
 
                 var triggerWords = new List<string[]>();
-                var triggerLengths = new List<int>();
+                var triggerTexts = new List<string>();
+                var triggerIsCode = new List<bool>();
                 var known = new HashSet<string>(StringComparer.Ordinal);
                 if (entry.Triggers != null)
                     foreach (string trigger in entry.Triggers)
@@ -707,10 +836,12 @@ namespace AgenLink.UserMemory
                         string written = string.Join(" ", words);
                         if (words.Length == 0 || !known.Add(written)) continue;
                         triggerWords.Add(words);
-                        triggerLengths.Add(written.Length);
+                        triggerTexts.Add(written);
+                        triggerIsCode.Add(IsBareCode(tokens));
                     }
                 TriggerWords = triggerWords.ToArray();
-                TriggerLengths = triggerLengths.ToArray();
+                TriggerTexts = triggerTexts.ToArray();
+                TriggerIsCode = triggerIsCode.ToArray();
 
                 var scope = new List<string>();
                 if (entry.Scope != null)
@@ -748,11 +879,19 @@ namespace AgenLink.UserMemory
             }
 
             /// <summary>Whether a trigger has a search word that does not fit any text. "error" and "not found" have none, and neither has "C" or "12".</summary>
-            private static bool SaysSomething(List<string> tokens)
+            internal static bool SaysSomething(List<string> tokens)
             {
                 foreach (string token in tokens)
                     if (!Ordinary.Contains(token)) return true;
                 return false;
+            }
+
+            /// <summary>Whether all that a telling trigger says is a compiler or error code: "CS0104", "error CS0104".</summary>
+            private static bool IsBareCode(List<string> tokens)
+            {
+                foreach (string token in tokens)
+                    if (!Ordinary.Contains(token) && !Tokenizer.IsCode(token)) return false;
+                return true;
             }
 
             private void Add(List<string> tokens, float weight, bool strong)

@@ -1215,7 +1215,7 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
     assert.equal(built.projectKey('D:\\UnityProjects\\My Game\\'), 'fb57711293e4d5d1');
     assert.equal(built.projectKey('d:/UnityProjects/My Game'), 'fb57711293e4d5d1');
     assert.equal(built.projectKey('C:\\Users\\Zo\u00eb\\Projects\\Spiel'), 'e73a272bbbd19504');
-    assert.equal(built.projectKey('D:\\Anti\\Agen-Link-memory-test\\unity\\dev-6000'), '1d3f9f01fcca771e');
+    assert.equal(built.projectKey('E:\\Games\\Space-Miner-demo\\unity\\dev-6000'), '9327b7b745da819b');
     assert.notEqual(built.projectKey('C:\\\u00d6l\\Proj'), built.projectKey('C:\\\u00f6l\\Proj'), 'only A to Z are lower-cased, as in C#');
     assert.equal(built.projectKey(''), '');
     assert.equal(built.projectKey(undefined), '');

@@ -693,6 +693,27 @@ namespace AgenLink.UserMemory
             }
             for (int li = 0; li < lines.Count; li++)
                 if (lines[li].Count > 0) ScanLine(text, lines, li, found);
+
+            // "Passwords:" on a line of its own, then a list of "- wifi: hunter2". The value of each item is a password.
+            for (int li = 0; li + 1 < lines.Count; li++)
+            {
+                List<Tok> head = lines[li];
+                if (head.Count == 0 || head.Count > 3) continue;
+                Tok last = head[head.Count - 1];
+                if (text[last.End - 1] != ':' && !(last.End - last.Start > 3 && text[last.End - 3] == ':')) continue;   // "Passwords:" or "**Passwords:**"
+                Name label = Classify(Bare(text, last.Start, last.End), true);
+                if (label.Kind != Kind.Password || label.BarePass) continue;
+                for (int l = li + 1; l < lines.Count; l++)
+                {
+                    List<Tok> item = lines[l];
+                    int first = item.Count > 0 && IsBullet(text, item[0]) ? 1 : 0;
+                    if (item.Count != first + 2) break;
+                    char mark = text[item[first].End - 1];
+                    if (mark != ':' && mark != '=') break;
+                    Tok value = item[first + 1];
+                    if (!IsHidden(text, value)) Judge(text, item, -1, first + 1, value.Start, ValueEnd(text, value.Start, value.End), false, label, Mode.Assigned, false, false, found);
+                }
+            }
         }
 
         private static void ScanLine(string text, List<List<Tok>> lines, int li, List<Cut> found)
@@ -737,6 +758,20 @@ namespace AgenLink.UserMemory
                     from = ValueInside(text, toks, n, valueStart, name, loginLine, credentialLine, found);
                 }
                 if (pair) continue;
+
+                // <password>hunter2</password>: the value runs to the closing tag on this line.
+                int tagEnd = text[t.Start] == '<' ? text.IndexOf('>', t.Start, t.End - t.Start) : -1;
+                if (tagEnd > t.Start + 1 && tagEnd + 1 < t.End && char.IsLetter(text[t.Start + 1]))
+                {
+                    Name tag = Classify(text.Substring(t.Start + 1, tagEnd - t.Start - 1), true);
+                    int lineEnd = toks[toks.Count - 1].End, close = text.IndexOf("</", tagEnd + 1, lineEnd - tagEnd - 1, StringComparison.Ordinal);
+                    if (tag.Kind != Kind.None && close > tagEnd + 1)
+                    {
+                        secretWord |= tag.Kind != Kind.Pin;
+                        Judge(text, toks, n, n, tagEnd + 1, close, true, tag, Mode.Assigned, loginLine, credentialLine, found);
+                        continue;
+                    }
+                }
 
                 int at = text.IndexOf('@', t.Start, t.End - t.Start);
                 if (at > t.Start) MailThenPassword(text, toks, n, at, found);
@@ -1209,7 +1244,17 @@ namespace AgenLink.UserMemory
             {
                 // The bracket must close on this line, and the value must end there.
                 int close = Closer(text, open, lineEnd);
-                return close >= 0 && (close + 1 >= lineEnd || char.IsWhiteSpace(text[close + 1]) || ".,;)\"'".IndexOf(text[close + 1]) >= 0);
+                if (close < 0 || !(close + 1 >= lineEnd || char.IsWhiteSpace(text[close + 1]) || ".,;)\"'<".IndexOf(text[close + 1]) >= 0)) return false;
+                // Inside stand words, a name or the number of a place: <your password>, ${DB_PASSWORD_2}, {0}.
+                // Digits among letters, or a symbol, make it a real password that was written in brackets.
+                int digits = 0, others = 0;
+                for (int i = open + 1; i < close; i++)
+                {
+                    if (text[i] >= '0' && text[i] <= '9') digits++;
+                    else if ("!@#%^&*+=?~".IndexOf(text[i]) >= 0) return false;
+                    else others++;
+                }
+                return first == '$' || digits == 0 || others == 0;
             }
             if (first == '$' || first == '%')
             {

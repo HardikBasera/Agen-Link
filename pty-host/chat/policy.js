@@ -1,4 +1,5 @@
 // Decides which actions may go ahead and which must wait for the person. Anything not listed here asks.
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -14,8 +15,8 @@ const GOES_AHEAD = new Set([
   'agen_graph_systems', 'agen_graph_name_systems', 'agen_audit_scene', 'agen_audit_assets', 'agen_perf_start',
   'agen_perf_status', 'agen_perf_report', 'agen_find_gameobjects', 'agen_get_gameobject', 'agen_capture_screenshot',
   'agen_memory_list', 'agen_memory_search', 'agen_memory_append',
-  // the user's own private memory: the Editor checks every note before it keeps one, and the user can remove any
-  'agen_recall', 'agen_remember',
+  // looking into the user's own private memory (agen_remember is judged by what it is asked to do: see plainRemember)
+  'agen_recall',
   // scene edits that Unity can undo, and running the game
   'agen_create_gameobject', 'agen_modify_gameobject', 'agen_manage_component', 'agen_set_component_properties',
   'agen_set_selection', 'agen_playmode', 'agen_run_tests', 'agen_refresh_assets',
@@ -25,6 +26,36 @@ const INTERNAL = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', '
 const READERS = new Set(['Read', 'Glob', 'Grep', 'LS']);
 const WRITERS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const MAX_CODE = 20000;
+
+// agen_remember, the user's private memory. A new note goes ahead: the Editor checks it and keeps it unconfirmed until
+// the user approves it. So does a rating. Changing a note, removing one, or saving although a similar note exists
+// (force) waits for the person: a poisoned file must not be able to rewrite or remove what the user keeps.
+const ADDS_OR_RATES = new Set(['save', 'helped', 'wrong']);
+function plainRemember(input) {
+  const action = input.action === undefined ? 'save' : input.action;
+  if (!ADDS_OR_RATES.has(action)) return false;
+  if (input.force !== undefined && input.force !== false) return false;
+  // A new note names no existing one. With an id this is no plain save, whatever the Editor would make of it.
+  return action !== 'save' || input.id === undefined || input.id === null || input.id === '';
+}
+/** One line for a card: no line breaks or control characters, and never longer than a title may be. */
+const oneLine = (s, max) => String(s == null ? '' : s).replace(/[\p{Cc}\u2028\u2029\s]+/gu, ' ').trim().slice(0, max);
+function describeRemember(input) {
+  const id = oneLine(input.id, 40);
+  const forced = input.force !== undefined && input.force !== false;
+  const [title, detail] = input.action === 'forget' ? ['Remove a note from your memory?', 'wants to remove this note from your memory.']
+    : input.action === 'update' ? ['Change a note in your memory?', 'wants to change this note in your memory.']
+      : forced && (input.action === undefined || input.action === 'save') ? ['Save a similar note to your memory?', 'wants to save this note although a similar one is in your memory already.']
+        : ['Change your memory?', 'wants to change your memory.'];
+  return {
+    // The key is a fingerprint of the whole request, so "allow for this chat" covers this one change only, and no
+    // text of the note is kept in it.
+    key: 'memory:' + crypto.createHash('sha256').update(JSON.stringify(input)).digest('hex'),
+    title, detail,
+    // The id and the title, never more of the note: cards are kept with the chat.
+    code: [id && `[${id}]`, oneLine(input.title, 100)].filter(Boolean).join(' '),
+  };
+}
 
 /** Follow links even when the last part of the path does not exist yet. */
 function real(p) {
@@ -137,6 +168,7 @@ function describe(tool, input, cwd) {
     const verb = { move: 'Move', copy: 'Copy', delete: 'Delete' }[input.action] || 'Replace';
     return { key: `${mine}:${input.action}`, title: `${verb} ${path.posix.basename(String(input.path || 'a file'))}?`, detail: "This changes files in your project. Ctrl+Z can't undo it.", code: clip([input.path, input.destination].filter(Boolean).join('\nto ')) };
   }
+  if (mine === 'agen_remember') return describeRemember(input);
   if (mine === 'agen_execute_code') return { key: 'code:' + input.code, title: 'Run code inside Unity?', detail: 'wants to run this code in your Editor.', code: clip(input.code) };
   if (mine === 'agen_execute_menu_item') return { key: 'menu:' + input.menuPath, title: 'Use a Unity menu?', detail: 'wants to click this menu item.', code: clip(input.menuPath) };
   if (mine === 'agen_apply_fixes') {
@@ -189,6 +221,7 @@ function safe(tool, input, cwd) {
   const mine = ours(tool);
   if (!mine) return false;
   if (GOES_AHEAD.has(mine)) return true;
+  if (mine === 'agen_remember') return plainRemember(input);
   // A new colour means a new material file, so asking each time would be noise. Replacing a file still asks.
   return mine === 'agen_manage_asset' && /^create_(material|prefab)$/.test(input.action || '') && !!input.path && plain(input.path)
     && inside(path.join(cwd, 'Assets'), path.resolve(cwd, input.path)) && !fs.existsSync(path.resolve(cwd, input.path));

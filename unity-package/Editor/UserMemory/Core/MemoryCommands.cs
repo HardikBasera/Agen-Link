@@ -132,7 +132,9 @@ namespace AgenLink.UserMemory
                     }
                     default:
                     {
-                        data = new JObject { ["rules"] = Strings(service.Pinned()) };
+                        // With the session's name the service knows what this session was told already, so its
+                        // first search does not repeat these rules. Without one the caller counts as "no name".
+                        data = new JObject { ["rules"] = Strings(service.Pinned(Text(p, "session"))) };
                         break;
                     }
                 }

@@ -329,7 +329,7 @@ public class MemoryCommandsTests
         Note actions = Seed(NoteTypes.Style, "Read Input System actions from one asset");
 
         // The line the helper sends for agen_recall {query}: what it does not have is simply not there.
-        JObject plain = Data("memory_recall", new JObject { ["query"] = "Input System", ["session"] = "0f1e2d3c4b5a6978", ["sessionChars"] = 0, ["includePinned"] = false });
+        JObject plain = Data("memory_recall", new JObject { ["query"] = "Input System", ["session"] = "helper-session-1", ["sessionChars"] = 0, ["includePinned"] = false });
         Assert.AreEqual(3, Strings(plain["ids"]).Count);
         StringAssert.StartsWith(MemoryService.Header + "\n", (string)plain["text"]);
 
@@ -355,14 +355,15 @@ public class MemoryCommandsTests
             ["action"] = "save", ["type"] = "mistake", ["title"] = "Qualify UnityEngine.Debug in files that import System.Diagnostics",
             ["summary"] = "CS0104 after adding a using System line", ["body"] = "Two namespaces define Debug.\nWrite UnityEngine.Debug.",
             ["tags"] = new JArray("scripting", "errors/compile"), ["triggers"] = new JArray("CS0104"), ["scope"] = new JArray("unity6"),
-            ["source"] = "user", ["force"] = false, ["session"] = "0f1e2d3c4b5a6978", ["sessionWrites"] = 0,
+            ["source"] = "user", ["force"] = false, ["session"] = "helper-session-1", ["sessionWrites"] = 0,
         });
 
         CollectionAssert.AreEqual(new[] { "text", "ids", "wrote" }, Names(data));
         Assert.AreEqual(JTokenType.Boolean, data["wrote"].Type);
         Assert.IsTrue((bool)data["wrote"]);
         string id = Strings(data["ids"])[0];
-        Assert.AreEqual("Saved [" + id + "].", (string)data["text"]);
+        Assert.AreEqual("Saved [" + id + "]. It stays unconfirmed until the user approves it in the Memory tab.", (string)data["text"]);
+        Assert.AreEqual(NoteStatus.Candidate, _store.Read(id).Status, "source user is a label, not the user's approval");
 
         Note note = _store.Read(id);
         Assert.AreEqual(NoteTypes.Mistake, note.Type);
@@ -373,7 +374,7 @@ public class MemoryCommandsTests
         CollectionAssert.AreEqual(new[] { "CS0104" }, note.Triggers);
         CollectionAssert.AreEqual(new[] { "unity6" }, note.Scope);
         Assert.AreEqual(NoteSource.User, note.Source);
-        CollectionAssert.AreEqual(new[] { "c:0f1e2d3c4b5a6978" }, note.ConfirmSessions);
+        CollectionAssert.AreEqual(new[] { "c:helper-session-1" }, note.ConfirmSessions);
     }
 
     [Test]
@@ -395,10 +396,12 @@ public class MemoryCommandsTests
         Assert.AreEqual("First body.", _store.Read(id).Body, "what was not sent stays");
 
         JObject helped = Data("memory_remember", new JObject { ["action"] = "helped", ["id"] = id, ["session"] = "later" });
-        Assert.AreEqual("Counted: [" + id + "] helped. It is now confirmed.", (string)helped["text"], "session");
+        Assert.AreEqual("Counted: [" + id + "] helped.", (string)helped["text"]);
+        Assert.AreEqual("That was already counted for this session.", (string)Data("memory_remember", new JObject { ["action"] = "helped", ["id"] = id, ["session"] = "later" })["text"], "session");
+        Assert.AreEqual(NoteStatus.Candidate, _store.Read(id).Status, "only the user confirms a note");
 
         JObject capped = Data("memory_remember", new JObject { ["type"] = "style", ["title"] = "Use tabs in shader code", ["sessionWrites"] = 8 });
-        Assert.AreEqual("That is enough notes for one session. Tell the user what else is worth keeping.", (string)capped["text"], "sessionWrites");
+        Assert.AreEqual("That is enough notes for one session. Tell the user what else is worth keeping. Do not save it anywhere else; tell the user.", (string)capped["text"], "sessionWrites");
         Assert.IsFalse((bool)capped["wrote"]);
     }
 
@@ -407,11 +410,11 @@ public class MemoryCommandsTests
     {
         // The AI must read the sentence, so it is data and not a bridge error.
         string response = Handle(Line("memory_remember", new JObject { ["type"] = "style", ["title"] = new string('x', 101) }));
-        Assert.AreEqual("{\"id\":\"r1\",\"ok\":true,\"data\":{\"text\":\"The title is too long: 101 characters. The limit is 100.\",\"ids\":[],\"wrote\":false}}", response);
+        Assert.AreEqual("{\"id\":\"r1\",\"ok\":true,\"data\":{\"text\":\"The title is too long: 101 characters. The limit is 100. Do not save it anywhere else; tell the user.\",\"ids\":[],\"wrote\":false}}", response);
 
         _context.Mode = "off";
-        Assert.AreEqual("{\"id\":\"r1\",\"ok\":true,\"data\":{\"text\":\"The memory is switched off for this project.\",\"ids\":[],\"bodies\":[],\"chars\":0}}", Handle(Line("memory_recall")));
-        Assert.AreEqual("{\"id\":\"r1\",\"ok\":true,\"data\":{\"text\":\"The memory is switched off for this project.\",\"ids\":[],\"wrote\":false}}", Handle(Line("memory_remember")));
+        Assert.AreEqual("{\"id\":\"r1\",\"ok\":true,\"data\":{\"text\":\"The memory is switched off for this project. Go on without it.\",\"ids\":[],\"bodies\":[],\"chars\":0}}", Handle(Line("memory_recall")));
+        Assert.AreEqual("{\"id\":\"r1\",\"ok\":true,\"data\":{\"text\":\"The memory is switched off for this project. Do not save it anywhere else; tell the user.\",\"ids\":[],\"wrote\":false}}", Handle(Line("memory_remember")));
     }
 
     [Test]
@@ -543,7 +546,29 @@ public class MemoryCommandsTests
         StringAssert.EndsWith("Only ids and titles are shown now.", (string)Data("memory_recall", new JObject { ["ids"] = new JArray(note.Id), ["sessionChars"] = 1e12 })["text"]);
 
         JObject noTitle = Data("memory_remember", new JObject { ["type"] = "style", ["title"] = 12345 });
-        Assert.AreEqual("A note needs a title.", (string)noTitle["text"]);
+        Assert.AreEqual("A note needs a title. Do not save it anywhere else; tell the user.", (string)noTitle["text"]);
+    }
+
+    [Test]
+    public void Handle_PinnedTakesTheSession_SoTheFirstLookupDoesNotRepeatTheRules()
+    {
+        Seed(NoteTypes.Workflow, "Never save the scene without asking", "", "", n => n.Pinned = true);
+        Seed(NoteTypes.Style, "Comments in plain English");
+        var nothing = new JObject { ["query"] = "volumetric clouds raymarching", ["session"] = "helper-session-1", ["sessionChars"] = 0, ["includePinned"] = false };
+
+        // The helper asks for the rules beside its first search, with the same session name.
+        CollectionAssert.AreEqual(new[] { "Never save the scene without asking" }, Strings(Data("memory_pinned", new JObject { ["session"] = "helper-session-1" })["rules"]));
+        JObject first = Data("memory_recall", nothing);
+        Assert.AreEqual("No notes match. No need to search again for this task.\n\nAlways for this user:\n- Comments in plain English", (string)first["text"]);
+        Assert.AreEqual(((string)first["text"]).Length, (int)first["chars"], "the block is counted");
+        Assert.AreEqual("{\"id\":\"r1\",\"ok\":true,\"data\":{\"rules\":[]}}", Handle(Line("memory_pinned", new JObject { ["session"] = "helper-session-1" })), "nothing once the block was sent");
+        Assert.AreEqual("No notes match. No need to search again for this task.", (string)Data("memory_recall", nothing)["text"], "the first lookup only");
+
+        // A session whose search arrives first gets the pinned rule in the block, and nothing from memory_pinned after it.
+        nothing["session"] = "another";
+        StringAssert.EndsWith("Always for this user:\n- Never save the scene without asking\n- Comments in plain English", (string)Data("memory_recall", nothing)["text"]);
+        Assert.AreEqual(0, Strings(Data("memory_pinned", new JObject { ["session"] = "another" })["rules"]).Count);
+        Assert.AreEqual(1, Strings(Data("memory_pinned", new JObject { ["session"] = 7 })["rules"]).Count, "a session of the wrong kind counts as none");
     }
 
     [Test]
@@ -619,8 +644,8 @@ public class MemoryCommandsTests
         Note note = SeedCs0104();
         string[] good =
         {
-            Line("memory_recall", new JObject { ["query"] = "CS0104 ambiguous reference", ["ids"] = new JArray(note.Id), ["type"] = "mistake", ["limit"] = 5, ["session"] = "0f1e2d3c4b5a6978", ["sessionChars"] = 120, ["includePinned"] = true }),
-            Line("memory_remember", new JObject { ["action"] = "save", ["type"] = "style", ["title"] = "Use tabs in shader code", ["body"] = "Tabs, four wide.", ["tags"] = new JArray("shaders"), ["source"] = "user", ["session"] = "0f1e2d3c4b5a6978", ["sessionWrites"] = 8 }),
+            Line("memory_recall", new JObject { ["query"] = "CS0104 ambiguous reference", ["ids"] = new JArray(note.Id), ["type"] = "mistake", ["limit"] = 5, ["session"] = "helper-session-1", ["sessionChars"] = 120, ["includePinned"] = true }),
+            Line("memory_remember", new JObject { ["action"] = "save", ["type"] = "style", ["title"] = "Use tabs in shader code", ["body"] = "Tabs, four wide.", ["tags"] = new JArray("shaders"), ["source"] = "user", ["session"] = "helper-session-1", ["sessionWrites"] = 8 }),
             Line("memory_hints", new JObject { ["texts"] = new JArray("error CS0104: 'Debug' is an ambiguous reference"), ["exclude"] = new JArray(note.Id), ["max"] = 2 }),
             Line("memory_pinned"),
         };

@@ -87,14 +87,18 @@ namespace AgenLink.UserMemory
         /// <summary>
         /// Makes a new memory: a random master key, a random store id and the key file. It never replaces a file:
         /// when one is there, or turns up while this is working (another window was faster), it is left untouched and
-        /// an IOException is thrown; load that file then. Throws <see cref="KeyProtectorException"/>, and writes
-        /// nothing, when this system cannot protect the key. Gives back the keyring, ready to use.
+        /// an IOException is thrown; load that file then. That IOException is the same in both cases and is the only
+        /// one with the HResult <see cref="MemoryFiles.AlreadyThereHResult"/>: any other IOException means that the
+        /// key file could not be written. Throws <see cref="KeyProtectorException"/>, and writes nothing, when this
+        /// system cannot protect the key. The path has to be a full one (<see cref="MemoryFiles.IsFullPath"/>).
+        /// Gives back the keyring, ready to use.
         /// </summary>
         public static Keyring Create(string path, IKeyProtector protector)
         {
             if (string.IsNullOrEmpty(path)) throw new ArgumentException("A path for the key file is needed.", nameof(path));
             if (protector == null) throw new ArgumentNullException(nameof(protector));
-            if (File.Exists(path)) throw new IOException("The key file " + Path.GetFileName(path) + " is already there. It was left unchanged.");
+            if (!MemoryFiles.IsFullPath(path)) throw new ArgumentException("A full path for the key file is needed, one that does not depend on the current folder.", nameof(path));
+            if (File.Exists(path)) throw MemoryFiles.AlreadyThere(Path.GetFileName(path));
 
             byte[] master = MemoryCrypto.RandomBytes(MemoryCrypto.KeyLength);
             byte[] storeId = MemoryCrypto.RandomBytes(MemoryCrypto.StoreIdLength);

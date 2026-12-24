@@ -56,6 +56,7 @@ namespace AgenLink.UserMemory
     internal sealed class MemoryKeys : IDisposable
     {
         private static readonly byte[] CheckLabel = Encoding.ASCII.GetBytes("AgenLink.memory.v1.keycheck");
+        private static readonly byte[] OriginLabel = Encoding.ASCII.GetBytes("AgenLink.memory.v1.backup-origin");
         private bool _disposed;
 
         public readonly uint KeyId;
@@ -74,6 +75,19 @@ namespace AgenLink.UserMemory
         {
             ThrowIfDisposed();
             return MemoryCrypto.HmacSha256(Mac, CheckLabel);
+        }
+
+        /// <summary>
+        /// Shows that this very memory made some data: HMAC-SHA256 under a key of its own, made from the tag key. It goes
+        /// into a backup, so that a restore can tell the user's own file from one that only says it is.
+        /// </summary>
+        public byte[] OriginProof(byte[] data)
+        {
+            ThrowIfDisposed();
+            if (data == null) throw new ArgumentNullException(nameof(data));
+            byte[] key = MemoryCrypto.HmacSha256(Mac, OriginLabel);
+            try { return MemoryCrypto.HmacSha256(key, data); }
+            finally { Array.Clear(key, 0, key.Length); }
         }
 
         internal void ThrowIfDisposed()

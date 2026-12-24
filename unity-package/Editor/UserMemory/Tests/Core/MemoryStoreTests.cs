@@ -314,6 +314,35 @@ public class MemoryStoreTests
     }
 
     [Test]
+    public void StoreId_AndOriginProof_BelongToOneMemory()
+    {
+        byte[] data = { 1, 2, 3 };
+        using (var bed = new Bed()) using (var elsewhere = new Bed())
+        {
+            MemoryStore store = bed.Open();
+            Assert.AreEqual("", store.StoreId, "no memory yet");
+            Assert.IsNull(store.OriginProof(data));
+            Assert.IsFalse(Directory.Exists(bed.Folder), "asking makes nothing");
+
+            store.Save(Bed.NewNote("First"), "user");
+            StringAssert.IsMatch("^[0-9a-f]{32}$", store.StoreId);
+            MemoryStore again = bed.Open();
+            Assert.AreEqual(store.StoreId, again.StoreId, "the id stays with the memory");
+            CollectionAssert.AreEqual(store.OriginProof(data), again.OriginProof(data));
+
+            MemoryStore other = elsewhere.Open();
+            other.Save(Bed.NewNote("First"), "user");
+            Assert.AreNotEqual(store.StoreId, other.StoreId);
+            CollectionAssert.AreNotEqual(store.OriginProof(data), other.OriginProof(data));
+
+            MemoryStore locked = bed.Open(new StandIn(2));
+            Assert.AreEqual(StoreState.Locked, locked.State);
+            Assert.AreEqual("", locked.StoreId);
+            Assert.IsNull(locked.OriginProof(data));
+        }
+    }
+
+    [Test]
     public void Save_NoPlainTextReachesTheDisk()
     {
         MemoryStore store = _bed.Open();

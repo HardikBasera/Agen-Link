@@ -124,6 +124,25 @@ public class MemoryCryptoTests
     }
 
     [Test]
+    public void OriginProof_IsTheSameForOneMemory_AndDifferentForAnotherMemoryOrOtherData()
+    {
+        byte[] data = Encoding.UTF8.GetBytes("a backup made on Monday");
+        byte[] changed = Encoding.UTF8.GetBytes("a backup made on Friday");
+        using (MemoryKeys a = Keys()) using (MemoryKeys b = Keys())
+        using (MemoryKeys other = MemoryCrypto.DeriveKeys(Enumerable.Repeat((byte)9, 32).ToArray(), new byte[16], 1))
+        {
+            Assert.AreEqual(32, a.OriginProof(data).Length);
+            CollectionAssert.AreEqual(a.OriginProof(data), b.OriginProof(data));
+            CollectionAssert.AreNotEqual(a.OriginProof(data), a.OriginProof(changed));
+            CollectionAssert.AreNotEqual(a.OriginProof(data), other.OriginProof(data));
+            CollectionAssert.AreNotEqual(a.OriginProof(data), MemoryCrypto.HmacSha256(a.Mac, data), "the key for the tags must not do this job as well");
+        }
+        MemoryKeys gone = Keys();
+        gone.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => gone.OriginProof(data));
+    }
+
+    [Test]
     public void DeriveKeys_RefusesAKeyOfTheWrongSize()
     {
         Assert.Throws<ArgumentException>(() => MemoryCrypto.DeriveKeys(new byte[31], new byte[16], 1));

@@ -291,6 +291,39 @@ namespace AgenLink.UserMemory
             }
         }
 
+        /// <summary>
+        /// The id of this memory (32 hex digits), or an empty text while there is none or it cannot be opened. It is no
+        /// secret: it only tells two memories apart.
+        /// </summary>
+        public string StoreId
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    Enter(true);
+                    if (_keyring == null) return "";
+                    var hex = new StringBuilder(2 * _keyring.StoreId.Length);
+                    foreach (byte b in _keyring.StoreId) hex.Append(b.ToString("x2", CultureInfo.InvariantCulture));
+                    return hex.ToString();
+                }
+            }
+        }
+
+        /// <summary>
+        /// Shows that this very memory made some data (see <see cref="MemoryKeys.OriginProof"/>), or null while the memory
+        /// is not open.
+        /// </summary>
+        public byte[] OriginProof(byte[] data)
+        {
+            if (data == null) throw new ArgumentNullException(nameof(data));
+            lock (_gate)
+            {
+                Enter(true);
+                return _keyring == null ? null : _keyring.Keys.OriginProof(data);
+            }
+        }
+
         private string KeyPath { get { return Path.Combine(_folder, "keyring.alk"); } }
         private string IndexPath { get { return Path.Combine(_folder, "index" + Extension); } }
         private string ActivityPath { get { return Path.Combine(_folder, "activity" + Extension); } }
@@ -577,7 +610,11 @@ namespace AgenLink.UserMemory
             }
         }
 
-        /// <summary>Deletes the notes that have been in the trash for more than <see cref="TrashDays"/> days, with their earlier versions. Gives the number.</summary>
+        /// <summary>
+        /// Deletes the notes that have been in the trash for more than <see cref="TrashDays"/> days, with their earlier
+        /// versions. Gives the number of notes that are gone completely. A note of which a file is in use right now
+        /// stays in the trash, is not counted and is tried again by the next purge.
+        /// </summary>
         public int PurgeTrash()
         {
             lock (_gate)
@@ -587,25 +624,32 @@ namespace AgenLink.UserMemory
             }
         }
 
-        /// <summary>Deletes a note in the trash for good, with its earlier versions. False when it is not in the trash.</summary>
+        /// <summary>
+        /// Deletes a note in the trash for good, with every earlier version. False when it is not in the trash.
+        /// Throws an IOException with a plain sentence when a file of the note could not be deleted: the note is then
+        /// still in the trash, and asking again finishes the work.
+        /// </summary>
         public bool DeleteForever(string id)
         {
             lock (_gate)
             {
                 if (!Writable(false) || !Note.IsValidId(id) || !File.Exists(TrashPath(id))) return false;
-                return UnderLock(LockTimeoutMs, false, null, (now, events) =>
+                string problem = null;
+                bool gone = UnderLock(LockTimeoutMs, false, null, (now, events) =>
                 {
                     if (!File.Exists(TrashPath(id))) return false;
-                    DeleteFile(TrashPath(id));
-                    DeleteHistory(id);
-                    return true;
+                    problem = RemoveForGood(id);
+                    return problem == null;
                 });
+                // Said after the change ended in the usual way: nothing is half-done that a repair would have to mend.
+                if (problem != null) throw new IOException(problem);
+                return gone;
             }
         }
 
         /// <summary>
         /// Checks every note file, sets aside what fails, makes the index again, deletes temp files older than an
-        /// hour and trash older than <see cref="TrashDays"/> days.
+        /// hour, trash older than <see cref="TrashDays"/> days and earlier versions of notes that are nowhere any more.
         /// </summary>
         public CheckReport CheckAll()
         {
@@ -620,6 +664,7 @@ namespace AgenLink.UserMemory
                     MemoryFiles.DeleteStaleTemps(NotesDir, hour);
                     MemoryFiles.DeleteStaleTemps(HistoryDir, hour);
                     PurgeOldTrash(now);
+                    RemoveOrphanHistory();
                     try
                     {
                         if (!File.Exists(ReadMePath)) MemoryFiles.WriteAtomic(ReadMePath, Utf8.GetBytes(ReadMeText));
@@ -1713,9 +1758,109 @@ namespace AgenLink.UserMemory
             for (int i = keep; i < revs.Count; i++) TryDelete(HistoryPath(id, revs[i]));
         }
 
-        private void DeleteHistory(string id)
+        /// <summary>
+        /// Every file in history/ that belongs to a note: its earlier versions "(id).(rev).alm", and whatever else has
+        /// a name that starts with "(id)." (the temp file of a writer that died, a copy somebody made). Throws when
+        /// the folder cannot be listed: "could not look" must never be taken for "nothing there".
+        /// </summary>
+        private FileInfo[] HistoryFiles(string id)
         {
-            PruneHistory(id, 0);
+            string start = id + ".";
+            var files = new List<FileInfo>();
+            foreach (FileInfo file in List(HistoryDir, start + "*"))
+                if (file.Name.StartsWith(start, StringComparison.OrdinalIgnoreCase)) files.Add(file);
+            return files.ToArray();
+        }
+
+        /// <summary>
+        /// Under the lock: removes a deleted note for good. First every file of the note in history/, then the file in
+        /// the trash. The trash file goes last on purpose: while anything of the note is left, the note is still in
+        /// the trash, where the user sees it and where deleting it can be asked for again. An earlier version must
+        /// never stay behind with nothing left that points to it. Gives null when everything is gone, else the
+        /// sentence that says why not.
+        /// </summary>
+        private string RemoveForGood(string id)
+        {
+            FileInfo[] versions;
+            try
+            {
+                versions = HistoryFiles(id);
+            }
+            catch (IOException)
+            {
+                return FolderProblem;
+            }
+            try
+            {
+                foreach (FileInfo version in versions) DeleteFile(version.FullName);
+                DeleteFile(TrashPath(id));
+            }
+            catch (IOException)
+            {
+                return FileInUse;
+            }
+            return null;
+        }
+
+        /// <summary>The note id at the start of a file name, or null when the name does not start with one.</summary>
+        private static string LeadingId(string fileName)
+        {
+            if (fileName == null || fileName.Length < Note.IdLength) return null;
+            string id = fileName.Substring(0, Note.IdLength);
+            return Note.IsValidId(id) ? id : null;
+        }
+
+        /// <summary>
+        /// Part of the full check, under the lock: earlier versions whose note is nowhere any more are deleted. A
+        /// note is somewhere while a file with its id is in notes/, in the trash or in quarantine/ (also under
+        /// another note's name: a sealed file says on its cover which note it is). What is left are the versions of
+        /// notes that were deleted for good or whose file disappeared: nothing points to them, nobody could ever
+        /// delete them, and "deleted" has to mean deleted.
+        /// Nothing is deleted on a guess: when a folder cannot be listed or a file in quarantine/ cannot be looked
+        /// at, the next check tries again. A leftover that is in use waits for the next check too.
+        /// </summary>
+        private void RemoveOrphanHistory()
+        {
+            try
+            {
+                FileInfo[] versions = List(HistoryDir, "*");
+                if (versions.Length == 0) return;
+
+                var there = new HashSet<string>(StringComparer.Ordinal);
+                foreach (string folder in new[] { NotesDir, TrashDir, QuarantineDir })
+                {
+                    foreach (FileInfo file in List(folder, "*"))
+                    {
+                        string id = LeadingId(file.Name);
+                        if (id != null) there.Add(id);
+                        if (folder != QuarantineDir) continue;
+
+                        byte[] bytes;
+                        SealedHeader header;
+                        if (MemoryFiles.TryReadShared(file.FullName, out bytes) && MemoryCrypto.TryReadHeader(bytes, out header) && Note.IsValidId(header.RecordId))
+                            there.Add(header.RecordId);
+                    }
+                }
+
+                foreach (FileInfo version in versions)
+                {
+                    string name = version.Name;
+                    string id = LeadingId(name);
+                    if (id == null || name.Length == Note.IdLength || name[Note.IdLength] != '.' || there.Contains(id)) continue;
+                    try
+                    {
+                        DeleteFile(version.FullName);
+                    }
+                    catch (IOException)
+                    {
+                        // In use. The next check tries again.
+                    }
+                }
+            }
+            catch (IOException)
+            {
+                // Could not look at everything, so nothing more is deleted now.
+            }
         }
 
         private List<string> OldTrash(DateTime now)
@@ -1736,9 +1881,8 @@ namespace AgenLink.UserMemory
             int purged = 0;
             foreach (string path in OldTrash(now))
             {
-                if (!TryDelete(path)) continue;
-                DeleteHistory(IdOf(Path.GetFileName(path)));
-                purged++;
+                // A note of which a file cannot be deleted now stays in the trash, and the next purge tries again.
+                if (RemoveForGood(IdOf(Path.GetFileName(path))) == null) purged++;
             }
             return purged;
         }

@@ -10,6 +10,7 @@ const MINE = {
   agen_ping: fixed('Checking the connection', 'Checked the connection'),
   agen_get_project_info: fixed('Looking at your project', 'Looked at your project'),
   agen_recall: fixed('Checking your memory', 'Checked your memory'),
+  agen_memory_append: fixed('Saving a project note', 'Saved a project note'), // the other two project-notes tools only look: see GROUPS
   agen_read_console: fixed('Reading the Console', 'Read the Console'),
   agen_get_compile_errors: fixed('Checking that it compiles', 'Checked that it compiles'),
   agen_refresh_assets: fixed('Loading the changes into Unity', 'Loaded the changes into Unity'),

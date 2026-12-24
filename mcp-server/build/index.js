@@ -3,10 +3,11 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { tools } from "./tools.js";
 import { Says } from "./says.js";
-import { memoryInstructions } from "./userMemory.js";
+import { memoryInstructions, noteEditor } from "./userMemory.js";
 const PORT = Number.parseInt(process.env.AGEN_LINK_PORT ?? "6577", 10);
 // While the user's personal memory is on, one sentence tells the AI that it exists. Off: nothing is sent.
 const instructions = memoryInstructions();
+noteEditor(PORT);
 const server = new McpServer({
     name: "agen-link",
     version: "0.5.2",

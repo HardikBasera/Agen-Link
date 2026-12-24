@@ -39,15 +39,56 @@ namespace AgenLink.UserMemory
 
         private static bool _warnedMirror;
 
-        /// <summary>The whole memory, for every project on this PC. On by default.</summary>
+        /// <summary>
+        /// The whole memory, for every project on this PC. On by default. Off as well while another open Editor has
+        /// switched it off: this Editor's own setting does not know that, but the flag file they share does.
+        /// </summary>
         public static bool Enabled
         {
-            get { return EditorPrefs.GetBool(KeyPrefix + "Enabled", true); }
+            get { return OwnEnabled && !FlaggedOff(); }
             set
             {
                 if (value == Enabled) return;
                 EditorPrefs.SetBool(KeyPrefix + "Enabled", value);
-                Apply();
+                SessionState.EraseBool(SeenKey);   // a click here starts over: what was seen before says nothing about it
+                Apply(value);
+            }
+        }
+
+        /// <summary>
+        /// In this Editor session "off.flag" was in place while this Editor's own setting was "off". When the flag is
+        /// gone later, another Editor switched the memory on. Without the mark (a fresh start) a missing flag is written.
+        /// </summary>
+        private static string SeenKey
+        {
+            get { return KeyPrefix + "OffFlagSeen"; }
+        }
+
+        /// <summary>This Editor's own setting. It is as old as this Editor: a change made in another one is not in it.</summary>
+        private static bool OwnEnabled
+        {
+            get { return EditorPrefs.GetBool(KeyPrefix + "Enabled", true); }
+        }
+
+        /// <summary>
+        /// The mode by this Editor's own settings alone, for the snapshot. The files are not in it on purpose: they are
+        /// read again for every request, so the memory works again as soon as another Editor takes its flag away.
+        /// </summary>
+        internal static string OwnMode
+        {
+            get { return OwnEnabled ? ProjectMode : Off; }
+        }
+
+        private static bool FlaggedOff()
+        {
+            try
+            {
+                string root = UserMemoryHost.Root();
+                return MemoryFiles.IsFullPath(root) && File.Exists(Path.Combine(root, "off.flag"));
+            }
+            catch (Exception)
+            {
+                return true;   // a switch that cannot be read counts as "off"
             }
         }
 
@@ -61,7 +102,7 @@ namespace AgenLink.UserMemory
                 if (word == ProjectMode) return;
                 if (word == Learn) EditorPrefs.DeleteKey(ModeKey());
                 else EditorPrefs.SetString(ModeKey(), word);
-                Apply();
+                Apply(false);
             }
         }
 
@@ -91,22 +132,34 @@ namespace AgenLink.UserMemory
         /// "project-&lt;key&gt;.mode" holds "use" or "off" (no file means "learn"). Called at load and after every
         /// change. Touches the disk only when something differs, and creates the folder only for a file that is needed.
         /// </summary>
-        internal static void WriteMirrorFiles()
+        /// <param name="switchedOn">
+        /// True only when the user has just switched the whole memory on here. Nothing else removes "off.flag": it may be
+        /// another open Editor's, and a script reload in this one must not switch the memory on again behind the user's back.
+        /// </param>
+        internal static void WriteMirrorFiles(bool switchedOn = false)
         {
             try
             {
                 string root = UserMemoryHost.Root();
                 string project = UserMemoryHost.ProjectFolder();
                 // Nothing of the memory is ever written inside a project, not even a switch.
-                if (string.IsNullOrEmpty(root) || !Path.IsPathRooted(root) || MemoryFiles.IsInside(root, project)) return;
+                if (!MemoryFiles.IsFullPath(root) || MemoryFiles.IsInside(root, project)) return;
 
                 string offFlag = Path.Combine(root, "off.flag");
-                bool off = !Enabled;
-                if (off != File.Exists(offFlag))
+                bool flagged = File.Exists(offFlag);
+                if (!OwnEnabled && !flagged && SessionState.GetBool(SeenKey, false) && Directory.Exists(root))
                 {
-                    if (off) MemoryFiles.WriteAtomic(offFlag, new byte[0]);
-                    else File.Delete(offFlag);
+                    // The flag was there for this Editor's own "off" and is gone. Only a click on "on" removes it, so the
+                    // user switched the memory on in another Editor. That is the latest choice, and it counts here too.
+                    EditorPrefs.SetBool(KeyPrefix + "Enabled", true);
+                    SessionState.EraseBool(SeenKey);
                 }
+                if (!OwnEnabled)
+                {
+                    if (!flagged) MemoryFiles.WriteAtomic(offFlag, new byte[0]);
+                    SessionState.SetBool(SeenKey, true);
+                }
+                else if (switchedOn && flagged) File.Delete(offFlag);
 
                 string modeFile = Path.Combine(root, "project-" + ProjectKey.Of(project) + ".mode");
                 string mode = ProjectMode;
@@ -128,9 +181,9 @@ namespace AgenLink.UserMemory
             }
         }
 
-        private static void Apply()
+        private static void Apply(bool switchedOn)
         {
-            WriteMirrorFiles();
+            WriteMirrorFiles(switchedOn);
             Action handler = Changed;
             if (handler != null) handler();
         }
@@ -157,7 +210,7 @@ namespace AgenLink.UserMemory
         {
             try
             {
-                if (string.IsNullOrEmpty(root) || !Path.IsPathRooted(root) || !IsPlainName(projectKey)) return Off;
+                if (!MemoryFiles.IsFullPath(root) || !IsPlainName(projectKey)) return Off;
                 if (File.Exists(Path.Combine(root, "off.flag"))) return Off;
 
                 string file = Path.Combine(root, "project-" + projectKey + ".mode");

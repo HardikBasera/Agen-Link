@@ -107,12 +107,30 @@ public class CommitGuardTests
     }
 
     [Test]
-    public void MemoryOffOrNotReady_MeansNoGitCall()
+    public void NotesThatCannotBeRead_AskInsteadOfPassingSilently()
     {
-        _notes = null;   // what the guard is told while the memory is off for this project or cannot be read
-        Assert.IsNull(CommitGuard.Check(false, Git(Diff("Assets/a.txt", NoteText))), "The commit goes on");
-        Assert.AreEqual(0, _gitCalls, "git is not asked");
-        Assert.AreEqual(0, _questions.Count, "Nobody is asked anything");
+        _notes = null;   // what the guard is told while the memory is locked, busy or not there
+        string stopped = CommitGuard.Check(false, Git(Diff("Assets/a.txt", NoteText)));
+        CollectionAssert.AreEqual(new[] { "Agen-Link could not check these files for text from your private notes. Go on anyway?" }, _questions, "The user is asked");
+        Assert.AreEqual("Cancelled. Nothing was committed. Agen-Link could not check these files for text from your private notes.", stopped, "Cancel stops the commit");
+        StringAssert.Contains("Nothing was pushed", CommitGuard.Check(true, Git("")), "Or the push");
+
+        _answer = true;
+        Assert.IsNull(CommitGuard.Check(false, Git("")), "The user's yes lets the commit go on");
+        Assert.AreEqual(3, _questions.Count, "Asked once each time");
+        Assert.AreEqual(0, _log.Count, "Nothing is logged: the user was told");
+    }
+
+    [Test]
+    public void OneNoteThatCannotBeRead_AsksUnlessAnotherNoteIsFound()
+    {
+        _notes.Add(new KeyValuePair<string, string>("bcdefghj34", null));   // this one is held by another program
+        Assert.IsNotNull(CommitGuard.Check(false, Git(Diff("Assets/a.txt", "Nothing private"))), "Cancel stops the commit");
+        Assert.AreEqual(LeakCheck.NotChecked, _questions[0], "No copy of the readable note, but the other one could not be compared");
+
+        CommitGuard.Check(false, Git(Diff("Assets/a.txt", NoteText)));
+        Assert.AreEqual(2, _questions.Count, "A copy that was found is asked about, once");
+        StringAssert.Contains("Assets/a.txt", _questions[1], "With the file's name");
     }
 
     [Test]
@@ -198,12 +216,13 @@ public class CommitGuardTests
     }
 
     [Test]
-    public void TroubleReadingTheNotes_IsLoggedAndTheCommitGoesOn()
+    public void TroubleReadingTheNotes_AsksWithoutShowingTheError()
     {
         CommitGuard.ReadNotes = ids => { throw new IOException("D:\\secret\\path with the note text"); };
-        Assert.IsNull(CommitGuard.Check(true, Git(Diff("A.md", NoteText))), "The push goes on");
-        Assert.AreEqual(1, _log.Count, "One line is logged");
-        StringAssert.DoesNotContain("secret", _log[0], "The error's own text is never logged: it could hold a path or a note");
+        string stopped = CommitGuard.Check(true, Git(Diff("A.md", NoteText)));
+        CollectionAssert.AreEqual(new[] { LeakCheck.NotChecked }, _questions, "The user is asked, in the fixed words: the error could hold a path or a note");
+        StringAssert.DoesNotContain("secret", stopped, "Nor does the sentence after Cancel show it");
+        Assert.AreEqual(0, _log.Count, "Nothing is logged");
     }
 
     [Test]
@@ -304,11 +323,154 @@ public class CommitGuardTests
         var second = new List<string>(identity) { "commit", "-m", "second" };
         Assert.IsTrue(GitIntegration.RunGit(repo, second.ToArray()).ok, "The second commit is made");
 
-        string stopped = GitIntegration.CheckOutgoing(repo, "HEAD");
+        string stopped = GitIntegration.CheckOutgoing(repo, "HEAD", false);
 
         Assert.AreEqual(1, _questions.Count, "The user is asked once, although the copy is not in the newest commit");
         StringAssert.Contains("Notes.md", _questions[0], "The question names the file");
         StringAssert.Contains("Push anyway?", _questions[0], "It asks about the push");
         Assert.IsNotNull(stopped, "Cancel stops the push");
+    }
+
+    // ---- pushing to another repository than before: what the old one has says nothing about the new one ----
+
+    private string _work, _old, _new;
+
+    /// <summary>A project folder and two empty repositories to push to, all in one temporary folder.</summary>
+    private void NewProjectWithTwoRemotes()
+    {
+        _temp = Path.Combine(Path.GetTempPath(), "agenlink-memory-" + Guid.NewGuid().ToString("N"));
+        _work = Path.Combine(_temp, "work");
+        _old = Path.Combine(_temp, "old.git");
+        _new = Path.Combine(_temp, "new.git");
+        Directory.CreateDirectory(_work);
+        if (!GitIntegration.RunGit(_temp, "--version").ok) Assert.Ignore("git is not installed here.");
+        MustRun(_temp, "init", "--bare", _old);
+        MustRun(_temp, "init", "--bare", _new);
+        MustRun(_work, "init");
+        MustRun(_work, "symbolic-ref", "HEAD", "refs/heads/main");
+    }
+
+    private static string MustRun(string folder, params string[] args)
+    {
+        GitIntegration.Result r = GitIntegration.RunGit(folder, args);
+        Assert.IsTrue(r.ok, "git " + args[0] + " works in a temporary folder: " + r.Message);
+        return r.stdout.Trim();
+    }
+
+    private void CommitFile(string name, string text)
+    {
+        File.WriteAllText(Path.Combine(_work, name), text + "\n");
+        MustRun(_work, "add", "-A");
+        MustRun(_work, "-c", "user.name=Agen-Link test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+            "commit", "-m", "Add " + name);
+    }
+
+    [Test]
+    public void RealGit_APushToAnotherRepositoryIsCheckedFromTheFirstCommitOn()
+    {
+        NewProjectWithTwoRemotes();
+        CommitFile("Notes.md", NoteText);
+        MustRun(_work, "remote", "add", "origin", _old);
+        MustRun(_work, "push", "-u", "origin", "main");   // the AI pushed it by itself, so nobody was asked
+
+        GitIntegration.Result push = GitIntegration.Push(_work, _new, "main");
+        Assert.AreEqual(1, _questions.Count, "The new repository gets every commit, so the user is asked although the old one had them all");
+        StringAssert.Contains("Notes.md", _questions[0], "The question names the file");
+        Assert.IsTrue(push.cancelled, "Cancel stops the push");
+        Assert.AreEqual("", MustRun(_new, "for-each-ref"), "Nothing arrived in the new repository");
+        Assert.AreEqual(_old, MustRun(_work, "config", "--get", "remote.origin.url"), "A stopped push leaves the address as it was");
+
+        GitIntegration.Push(_work, _new, "main");
+        Assert.AreEqual(2, _questions.Count, "Trying again asks again");
+
+        _answer = true;
+        push = GitIntegration.Push(_work, _new, "main");
+        Assert.IsTrue(push.ok, "The user's yes lets the push go on: " + push.Message);
+        StringAssert.Contains("refs/heads/main", MustRun(_new, "for-each-ref"), "The branch is in the new repository");
+
+        CommitFile("Later.txt", "A later change with nothing private in it at all.");
+        Assert.IsTrue(GitIntegration.Push(_work, _new, "main").ok, "The next push to the same repository works");
+        Assert.AreEqual(3, _questions.Count, "What that repository already has is not asked about once more");
+    }
+
+    [Test]
+    public void RealGit_BranchesOfTheOldRepositoryAreForgottenWithItsAddress()
+    {
+        NewProjectWithTwoRemotes();
+        CommitFile("Readme.txt", "A project file with ordinary words in it and nothing else.");
+        MustRun(_work, "remote", "add", "origin", _old);
+        MustRun(_work, "push", "-u", "origin", "main");
+        MustRun(_work, "remote", "set-head", "origin", "main");   // what a clone has too: a name that points at a branch
+        MustRun(_work, "checkout", "-b", "ai/feature");
+        CommitFile("Notes.md", NoteText);
+        MustRun(_work, "push", "-u", "origin", "ai/feature");     // the AI's own branch, in the old repository only
+        MustRun(_work, "checkout", "main");
+
+        Assert.IsTrue(GitIntegration.Push(_work, _new, "main").ok, "The branch without private text is pushed to the new repository");
+        Assert.AreEqual(0, _questions.Count, "There is nothing to ask about it");
+        Assert.AreEqual("refs/remotes/origin/main", MustRun(_work, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/"),
+            "Only what the new repository really has is remembered");
+
+        MustRun(_work, "merge", "--ff-only", "ai/feature");
+        Assert.IsTrue(GitIntegration.Push(_work, _new, "main").cancelled, "The second push would bring the AI's commit to the new repository");
+        Assert.AreEqual(1, _questions.Count, "So the user is asked");
+    }
+
+    [Test]
+    public void RealGit_LinkingAnotherRepositoryForgetsTheOldOnesBranchesEvenWhenItCannotBeReached()
+    {
+        NewProjectWithTwoRemotes();
+        CommitFile("Notes.md", NoteText);
+        MustRun(_work, "remote", "add", "origin", _old);
+        MustRun(_work, "push", "-u", "origin", "main");
+
+        string missing = Path.Combine(_temp, "nowhere.git");
+        GitIntegration.Link(_work, missing, "main");
+        Assert.AreEqual("", MustRun(_work, "for-each-ref", "refs/remotes/origin/"), "Nothing is known about a repository that could not be read");
+
+        MustRun(_temp, "init", "--bare", missing);
+        Assert.IsTrue(GitIntegration.Push(_work, missing, "main").cancelled, "The first push to the linked repository is stopped");
+        Assert.AreEqual(1, _questions.Count, "Because the user was asked");
+    }
+
+    [Test]
+    public void RealGit_LinkingTheSameRepositoryAgainKeepsWhatIsKnown()
+    {
+        NewProjectWithTwoRemotes();
+        CommitFile("Notes.md", NoteText);
+        _answer = true;
+        Assert.IsTrue(GitIntegration.Push(_work, _old, "main").ok, "The first push");
+        Assert.AreEqual(1, _questions.Count, "Asked once");
+
+        Assert.AreEqual(GitIntegration.LinkOutcome.LinkedClean, GitIntegration.Link(_work, _old, "main"), "Both sides are equal");
+        Assert.AreEqual("refs/remotes/origin/main", MustRun(_work, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/"),
+            "The branch is still known");
+        Assert.IsTrue(GitIntegration.Push(_work, _old, "main").ok, "Nothing new to push");
+        Assert.AreEqual(1, _questions.Count, "And nothing to ask");
+    }
+
+    [TestCase("https://github.com/Team/Game.git", "https://github.com/team/game", ExpectedResult = true)]
+    [TestCase("https://github.com/team/game/", "https://github.com/team/game.git", ExpectedResult = true)]
+    [TestCase("https://github.com/team/game.git", "https://github.com/team/game2.git", ExpectedResult = false)]
+    [TestCase("https://github.com/team/game.git", "https://github.com/other/game.git", ExpectedResult = false)]
+    [TestCase("", "https://github.com/team/game.git", ExpectedResult = false)]
+    [TestCase(null, "https://github.com/team/game.git", ExpectedResult = false)]
+    public bool SameAddress_IsTrueOnlyForTheSameRepository(string a, string b)
+    {
+        return GitIntegration.SameAddress(a, b);
+    }
+
+    // ---- linking an existing repository makes the first commit too ----
+
+    [Test]
+    public void Linking_SaysSoWhenTheUserStoppedTheFirstCommit()
+    {
+        string plain = GitIntegration.LinkMessage(GitIntegration.LinkOutcome.LinkedClean, null);
+        StringAssert.StartsWith("Linked.", plain, "Without a stopped commit the message is the usual one");
+
+        const string stopped = "Cancelled. Nothing was committed. Text from your private memory is in: Notes.md.";
+        string told = GitIntegration.LinkMessage(GitIntegration.LinkOutcome.LinkedClean, stopped);
+        StringAssert.StartsWith(plain, told, "The link itself still worked");
+        StringAssert.EndsWith(stopped, told, "The user reads that the first commit was not made, and why");
     }
 }

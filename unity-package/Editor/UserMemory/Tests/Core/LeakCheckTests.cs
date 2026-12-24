@@ -719,6 +719,14 @@ public class LeakCheckTests
     }
 
     [Test]
+    public void NotChecked_SaysPlainlyThatNothingWasCompared()
+    {
+        Assert.AreEqual("Agen-Link could not check these files for text from your private notes. Go on anyway?", LeakCheck.NotChecked);
+        Assert.AreEqual("Cancelled. Nothing was committed. Agen-Link could not check these files for text from your private notes.", LeakCheck.StoppedUnchecked(false));
+        Assert.AreEqual("Cancelled. Nothing was pushed. Agen-Link could not check these files for text from your private notes.", LeakCheck.StoppedUnchecked(true));
+    }
+
+    [Test]
     public void Question_WithoutHits_IsEmpty()
     {
         Assert.AreEqual("", LeakCheck.Question(null, false));

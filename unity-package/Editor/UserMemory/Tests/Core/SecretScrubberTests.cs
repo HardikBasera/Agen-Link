@@ -320,6 +320,13 @@ public class SecretScrubberTests
             { "address starts on one run and a host at the end", string.Concat(Enumerable.Repeat("ab://c:d", 2498).ToArray()) + "@host.example" },
             { "user folders in addresses", string.Concat(Enumerable.Repeat("x://a@b:c", 2222).ToArray()) },
             { "control characters", string.Concat(Enumerable.Repeat("pw=a\u0001b ", 3333).ToArray()) },
+            { "labels that are list items too", string.Concat(Enumerable.Repeat("a: pw:\n", 2854).ToArray()) },
+            { "secret labels that are list items too", string.Concat(Enumerable.Repeat("pw: pw:\n", 2498).ToArray()) },
+            { "names without a value", string.Concat(Enumerable.Repeat("name=pw,value=", 1428).ToArray()) },
+            { "names and spaces", string.Concat(Enumerable.Repeat("name: pw \n ", 1818).ToArray()) },
+            { "backslashes and quotes", "pw=\\\"" + string.Concat(Enumerable.Repeat("\\\\\\\"", 4990).ToArray()) },
+            { "address starts with stand-ins", string.Concat(Enumerable.Repeat("ab://c:x@h?", 1818).ToArray()) },
+            { "open braces", string.Concat(Enumerable.Repeat("\"pw\":{\"type\":\"string\",", 869).ToArray()) },
         };
         string slowest = "";
         long slowestMs = -1;
@@ -911,7 +918,7 @@ public class SecretScrubberTests
         StringAssert.Contains("\"pin\":\"" + P + "\"", number.ToJson());
         StringAssert.Contains("\"maxTokens\":4096", number.ToJson());
 
-        Note name = Note.FromJson(start + ",\"the password is Tr0ub4dor&3\":1,\"fine\":2}");
+        Note name = Note.FromJson(start + ",\"later\":{\"the password is Tr0ub4dor&3\":1,\"fine\":2}}");
         ScrubResult n = SecretScrubber.ScrubNote(name);
         Assert.IsFalse(n.Refuse, n.RefuseReason);
         Assert.IsTrue(n.Changed);
@@ -951,6 +958,191 @@ public class SecretScrubberTests
         foreach (string kept in new[] { "http://localhost:3000/@vite/client", "http://localhost:PORT/api/users/@me", "ssh://git@github.com:org/repo.git@v1.0",
                                         "https://registry.example.com:443/@scope/pkg", "https://username:password@github.com/org/repo",
                                         "https://builduser:x@git.example.com/studio/game.git", "git+https://github.com/org/repo@v1.0" })
+            AssertSame(kept);
+    }
+
+    // ---- found by the second independent check ---------------------------------------------------------------------------
+
+    [Test]
+    public void Labels_AListOfLabelsIsReadOnce()
+    {
+        AssertCut("Passwords:\nwifi: hunter2\nKeystore passwords:\nrelease: swordfish\nThat is all.", "Passwords:\nwifi: " + P + "\nKeystore passwords:\nrelease: " + P + "\nThat is all.");
+    }
+
+    [Test]
+    public void ScrubNote_StaysFastOnManyUnknownValues()
+    {
+        // The real names of this PC: asking Windows for them costs time as well.
+        RestoreThePc();
+        string start = LongNote().ToJson().TrimEnd('}');
+        SecretScrubber.ScrubNote(LongNote());
+        var fields = new Dictionary<string, string>
+        {
+            { "15,000 letters under a secret name", ",\"passwords\":[" + string.Join(",", Enumerable.Repeat("\"a\"", 15000).ToArray()) + "]}" },
+            { "2,500 short words under a secret name", ",\"passwords\":[" + string.Join(",", Enumerable.Repeat("\"abc\"", 2500).ToArray()) + "]}" },
+            { "3,000 short paths", ",\"later\":[" + string.Join(",", Enumerable.Repeat("\"a/b\"", 3000).ToArray()) + "]}" },
+            { "a long name above many numbers", ",\"" + new string('a', 9000) + "\":[" + string.Join(",", Enumerable.Repeat("1", 1800).ToArray()) + "]}" },
+        };
+        foreach (KeyValuePair<string, string> field in fields)
+        {
+            Note note = Note.FromJson(start + field.Value);
+            Stopwatch watch = Stopwatch.StartNew();
+            ScrubResult r = SecretScrubber.ScrubNote(note);
+            watch.Stop();
+            Console.WriteLine("scrubber speed: a note with " + field.Key + " took " + watch.ElapsedMilliseconds + " ms");
+            Assert.Less(watch.ElapsedMilliseconds, 500, field.Key);
+            Assert.AreNotEqual(SecretScrubber.CouldNotCheck, r.RefuseReason, field.Key);
+        }
+        Note big = Note.FromJson(start + ",\"later\":[" + string.Join(",", Enumerable.Repeat("\"word\"", 5000).ToArray()) + "]}");
+        ScrubResult tooLong = SecretScrubber.ScrubNote(big);
+        Assert.IsTrue(tooLong.Refuse);
+        StringAssert.Contains("20,000", tooLong.RefuseReason);
+    }
+
+    [Test]
+    public void ScrubNote_ASecretInTheNameOfAnUnknownFieldRefusesTheNote()
+    {
+        // The store puts back every field of the old note that the new one lacks, so taking the field out is not enough.
+        Note note = Note.FromJson(LongNote().ToJson().TrimEnd('}') + ",\"the password is hunter2\":1,\"fine\":2}");
+        string before = note.ToJson();
+        ScrubResult r = SecretScrubber.ScrubNote(note);
+        Assert.IsTrue(r.Refuse, "a note with a password in the name of a field is not stored");
+        Assert.AreEqual("passwordx1", Rules(r));
+        Assert.IsFalse(SecretScrubber.Describe(r).Contains("hunter2"));
+        Assert.AreEqual(before, note.ToJson());
+        Assert.AreEqual(0, note.Scrub);
+
+        // Deeper inside a field the name goes: the store keeps the new field as a whole.
+        Note deep = Note.FromJson(LongNote().ToJson().TrimEnd('}') + ",\"later\":{\"the password is hunter2\":1,\"fine\":2}}");
+        ScrubResult d = SecretScrubber.ScrubNote(deep);
+        Assert.IsFalse(d.Refuse, d.RefuseReason);
+        Assert.IsFalse(deep.ToJson().Contains("hunter2"));
+        StringAssert.Contains("\"fine\":2", deep.ToJson());
+    }
+
+    [Test]
+    public void ScrubNote_AFieldWithASecretNameLosesItsWholeValue()
+    {
+        string start = LongNote().ToJson().TrimEnd('}');
+        foreach (string field in new[] { "\"password \":\"hunter2\"", "\"password:\":\"hunter2\"", "\"Password (wifi)\":\"hunter2\"", "\"env\":{\"name\":\"DB_PASSWORD\",\"value\":\"hunter2\"}",
+                                         "\"env\":[{\"value\":\"hunter2\",\"key\":\"dbPassword\"}]", "\"password\":\"someone@studio.example hunter2\"" })
+        {
+            Note note = Note.FromJson(start + ",\"later\":{" + field + "}}");
+            ScrubResult r = SecretScrubber.ScrubNote(note);
+            Assert.IsFalse(r.Refuse, field + ": " + r.RefuseReason);
+            Assert.AreEqual("passwordx1", Rules(r), field);
+            Assert.IsFalse(note.ToJson().Contains("hunter2"), field);
+        }
+        foreach (string field in new[] { "\"password hint\":\"ask the owner\"", "\"token budget\":\"small\"", "\"env\":{\"name\":\"DB_HOST\",\"value\":\"db.local\"}", "\"password\":\"<set in CI>\"" })
+        {
+            Note note = Note.FromJson(start + ",\"later\":{" + field + "}}");
+            Assert.IsFalse(SecretScrubber.ScrubNote(note).Changed, field);
+        }
+    }
+
+    [Test]
+    public void Sentences_CodeAndProseAboutPasswordsStay()
+    {
+        foreach (string kept in new[]
+        {
+            "password = string.Empty;", "password = newPassword;", "loginRequest.password = userPassword;", "if (enteredPassword == correctPassword) OpenGate();",
+            "SELECT * FROM users WHERE password = @password", "The password is visible while typing.", "the password is hashed using salt", "The password is checked server side",
+            "the password is hidden behind asterisks", "password = Encrypt(password);", "password = Decrypt(PlayerPrefs.GetString(\"pw\"));", "password = GenerateRandom();",
+        })
+            AssertSame(kept);
+        AssertSame("password = newPassword;\nloginRequest.password = userPassword;\nif (enteredPassword == correctPassword) OpenGate();");
+        AssertSame("password=newPassword\npassword=userPassword\npassword=oldPassword");
+
+        // The same shapes with a real value.
+        AssertCut("password = \"newPassword\";", "password = \"" + P + "\";");
+        AssertCut("password = newPassword7;", "password = " + P + ";");
+        AssertCut("password = SummerRain;", "password = " + P + ";");
+        AssertCut("the password is @hunter", "the password is " + P);
+        AssertCut("the password is correct horse battery staple", "the password is " + P);
+        AssertCut("the password is: visible horse battery", "the password is: " + P);
+    }
+
+    [Test]
+    public void Indirect_BracketsAndSlashesAloneDoNotMakeALookupOrAPath()
+    {
+        AssertCut("password: Rain[Summer2026!]", "password: " + P);
+        AssertCut("password: Summer(Rain9)", "password: " + P);
+        AssertCut("password: Summer(Rain)", "password: " + P);
+        AssertCut("password: config(Rain9)", "password: " + P);
+        AssertCut("the password is Summer2026/Winter2027/Rain", "the password is " + P);
+        AssertCut("password: correct/horse/battery", "password: " + P);
+        AssertCut("password: a:/hunter22", "password: " + P);
+        AssertCut("password: \\hunter2\\", "password: " + P);
+        AssertCut("password: my.dog", "password: " + P);
+        foreach (string kept in new[] { "password = GetSecret(name);", "password = config[\"db\"];", "password = Console.ReadLine();", "password = getpass(\"Password: \")", "pwd: Assets/Scripts/Player",
+                                        "pwd: ../Builds/Android", "password: D:/release.keystore", "pwd: \\\\nas\\builds\\game" })
+            AssertSame(kept);
+    }
+
+    [Test]
+    public void GameWords_ARealLoginInTheSameLineWins()
+    {
+        AssertCut("cheat password for the staging box is hunter2", "cheat password for the staging box is " + P);
+        AssertCut("puzzle: password hunter2 opens the studio NAS", "puzzle: password " + P + " opens the studio NAS");
+        AssertCut("puzzle: password hunter2 opens the archive", "puzzle: password " + P + " opens the archive");
+        AssertCut("the password is hunter2 (cheat sheet has the rest)", "the password is " + P + " (cheat sheet has the rest)");
+        foreach (string kept in new[] { "the password is hunter2 (in-game)", "the vault password is Rosebud7 (cheat)", "the vault password is Rosebud7 (puzzle answer)." })
+            AssertSame(kept);
+    }
+
+    [Test]
+    public void Urls_OneReaderForEveryPassword()
+    {
+        const string Host = "@git.example.com/x.git";
+        foreach (string secret in new[] { "Kq9/m?Zp7", "Kq9/m#Zp7", "p@ss/w0rd", "Kq9/p@ss", "password/Kq9mZ", "12345/x9", "Kq9mZ/", "a?b" })
+            AssertCut("https://bot:" + secret + Host, "https://bot:" + P + Host);
+        AssertCut("ftp://someone@studio.example:Kq9/mZp7" + Host, "ftp://someone@studio.example:" + P + Host);
+        AssertCut("https://first.last:12345/x9" + Host, "https://first.last:" + P + Host);
+        AssertCut("https://a?b:Kq9/mZp7" + Host, "https://a?b:" + P + Host);
+        AssertCut("https://:Kq9/mZp7" + Host, "https://:" + P + Host);
+        AssertCut("postgres://a:hunter2@${HOST}/x", "postgres://a:" + P + "@${HOST}/x");
+        AssertCut("postgres://a:hunter2@_db/x", "postgres://a:" + P + "@_db/x");
+        AssertCut("postgres://a:hunter2@%HOST%/x", "postgres://a:" + P + "@%HOST%/x");
+        AssertCut("http://localhost:3000?mail=a@b.example", "http://localhost:3000?mail=[removed: email]");
+        foreach (string kept in new[] { "http://localhost:4873/react@18.2.0", "https://registry.example.com:443/@scope/pkg@1.0.0", "http://localhost:3000/@me", "https://bot:${TOKEN}@git.example.com/x.git" })
+            AssertSame(kept);
+    }
+
+    [Test]
+    public void Pairs_NameAndValueWrittenApartBelongTogether()
+    {
+        AssertCut("{\"name\":\"DB_PASSWORD\",\"value\":\"hunter2\"}", "{\"name\":\"DB_PASSWORD\",\"value\":\"" + P + "\"}");
+        AssertCut("- name: DB_PASSWORD\n  value: hunter2\n- name: DB_HOST\n  value: db.local", "- name: DB_PASSWORD\n  value: " + P + "\n- name: DB_HOST\n  value: db.local");
+        AssertCut("- name: DB_PASSWORD\r\n  value: \"hunter2\"", "- name: DB_PASSWORD\r\n  value: \"" + P + "\"");
+        AssertCut("<add key=\"dbPassword\" value=\"hunter2\" />", "<add key=\"dbPassword\" value=\"" + P + "\" />");
+        foreach (string kept in new[] { "- name: DB_PASSWORD\n  value: ${DB_PASSWORD}", "<add key=\"passwordMinLength\" value=\"12 characters\" />", "{\"name\":\"Sword\",\"value\":\"golden\"}",
+                                        "<input name=\"password\" value=\"\" />", "- name: jump token\n  value: PlayerRespawnCheckpoint12Reached" })
+            AssertSame(kept);
+        // JSON inside a string inside a string, and a value in escaped quotes after a space.
+        AssertCut("\"{\\\\\\\"password\\\\\\\":\\\\\\\"hunter2\\\\\\\"}\"", "\"{\\\\\\\"password\\\\\\\":\\\\\\\"" + P + "\\\\\\\"}\"");
+        AssertCut("\"{\\\"password\\\": \\\"my blue horse 9\\\"}\"", "\"{\\\"password\\\": \\\"" + P + "\\\"}\"");
+        AssertCut("\"{\\\"password\\\":\\\"hun\\\\\\\"ter2\\\"}\"", "\"{\\\"password\\\":\\\"" + P + "\\\"}\"");
+    }
+
+    [Test]
+    public void FalseAlarms_OrdinaryLinesOfTheSecondCheckStay()
+    {
+        foreach (string kept in new[] { "Unity pass: ShadowCaster", "In Unity pass: DepthOnly renders before opaques", "\"password\": {\"type\": \"string\", \"minLength\": 8}",
+                                        "{\"password\":{\"type\":\"string\",\"minLength\":8}}", "Login Scenes/Login2 loads slowly", "password={0:D4}" })
+            AssertSame(kept);
+        AssertCut("UNITY_PASS=hunter2", "UNITY_PASS=" + P);
+        AssertCut("\"password\": {\"type\": \"string\", \"value\": \"hunter2\"}", "\"password\": " + P);
+        AssertCut("login buildbot/hunter2", "login buildbot/" + P);
+        AssertCut("password={0:Kq9mZ}", "password=" + P);
+    }
+
+    [Test]
+    public void Placeholders_AWordInAStandInShapeMustBeAName()
+    {
+        AssertCut("the admin password is %Summer%", "the admin password is " + P);
+        AssertCut("the admin password is {Sommerregen}", "the admin password is " + P);
+        AssertCut("password: $(Tr0ub4dor)", "password: " + P);
+        foreach (string kept in new[] { "password: {password}", "password={pwd}&user={user}", "password: {value}", "password: {userInput}", "password: %DbPassword%", "password: $(cat pw2.txt)", "password: $(DB_PASSWORD_2)" })
             AssertSame(kept);
     }
 

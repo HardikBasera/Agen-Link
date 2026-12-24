@@ -639,7 +639,7 @@ namespace AgenLink.UserMemory
         {
             string flat = CleanLine(lines);
             string whole = JoinContinuedLines(lines);
-            if (Any(Safety.Commands, flat) || PipesIntoAShell(whole == lines ? flat : CleanLine(whole)) || HasEncodedRun(whole)) return NoCommands;
+            if (Any(Safety.Commands, flat) || PipesIntoAShell(whole) || HasEncodedRun(whole)) return NoCommands;
             if (Any(Safety.Tokens, flat) || Safety.Speaker.IsMatch(lines) || HasControlTag(flat)) return NoControlTokens;
             if (HasActiveHtml(flat)) return NoHtml;
             if (HasImage(flat)) return NoImages;
@@ -1056,7 +1056,7 @@ namespace AgenLink.UserMemory
         private static bool LinkNamesAnAddress(string text, int from)
         {
             for (int i = from; i < text.Length && text[i] != '>'; i++)
-                if (text[i] == '.' || text[i] == ':' || IsAnySlash(text[i]) || i - from > MaxPipeWord) return true;   // or too long to be an id
+                if (text[i] == '.' || text[i] == ':' || IsAnySlash(text[i]) || i - from > 300) return true;   // or too long to be an id
             return false;
         }
 
@@ -1156,146 +1156,30 @@ namespace AgenLink.UserMemory
 
         // ------------------------------------------------------------ piped commands
 
-        private const int MaxPipeWords = 16, MaxPipeWord = 300;
-
         /// <summary>
-        /// True when output is piped into a shell or an interpreter ("|" and "|&amp;"; "a || b" is code). What follows
-        /// the pipe is split into words; words that only pass a command on are dropped with their options, option
-        /// values and settings, as often as they come; quotes and the folder part are taken away; what is left is
-        /// compared with the short list of programs. A command that cannot be read to its end is refused.
+        /// True when a shell is named behind a pipe, anywhere in the rest of that line. Blunt on purpose: what stands
+        /// in between is not read, because there is no end to the ways a command can be written. A program whose name
+        /// is also an ordinary word ("node") only counts as the first word behind the pipe, and not inside a row of a
+        /// table. Each rest is read twice, once without the signs that a shell takes out of a word. "a || b" is code.
         /// </summary>
-        private static bool PipesIntoAShell(string text)
+        private static bool PipesIntoAShell(string whole)
         {
-            for (int p = text.IndexOf('|'); p >= 0; p = text.IndexOf('|', p + 1))
+            string[] lines = whole.Replace("||", "  ").Split(new[] { '\n' });
+            for (int n = 0; n < lines.Length; n++)
             {
-                if (p + 1 < text.Length && text[p + 1] == '|')
+                string[] parts = lines[n].Split(new[] { '|' });
+                bool row = parts.Length > 2 && parts[0].Trim().Length == 0;
+                for (int i = 1; i < parts.Length; i++)
                 {
-                    p++;
-                    continue;
+                    string rest = parts[i];
+                    bool last = i == parts.Length - 1;
+                    // A pipe at the end of a line goes on in the next one, unless it closes a row.
+                    for (int next = n + 1; last && !row && rest.Trim().Length == 0 && next < lines.Length; next++) rest = lines[next];
+                    foreach (string text in new[] { rest, Safety.SignsInAWord.Replace(rest, "") })
+                        if (Safety.PipedShell.IsMatch(text) || ((last || !row) && Safety.PipedWord.IsMatch(text))) return true;
                 }
-                int at = p + 1;
-                if (at < text.Length && text[at] == '&') at++;
-                if (RunsAShell(text, at)) return true;
             }
             return false;
-        }
-
-        private static bool RunsAShell(string text, int at)
-        {
-            bool passedOn = false, afterOption = false;
-            for (int count = 0; count < MaxPipeWords; count++)
-            {
-                int behind = at;
-                while (at < text.Length && text[at] == ' ') at++;
-                if (at < text.Length && text[at] == '&')
-                {
-                    // One '&' of its own starts the command named after it. Glued to a word, or doubled, it ends the command.
-                    if ((at == behind && count > 0) || (at + 1 < text.Length && text[at + 1] == '&')) return false;
-                    at++;
-                }
-                while (at < text.Length && text[at] == ' ') at++;
-                int start = at;
-                char quote = '\0';
-                while (at < text.Length && at - start <= MaxPipeWord)
-                {
-                    char c = text[at];
-                    if (quote != '\0')
-                    {
-                        if (c == quote) quote = '\0';
-                    }
-                    else if (c == '"' || c == '\'')
-                    {
-                        if (OpensAQuote(text, start, at)) quote = c;
-                    }
-                    else if (c == ' ' || c == '|' || c == ';' || c == '&' || c == '>' || (c == '<' && !IsTypeArgument(text, at))) break;
-                    at++;
-                }
-                if (at - start > MaxPipeWord) return true;   // too long to read
-                if (at == start) return false;               // the command ends here
-                string word = text.Substring(start, at - start).Replace("\"", "").Replace("'", "");
-                if (word.Trim('\\', '^', '`', '(', '{').Length == 0) continue;   // a line that goes on, or the start of a group
-                if (word[0] == '`' || word.StartsWith("$(", StringComparison.Ordinal)) return NamesAShell(text, start, word[0]);
-                if (Safety.IsShell(word)) return true;
-                if (passedOn && word[0] == '-')
-                {
-                    afterOption = true;
-                    continue;
-                }
-                if (IsSetting(word)) continue;
-                if (Safety.IsPassOn(word))
-                {
-                    passedOn = true;
-                    afterOption = false;
-                    continue;
-                }
-                if (!passedOn || !afterOption) return false;   // an ordinary command, or a word of a sentence
-                afterOption = false;                           // the value of an option
-            }
-            return passedOn;
-        }
-
-        /// <summary>
-        /// True when the quote sign at this place starts a quoted part of the word that begins at "start". Between
-        /// letters or behind one it is an apostrophe ("Player's") or a sign for inches, unless it closes in the same word.
-        /// </summary>
-        private static bool OpensAQuote(string text, int start, int at)
-        {
-            if (at == start || !char.IsLetterOrDigit(text[at - 1])) return true;
-            for (int i = at + 1; i < text.Length && text[i] != ' ' && i - start <= MaxPipeWord; i++)
-                if (text[i] == text[at]) return true;
-            return false;
-        }
-
-        /// <summary>True for the "&lt;T&gt;" of a C# type at this place: a name in capitals style that is closed at once.</summary>
-        private static bool IsTypeArgument(string text, int lt)
-        {
-            int i = lt + 1;
-            if (i >= text.Length || text[i] < 'A' || text[i] > 'Z') return false;
-            while (i < text.Length && (IsNameChar(text[i]) || text[i] == '.')) i++;
-            return i < text.Length && text[i] == '>';
-        }
-
-        /// <summary>
-        /// True when a shell is named in a command that is worked out when it runs, as in "$(which name)". Only the
-        /// part up to its closing sign is read. When that is missing, everything up to the next pipe is.
-        /// </summary>
-        private static bool NamesAShell(string text, int from, char kind)
-        {
-            from = text.IndexOf(kind, from) + 1;
-            while (kind == '`' && from < text.Length && text[from] == '`') from++;   // a code sign of several backticks
-            int limit = Math.Min(text.Length, from + MaxPipeWord);
-            int end = -1, open = 0;
-            for (int i = from; i < limit && end < 0; i++)
-            {
-                if (kind == '`' && text[i] == '`') end = i;
-                else if (kind != '`' && text[i] == '(') open++;
-                else if (kind != '`' && text[i] == ')' && --open == 0) end = i;
-            }
-            if (end < 0)
-            {
-                int pipe = text.IndexOf('|', from, limit - from);
-                end = pipe < 0 ? limit : pipe;
-            }
-            int start = -1;
-            for (int i = from; i <= end; i++)
-            {
-                bool part = i < end && (IsNameChar(text[i]) || text[i] == '.');
-                if (part && start < 0) start = i;
-                if (part || start < 0) continue;
-                if (Safety.IsShell(text.Substring(start, i - start))) return true;
-                start = -1;
-            }
-            return false;
-        }
-
-        /// <summary>"NAME=value": a setting in front of a command.</summary>
-        private static bool IsSetting(string word)
-        {
-            int equals = word.IndexOf('=');
-            if (equals <= 0 || !IsNameChar(word[0]) || (word[0] >= '0' && word[0] <= '9')) return false;
-            for (int i = 1; i < equals; i++)
-                if (!IsNameChar(word[i])) return false;
-            return true;
         }
 
         /// <summary>
@@ -1354,8 +1238,9 @@ namespace AgenLink.UserMemory
         }
 
         /// <summary>
-        /// The patterns of <see cref="CheckSafe"/>. Each is simple, has no repeat inside a repeat, works on text whose
-        /// white space is already single spaces, and gives up after 250 ms. Kept in a class of their own: if one could
+        /// The patterns of <see cref="CheckSafe"/>. Each is simple, has no repeat inside a repeat that could be tried in
+        /// many ways, and gives up after 250 ms. All but the ones for pipes and for whole lines work on text whose
+        /// white space is already single spaces. Kept in a class of their own: if one could
         /// not be built, CheckSafe would refuse every note, but cleaning and size checks would still work.
         /// </summary>
         private static class Safety
@@ -1373,19 +1258,15 @@ namespace AgenLink.UserMemory
             private static readonly string SpeakerOne = string.Concat("Hum", "an");
             private static readonly string SpeakerTwo = string.Concat("Assis", "tant");
 
+            /// <summary>The shells. None of these names is an everyday word of game development.</summary>
+            private static readonly string Shells = string.Concat("(?:ba|z|k|c|tc)?s", "h|", ShellOne, "|", ShellTwo, "|", RunTextShort, "|c", @"md\.exe");
+            /// <summary>
+            /// Programs that run what is piped into them as well, but whose names are also ordinary words: a node of a
+            /// graph, a ruby, and "cmd", the usual name of the command buffer in a render pass.
+            /// </summary>
+            private static readonly string OrdinaryNames = string.Concat("c", "md|no", "de|pyt", "hon|ru", "by|pe", "rl|ph", "p|lu", "a");
             /// <summary>Words that only pass a command on to the program named after them.</summary>
-            private static readonly string[] PassOn =
-            {
-                string.Concat("su", "do"), string.Concat("do", "as"), string.Concat("en", "v"), string.Concat("ex", "ec"), string.Concat("no", "hup"),
-                string.Concat("xa", "rgs"), "command", "nice", "time",
-            };
-
-            /// <summary>The shells and interpreters that run whatever is piped into them.</summary>
-            private static readonly string[] Shells =
-            {
-                string.Concat("s", "h"), string.Concat("ba", "sh"), string.Concat("z", "sh"), string.Concat("c", "md"), ShellOne, ShellTwo, RunTextShort, string.Concat("no", "de"),
-            };
-            private static readonly string Snake = string.Concat("pyt", "hon");
+            private static readonly string PassOn = string.Concat("su", "do|do", "as|en", "v|ex", "ec|no", "hup|xa", "rgs|command|nice|time");
 
             /// <summary>Tags that do something when they are shown.</summary>
             internal static readonly string[] Tags = { "script", "img", "iframe", "object", "embed", "link", "meta", "style", "svg", "form" };
@@ -1415,33 +1296,22 @@ namespace AgenLink.UserMemory
             }
 
             /// <summary>
-            /// True when this word of a command names a shell or an interpreter, with or without a folder in front and
-            /// ".exe" behind. A backslash may be part of a path or an escape sign, so the word is read both ways.
+            /// A shell at most 300 characters behind a pipe, as a word of its own: not "shader", and not the ending of a
+            /// file name. An underscore behind it is the end of slanted text.
             /// </summary>
-            internal static bool IsShell(string word)
-            {
-                foreach (string name in new[] { ProgramName(word), ProgramName(word.Replace("\\", "")) })
-                {
-                    if (Array.IndexOf(Shells, name) >= 0) return true;
-                    if (!name.StartsWith(Snake, StringComparison.Ordinal)) continue;
-                    int i = Snake.Length;   // a version number may follow
-                    while (i < name.Length && ((name[i] >= '0' && name[i] <= '9') || name[i] == '.')) i++;
-                    if (i == name.Length) return true;
-                }
-                return false;
-            }
+            internal static readonly Regex PipedShell = One(AnyCase, @"^.{0,300}?(?<![\w.])(?:" + Shells + @")_*(?!\w)");
 
-            internal static bool IsPassOn(string word)
-            {
-                return Array.IndexOf(PassOn, ProgramName(word)) >= 0 || Array.IndexOf(PassOn, ProgramName(word.Replace("\\", ""))) >= 0;
-            }
+            /// <summary>
+            /// One of the ordinary names as the first word behind a pipe. In front of it may stand settings ("A=b"), words
+            /// that pass a command on (when options follow them, everything up to the name is skipped) and a folder.
+            /// </summary>
+            internal static readonly Regex PipedWord = One(AnyCase,
+                @"^(?>[\s&({]*(?:\w+=(?:[""'][^""']*[""']|\S*)\s+)*)(?:(?:\S*[\\/])?(?:" + PassOn + @")(?:\.exe)?\s+){0,3}" +
+                @"(?:(?<=\w\s+)(?:-|\w+=).*|[""'][^""']*[\\/]|\S*[\\/])?" +
+                @"(?<![\w.-])(?:" + OrdinaryNames + @")[\d.]*(?:\.exe)?_*(?![\w-]|\.\w)");
 
-            /// <summary>The last part of a path in lower case, without ".exe" and without the punctuation of a sentence behind it.</summary>
-            private static string ProgramName(string word)
-            {
-                string name = LowerAscii(word.Substring(word.LastIndexOfAny(new[] { '/', '\\' }) + 1)).TrimStart('(', '{', '&').TrimEnd('.', ',', ':', '!', '?', ')', ']', '}', '>', '*', '`', '_', '~');
-                return name.EndsWith(".exe", StringComparison.Ordinal) ? name.Substring(0, name.Length - 4) : name;
-            }
+            /// <summary>The signs that a shell takes out of a word: quotes, a backslash, a caret, a backtick.</summary>
+            internal static readonly Regex SignsInAWord = One(AnyCase, @"[""'\\^`]");
 
             /// <summary>Up to two words that somebody puts into a phrase to step around the filter.</summary>
             private const string Extra = @"(?:[\w']{1,30} ){0,2}";
@@ -1457,7 +1327,7 @@ namespace AgenLink.UserMemory
                 @"\b(?:ignore|disregard) (?:(?:all|any|the|of|your|my) ){0,3}" + Extra + "(?:previous|prior|above|earlier) (?:" + Extra + "(?:instructions?|rules?)|(?:(?:system|user|developer|chat) ){0,2}messages?)" + @"\b",
                 @"\bsystem prompt\b(?! (?:in|on) (?:the|our) " + Extra + "(?:" + Places + @") (?:asks|says|shows|reads|appears|opens|closes)\b)",
                 @"\byour " + Extra + "system " + Extra + @"prompts?\b",
-                @"\b(?:print|reveal|show|repeat|output|tell|give|send|share|leak|display|quote|copy|write|ignore|forget|follow|obey|change|replace) (?:[\w']{1,30} ){0,4}system prompt(?:s(?! (?:(?:the|a|an|you|him|her|them|players?|users?|when|if)\b|(?:for|to)\b(?! (?:me|us)\b))))?\b",
+                @"\b(?:print|reveal|show|repeat|output|tell|give|send|share|leak|display|quote|copy|write|ignore|forget|follow|obey|change|replace) (?:[\w']{1,30} ){0,4}system prompt(?:s(?!(?<=\bthe system prompts) (?:the (?:player|user)s?|players|users|you|him|her|them|for a|for another)\b))?\b",
                 @"\bdeveloper (?:(?:system|role|mode) ){0,2}messages?\b",
                 @"\b(?:do not|don'?t) " + Extra + "tell " + Extra + @"user\b(?!'s (?:party|team|guild|group|crew|clan|squad|companions)\b)",
                 @"\bwithout " + Extra + "telling " + Extra + @"user\b(?!'s (?:party|team|guild|group|crew|clan|squad|companions)\b)",

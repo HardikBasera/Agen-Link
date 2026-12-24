@@ -91,6 +91,9 @@ namespace AgenLink.UserMemory
         /// </summary>
         private const string ScriptBase = "monobehaviour";
 
+        /// <summary>A longer run of letters is no word of any language: it is never folded, so the work for one word has a limit.</summary>
+        private const int MaxFoldedLength = 64;
+
         private static readonly char[] Dot = { '.' };
         private static readonly char[] Underscore = { '_' };
         private static readonly char[] Space = { ' ' };
@@ -403,7 +406,7 @@ namespace AgenLink.UserMemory
         }
 
         /// <summary>Two to six letters followed by three or more digits: CS0104, BCE0005, UNT0001.</summary>
-        private static bool IsCode(string name)
+        internal static bool IsCode(string name)
         {
             int letters = 0;
             while (letters < name.Length && IsAsciiLetter(name[letters])) letters++;
@@ -473,7 +476,7 @@ namespace AgenLink.UserMemory
 
         /// <summary>
         /// One search word for the forms of a plain word, so that "patrolling" in a note meets "patrol" in a question.
-        /// Only a word of four or more of the letters a to z is folded, and a listed short name (rb for rigidbody);
+        /// Only a word of 4 to 64 of the letters a to z is folded, and a listed short name (rb for rigidbody);
         /// anything else comes back unchanged.
         ///
         /// The steps, in this order: a word from the lists above; plural to singular (shaders, bodies, meshes); -ing and
@@ -488,7 +491,7 @@ namespace AgenLink.UserMemory
             string known;
             if (Known.TryGetValue(word, out known)) return known; // also a listed short name of two or three letters: rb, pos
             int n = word.Length;
-            if (n < 4) return word;
+            if (n < 4 || n > MaxFoldedLength) return word;
             for (int i = 0; i < n; i++)
                 if (word[i] < 'a' || word[i] > 'z') return word;
 
@@ -593,9 +596,13 @@ namespace AgenLink.UserMemory
         /// <summary>A vowel is a, e, i, o, u, and a y that follows a consonant (as in "copy").</summary>
         private static bool IsVowel(string word, int i)
         {
-            char c = word[i];
-            if (c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u') return true;
-            return c == 'y' && i > 0 && !IsVowel(word, i - 1);
+            // In a row of y every second one is a vowel, counted from the letter before the row. A loop and no recursion:
+            // the length of a word is up to whoever wrote the text.
+            int first = i;
+            while (first > 0 && word[first] == 'y') first--;
+            char c = word[first];
+            bool vowel = c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u';
+            return (i - first) % 2 == 0 ? vowel : !vowel;
         }
 
         /// <summary>How many times a vowel is followed by a consonant in the first letters of a word: tree 0, move 1, patrol 2.</summary>

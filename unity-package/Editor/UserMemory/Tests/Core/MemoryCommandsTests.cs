@@ -358,7 +358,9 @@ public class MemoryCommandsTests
             ["source"] = "user", ["force"] = false, ["session"] = "helper-session-1", ["sessionWrites"] = 0,
         });
 
-        CollectionAssert.AreEqual(new[] { "text", "ids", "wrote" }, Names(data));
+        CollectionAssert.AreEqual(new[] { "text", "ids", "wrote", "ok" }, Names(data));
+        Assert.AreEqual(JTokenType.Boolean, data["ok"].Type);
+        Assert.IsTrue((bool)data["ok"]);
         Assert.AreEqual(JTokenType.Boolean, data["wrote"].Type);
         Assert.IsTrue((bool)data["wrote"]);
         string id = Strings(data["ids"])[0];
@@ -405,23 +407,59 @@ public class MemoryCommandsTests
         Assert.IsFalse((bool)capped["wrote"]);
     }
 
+    /// <summary>The Chat shows a step as done or as failed by "ok" alone. "wrote" only says whether the memory changed.</summary>
+    [Test]
+    public void Handle_RememberSaysWhetherItWorked_AlsoWhenNothingHadToBeWritten()
+    {
+        Func<JObject, string> outcome = p =>
+        {
+            JObject data = Data("memory_remember", p);
+            Assert.AreEqual(JTokenType.Boolean, data["ok"].Type, (string)data["text"]);
+            return ((bool)data["ok"] ? "worked" : "failed") + ((bool)data["wrote"] ? ", wrote: " : ", wrote nothing: ") + (string)data["text"];
+        };
+        Func<JObject> note = () => new JObject { ["type"] = "style", ["title"] = "Use tabs in shader code", ["body"] = "They line up." };
+
+        string id = Strings(Data("memory_remember", note())["ids"])[0];
+        Assert.AreEqual("worked, wrote nothing: Already saved as [" + id + "].", outcome(note()));
+        Assert.AreEqual("worked, wrote nothing: Nothing changed in [" + id + "].", outcome(new JObject { ["action"] = "update", ["id"] = id, ["body"] = "They line up." }));
+        Assert.AreEqual("worked, wrote: Counted: [" + id + "] helped.", outcome(new JObject { ["action"] = "helped", ["id"] = id, ["session"] = "s" }));
+        Assert.AreEqual("worked, wrote nothing: That was already counted for this session.", outcome(new JObject { ["action"] = "helped", ["id"] = id, ["session"] = "s" }));
+        foreach (string action in new[] { "helped", "wrong", "update", "forget" })
+            Assert.AreEqual("failed, wrote nothing: No note has that id.", outcome(new JObject { ["action"] = action, ["id"] = "k7m2q9x4bt" }), action);
+        StringAssert.StartsWith("failed, wrote nothing: Similar notes exist", outcome(new JObject { ["type"] = "style", ["title"] = "Use tabs in shader code!" }));
+        _context.Mode = "use";
+        StringAssert.StartsWith("failed, wrote nothing: This project uses the memory without adding to it.", outcome(note()));
+    }
+
+    /// <summary>"C:folder" means another folder whenever the current folder changes, so it names no project.</summary>
+    [TestCase("C:")]
+    [TestCase("C:ThisGame")]
+    [TestCase("\\Games\\ThisGame")]
+    [TestCase("/Games/ThisGame")]
+    public void Handle_PathThatDependsOnTheCurrentFolderNamesNoProject(string path)
+    {
+        string line = new JObject { ["id"] = "r1", ["command"] = "memory_recall", ["params"] = new JObject(), ["project"] = path, ["token"] = Token }.ToString(Formatting.None);
+        string answer = MemoryCommands.Handle(line, _service, Token, path);
+        StringAssert.Contains("This request is for another project.", answer);
+    }
+
     [Test]
     public void Handle_RefusalOfTheServiceStillTravelsAsAnAnswer()
     {
         // The AI must read the sentence, so it is data and not a bridge error.
         string response = Handle(Line("memory_remember", new JObject { ["type"] = "style", ["title"] = new string('x', 101) }));
-        Assert.AreEqual("{\"id\":\"r1\",\"ok\":true,\"data\":{\"text\":\"The title is too long: 101 characters. The limit is 100. Do not save it anywhere else; tell the user.\",\"ids\":[],\"wrote\":false}}", response);
+        Assert.AreEqual("{\"id\":\"r1\",\"ok\":true,\"data\":{\"text\":\"The title is too long: 101 characters. The limit is 100. Do not save it anywhere else; tell the user.\",\"ids\":[],\"wrote\":false,\"ok\":false}}", response);
 
         _context.Mode = "off";
         Assert.AreEqual("{\"id\":\"r1\",\"ok\":true,\"data\":{\"text\":\"The memory is switched off for this project. Go on without it.\",\"ids\":[],\"bodies\":[],\"chars\":0}}", Handle(Line("memory_recall")));
-        Assert.AreEqual("{\"id\":\"r1\",\"ok\":true,\"data\":{\"text\":\"The memory is switched off for this project. Do not save it anywhere else; tell the user.\",\"ids\":[],\"wrote\":false}}", Handle(Line("memory_remember")));
+        Assert.AreEqual("{\"id\":\"r1\",\"ok\":true,\"data\":{\"text\":\"The memory is switched off for this project. Do not save it anywhere else; tell the user.\",\"ids\":[],\"wrote\":false,\"ok\":false}}", Handle(Line("memory_remember")));
     }
 
     [Test]
     public void Handle_HintsAnswerWithLinesAndIds()
     {
         Note note = SeedCs0104();
-        Note other = Seed(NoteTypes.Mistake, "Do not shadow UnityEngine.Object", "", "", n => n.Triggers = L("CS0104"));
+        Note other = Seed(NoteTypes.Mistake, "Do not shadow UnityEngine.Debug", "", "", n => n.Triggers = L("CS0104"));
         var texts = new JArray("Assets/Player.cs(12,9): error CS0104: 'Debug' is an ambiguous reference");
 
         JObject data = Data("memory_hints", new JObject { ["texts"] = texts, ["exclude"] = new JArray(), ["max"] = 2 });

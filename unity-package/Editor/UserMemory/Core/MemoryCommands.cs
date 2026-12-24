@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -112,11 +111,13 @@ namespace AgenLink.UserMemory
                             SessionWrites = Number(p, "sessionWrites"),
                         }) ?? new ServiceReply();
                         // A refusal is an answer too: the AI must read its sentence, so it travels as data, not as an error.
+                        // "ok" says whether the request did what it asked for. "Already saved" did, and wrote nothing.
                         data = new JObject
                         {
                             ["text"] = reply.Text ?? "",
                             ["ids"] = Strings(reply.Ids),
                             ["wrote"] = reply.Wrote,
+                            ["ok"] = reply.Ok,
                         };
                         break;
                     }
@@ -189,22 +190,9 @@ namespace AgenLink.UserMemory
         {
             if (sent == null || sent.Type != JTokenType.String) return false;
             string project = (string)sent;
-            if (!IsFullPath(project) || !IsFullPath(openProjectFolder)) return false;
+            if (!MemoryFiles.IsFullPath(project) || !MemoryFiles.IsFullPath(openProjectFolder)) return false;
             string theirs = ProjectKey.Of(project), ours = ProjectKey.Of(openProjectFolder);
             return theirs.Length > 0 && string.Equals(theirs, ours, StringComparison.Ordinal);
-        }
-
-        private static bool IsFullPath(string path)
-        {
-            if (path == null || path.Trim().Length == 0) return false;
-            try
-            {
-                return Path.IsPathRooted(path);
-            }
-            catch (Exception)
-            {
-                return false;
-            }
         }
 
         // ---- reading parameters: a value of the wrong kind counts as "not sent" ------------------------------------------

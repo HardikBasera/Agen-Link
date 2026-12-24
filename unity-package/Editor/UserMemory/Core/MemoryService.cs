@@ -147,7 +147,7 @@ namespace AgenLink.UserMemory
         internal const string NeedsTitle = "A note needs a title.";
         internal const string NeedsId = "This action needs the id of a note, as shown in brackets.";
         internal const string NoSuchNote = "No note has that id.";
-        internal const string PinnedByUser = "Pinned notes are changed only by the user.";
+        internal const string AskTheUserToArchive = "The user approved this note. Ask the user to archive it in the Memory tab.";
         internal const string NewerNote = "This note was written by a newer Agen-Link. Update Agen-Link to change it.";
         internal const string ArchivedNote = "This note is archived. The user can bring it back in the Memory tab.";
         internal const string AlreadyCounted = "That was already counted for this session.";
@@ -220,9 +220,13 @@ namespace AgenLink.UserMemory
             public int Chars, Writes, Pending;
             /// <summary>This session's first lookup that worked is over.</summary>
             public bool Looked;
-            /// <summary>The standing rules went out with a lookup. From then on memory_pinned gives nothing.</summary>
+            /// <summary>The first answer had no room for the standing rules, so the next one is still "the first".</summary>
+            public bool WasFull;
+            /// <summary>The standing rules went out with a lookup. From then on memory_pinned gives only pinned rules not told yet.</summary>
             public bool Told;
-            /// <summary>The ids of the pinned rules that went out through memory_pinned.</summary>
+            /// <summary>The block went out, but not with every pinned rule. The next lookup brings the rest.</summary>
+            public bool PinnedLeft;
+            /// <summary>The ids of the pinned rules this session was really told: through the block, the prefix or memory_pinned.</summary>
             public readonly HashSet<string> Pinned = new HashSet<string>(StringComparer.Ordinal);
         }
 
@@ -317,20 +321,6 @@ namespace AgenLink.UserMemory
                 if (CountShowable(entries) == 0) return Say(reply, true, NoNotesYet);
 
                 string actor = Actor(context);
-                string prefix = "";
-                // The notes this answer shows already. The standing rules below do not name them a second time.
-                var shown = new HashSet<string>(StringComparer.Ordinal);
-                if (request.IncludePinned)
-                {
-                    var ruleIds = new List<string>();
-                    List<string> rules = PinnedTitles(entries, actor, ruleIds);
-                    if (rules.Count > 0)
-                    {
-                        prefix = PinnedStart + "\n- " + string.Join("\n- ", rules.ToArray()) + "\n\n";
-                        shown.UnionWith(ruleIds);
-                    }
-                }
-                int room = MaxResultChars - prefix.Length;
                 // The larger of what the caller says it has read and what this service gave it: a caller that says
                 // nothing, or gives no session name, still has a budget.
                 Session session = SessionFor(SessionOf(request.Session));
@@ -339,37 +329,62 @@ namespace AgenLink.UserMemory
                 bool budgetLeft = used < MaxSessionChars;
 
                 Found found;
-                List<string> asked = CleanIds(request.Ids);
-                if (asked != null) found = ByIds(asked, entries, actor, budgetLeft, room);
-                else if (!string.IsNullOrWhiteSpace(request.Query)) found = ByQuery(request, context, entries, actor, budgetLeft, room);
-                else found = Overview(entries);
-
-                string text = prefix + found.Text;
-                bool fromMemory = found.FromMemory || prefix.Length > 0;
-                if (found.Ok)
+                string text;
+                bool fromMemory;
+                // Held for the whole lookup: which rules this session has heard decides how much room the result gets.
+                lock (session)
                 {
-                    shown.UnionWith(found.Ids);
-                    lock (session)
+                    // The notes this answer shows already. The standing rules below do not name them a second time.
+                    var shown = new HashSet<string>(StringComparer.Ordinal);
+                    string prefix = "";
+                    if (request.IncludePinned)
                     {
-                        // The standing rules ride on a session's first lookup and on no other. A session that says it
-                        // has read from the memory before is not at its first one: Unity reloaded the scripts since,
-                        // and this service is new.
-                        bool first = !session.Looked;
+                        var ruleIds = new List<string>();
+                        List<string> rules = PinnedTitles(entries, actor, ruleIds, session.Pinned, false);
+                        if (rules.Count > 0)
+                        {
+                            prefix = PinnedStart + "\n- " + string.Join("\n- ", rules.ToArray()) + "\n\n";
+                            shown.UnionWith(ruleIds);
+                        }
+                    }
+
+                    // The standing rules ride on a session's first lookup. A session that says it has read from the
+                    // memory before is not at its first one: Unity reloaded the scripts since, and this service is new.
+                    // Rules that had no room in that first answer ride on the next ones until all have arrived.
+                    bool first = !session.Looked && (request.SessionChars <= 0 || session.WasFull);
+                    bool rides = budgetLeft && (first || session.PinnedLeft);
+                    // The room for the pinned rules is taken before the result is fitted: a full result must not push out a rule.
+                    int room = MaxResultChars - prefix.Length - (rides ? RoomForPinned(entries, actor, shown, session.Pinned) : 0);
+
+                    List<string> asked = CleanIds(request.Ids);
+                    if (asked != null) found = ByIds(asked, entries, actor, budgetLeft, room);
+                    else if (!string.IsNullOrWhiteSpace(request.Query)) found = ByQuery(request, context, entries, actor, budgetLeft, room);
+                    else found = Overview(entries);
+
+                    text = prefix + Cut(found.Text, room);
+                    fromMemory = found.FromMemory || prefix.Length > 0;
+                    session.Pinned.UnionWith(shown); // what stands in the prefix has been told as a rule
+                    if (found.Ok)
+                    {
+                        shown.UnionWith(found.Ids);
                         session.Looked = true;
-                        if (first && budgetLeft && request.SessionChars <= 0)
+                        if (rides)
                         {
                             bool noRoom;
-                            string rules = Standing(entries, actor, shown, session.Pinned, MaxResultChars - text.Length - 2, out noRoom);
+                            string rules = Standing(entries, actor, shown, session.Pinned, !first, MaxResultChars - text.Length - 2, out noRoom);
                             if (rules != null)
                             {
                                 text += "\n\n" + rules;
                                 fromMemory = true;
                                 session.Told = true;
                             }
-                            else if (noRoom)
+                            else if (noRoom && first)
                             {
                                 session.Looked = false;   // this answer was full: the next lookup carries them
+                                session.WasFull = true;
                             }
+                            // Also true when a pinned note was only part of the result: it was not told as a rule yet.
+                            session.PinnedLeft = PinnedTitles(entries, actor, null, session.Pinned, true).Count > 0;
                         }
                     }
                 }
@@ -397,15 +412,16 @@ namespace AgenLink.UserMemory
         /// shares a word with the style note it needs, so no search finds these. Left out: what this answer shows
         /// already (<paramref name="shown"/>) and the pinned rules the session was told before (<paramref name="told"/>).
         /// At most 5 titles and 600 characters. Null when there is nothing to say; <paramref name="noRoom"/> tells
-        /// when there was something but no room for it.
+        /// when there was something but no room for it. The ids of the pinned rules that stand in the block are added to
+        /// <paramref name="told"/>. With <paramref name="onlyPinned"/> it is a later answer that brings what was left.
         /// </summary>
-        private string Standing(IReadOnlyList<IndexEntry> entries, string actor, ICollection<string> shown, ICollection<string> told, int room, out bool noRoom)
+        private string Standing(IReadOnlyList<IndexEntry> entries, string actor, ICollection<string> shown, ICollection<string> told, bool onlyPinned, int room, out bool noRoom)
         {
             noRoom = false;
             List<IndexEntry> all = PinnedEntries(entries);
             var styles = new List<IndexEntry>();
             var workflows = new List<IndexEntry>();
-            for (int e = 0; e < entries.Count; e++)
+            for (int e = 0; e < entries.Count && !onlyPinned; e++)
             {
                 IndexEntry entry = entries[e];
                 // Only what the user approved is a rule. What an AI saved waits in the Memory tab.
@@ -419,6 +435,7 @@ namespace AgenLink.UserMemory
             all.AddRange(workflows);
 
             var titles = new List<string>();
+            var rules = new List<IndexEntry>();
             bool more = false;
             foreach (IndexEntry entry in all)
             {
@@ -431,7 +448,9 @@ namespace AgenLink.UserMemory
                 IndexEntry clean = Shown(entry, actor);
                 if (clean == null) continue;
                 string title = Cut(OneLine(clean.Title), MaxPinnedChars);
-                if (title.Length > 0) titles.Add(title);
+                if (title.Length == 0) continue;
+                titles.Add(title);
+                rules.Add(entry);
             }
             if (titles.Count == 0) return null;
 
@@ -441,13 +460,33 @@ namespace AgenLink.UserMemory
                 var sb = new StringBuilder(StandingStart);
                 foreach (string title in titles) sb.Append("\n- ").Append(title);
                 if (more) sb.Append('\n').Append(MoreStanding);
-                if (sb.Length <= limit) return sb.ToString();
+                if (sb.Length <= limit)
+                {
+                    for (int i = 0; i < titles.Count; i++)
+                        if (rules[i].Pinned) told.Add(rules[i].Id);
+                    return sb.ToString();
+                }
                 titles.RemoveAt(titles.Count - 1);
                 more = true;
                 if (titles.Count > 0) continue;
                 noRoom = true;
                 return null;
             }
+        }
+
+        /// <summary>
+        /// How much of an answer to keep free for the pinned rules this session has not heard: the length of the block
+        /// that names all of them, or the most that block may have. 0 when there is none.
+        /// </summary>
+        private int RoomForPinned(IReadOnlyList<IndexEntry> entries, string actor, ICollection<string> shown, ICollection<string> told)
+        {
+            var known = new HashSet<string>(told, StringComparer.Ordinal);
+            known.UnionWith(shown);
+            List<string> titles = PinnedTitles(entries, actor, null, known, true);
+            if (titles.Count == 0) return 0;
+            int length = StandingStart.Length + 1 + MoreStanding.Length;
+            foreach (string title in titles) length += 3 + title.Length;
+            return Math.Min(MaxStandingChars, length) + 2;
         }
 
         /// <summary>The note that helped more often than it was wrong comes first; of two equals the newer one.</summary>
@@ -858,7 +897,7 @@ namespace AgenLink.UserMemory
 
                 MemoryContext context = Context();
                 string mode = ModeOf(context);
-                if (mode == ModeOff) return Say(reply, true, SwitchedOff + (saving ? NotElsewhere : GoOn));
+                if (mode == ModeOff) return Say(reply, false, SwitchedOff + (saving ? NotElsewhere : GoOn));
                 if (mode == ModeUse) return Say(reply, false, UseOnly + notSaved);
 
                 StoreState state = _store.State;
@@ -949,7 +988,7 @@ namespace AgenLink.UserMemory
             if (!request.Force)
             {
                 var alike = new List<string>();
-                foreach (IndexEntry similar in SearchEngine.Similar(entries, note.Title, note.Summary))
+                foreach (IndexEntry similar in SearchEngine.Similar(entries, note.Title, note.Summary, 3, note.Triggers, note.Type))
                 {
                     IndexEntry shown = Shown(similar, actor);
                     if (shown == null) continue;
@@ -981,7 +1020,7 @@ namespace AgenLink.UserMemory
             if (note.Status == NoteStatus.Archived) return Say(reply, false, ArchivedNote);
             // An AI rewrites only what no user stands behind yet. A note the user approved, pinned or wrote in the
             // Memory tab is trusted text: an AI must not be able to change it, nor to un-approve a rule by editing it.
-            if (note.Pinned || note.Status != NoteStatus.Candidate) return Say(reply, false, ApprovedByUser);
+            if (UserStandsBehind(note)) return Say(reply, false, ApprovedByUser);
             reply.Ids.Add(note.Id);
 
             long rev = note.Rev;
@@ -1046,7 +1085,17 @@ namespace AgenLink.UserMemory
             return string.IsNullOrEmpty(sentence) ? HadAProblem : sentence;
         }
 
-        /// <summary>"helped" and "wrong": each counts once per AI session and note, and is saved without a history copy.</summary>
+        /// <summary>A note the user approved, pinned or wrote. An AI may report on it, but neither change it nor put it away.</summary>
+        private static bool UserStandsBehind(Note note)
+        {
+            return note.Pinned || note.Status != NoteStatus.Candidate;
+        }
+
+        /// <summary>
+        /// "helped" and "wrong": each counts once per AI session and note, and is saved without a history copy. A note
+        /// that nobody approved is put away when it was wrong twice and more often than it helped. An approved one is
+        /// only counted: the numbers in the list of notes let the Memory tab show what an AI reported.
+        /// </summary>
         private ServiceReply Rate(RememberRequest request, string actor, bool helped)
         {
             var reply = new ServiceReply();
@@ -1077,6 +1126,11 @@ namespace AgenLink.UserMemory
                 note.ConfirmSessions.Add(mark);
                 while (note.ConfirmSessions.Count > SessionsKept) note.ConfirmSessions.RemoveAt(0);
 
+                // One write with the revision that was read: when the user approves the note in between, the write fails
+                // and the approved note is judged again.
+                bool archive = !helped && note.Wrong >= 2 && note.Wrong > note.Helped && !UserStandsBehind(note);
+                if (archive) note.Status = NoteStatus.Archived;
+
                 long rev = note.Rev;
                 if (BetweenReadAndWrite != null) BetweenReadAndWrite();
                 try
@@ -1092,36 +1146,45 @@ namespace AgenLink.UserMemory
                 reply.Wrote = true;
                 if (helped) return Say(reply, true, "Counted: [" + note.Id + "] helped.");
 
-                bool archived = false;
-                if (note.Wrong >= 2 && note.Wrong > note.Helped && !note.Pinned)
-                {
-                    try
-                    {
-                        archived = _store.SetStatus(note.Id, NoteStatus.Archived, actor);
-                    }
-                    catch (Exception)
-                    {
-                        // The count is saved. Putting the note away is tried again with the next report.
-                    }
-                }
                 return Say(reply, true, "Counted: [" + note.Id + "] was wrong."
-                    + (archived ? " It was wrong more often than it helped, so it is archived now." : ""));
+                    + (archive ? " It was wrong more often than it helped, so it is archived now." : ""));
             }
         }
 
-        /// <summary>Puts a note away. An AI can never delete one: the user brings it back, or deletes it, in the Memory tab.</summary>
+        /// <summary>
+        /// Puts a note away that nobody approved. An AI can never delete one: the user brings it back, or deletes it, in
+        /// the Memory tab. A note the user approved or pinned is put away only by the user.
+        /// </summary>
         private ServiceReply Forget(RememberRequest request, string actor)
         {
             var reply = new ServiceReply();
-            Note note = NoteFor(request.Id, reply);
-            if (note == null) return reply;
-            if (note.Pinned) return Say(reply, false, PinnedByUser);
-            if (note.IsNewer) return Say(reply, false, NewerNote);
-            reply.Ids.Add(note.Id);
-            if (note.Status == NoteStatus.Archived) return Say(reply, true, "[" + note.Id + "] is already archived.");
-            if (!_store.SetStatus(note.Id, NoteStatus.Archived, actor)) return Say(reply, false, NoSuchNote);
-            reply.Wrote = true;
-            return Say(reply, true, "Archived [" + note.Id + "]. The user can bring it back in the Memory tab.");
+            for (bool again = false; ; again = true)
+            {
+                reply.Ids.Clear();
+                Note note = NoteFor(request.Id, reply);
+                if (note == null) return reply;
+                if (note.IsNewer) return Say(reply, false, NewerNote);
+                reply.Ids.Add(note.Id);
+                if (note.Status == NoteStatus.Archived) return Say(reply, true, "[" + note.Id + "] is already archived.");
+                if (UserStandsBehind(note)) return Say(reply, false, AskTheUserToArchive);
+
+                long rev = note.Rev;
+                note.Status = NoteStatus.Archived;
+                if (BetweenReadAndWrite != null) BetweenReadAndWrite();
+                try
+                {
+                    // With the revision that was read: an approval in between is never overridden.
+                    _store.Save(note, actor, rev, false);
+                }
+                catch (MemoryConflictException)
+                {
+                    // Somebody changed the note, perhaps the user approved it. Read it again and decide again, once.
+                    if (again) throw;
+                    continue;
+                }
+                reply.Wrote = true;
+                return Say(reply, true, "Archived [" + note.Id + "]. The user can bring it back in the Memory tab.");
+            }
         }
 
         /// <summary>The note an action is about. Null when there is none: the reply then already says why.</summary>
@@ -1206,12 +1269,11 @@ namespace AgenLink.UserMemory
                 Session asking = SessionFor(name);
                 lock (asking)
                 {
-                    if (named && asking.Told) return new List<string>();
                     var ids = new List<string>();
-                    List<string> titles = PinnedTitles(_store.Entries(), Actor(context), ids);
-                    if (named)
-                        foreach (string id in ids)
-                            if (asking.Pinned.Count < MaxSessions) asking.Pinned.Add(id);
+                    // Before the first lookup a session may ask twice and gets the rules twice, the ones it has not heard
+                    // first. After it, only what is still missing.
+                    List<string> titles = PinnedTitles(_store.Entries(), Actor(context), ids, named ? asking.Pinned : null, named && asking.Told);
+                    if (named) asking.Pinned.UnionWith(ids);
                     return titles;
                 }
             }
@@ -1238,11 +1300,21 @@ namespace AgenLink.UserMemory
             return pinned;
         }
 
+        /// <summary>The titles of at most 5 pinned notes. When there are more, the ones the session has not heard come first.</summary>
         /// <param name="ids">When given, the id of each note whose title is returned is added to it.</param>
-        private List<string> PinnedTitles(IReadOnlyList<IndexEntry> entries, string actor, List<string> ids = null)
+        /// <param name="told">The ids the session has heard already. May be null.</param>
+        /// <param name="onlyNew">Leaves out what the session has heard.</param>
+        private List<string> PinnedTitles(IReadOnlyList<IndexEntry> entries, string actor, List<string> ids, ICollection<string> told, bool onlyNew)
         {
+            List<IndexEntry> pinned = PinnedEntries(entries);
+            if (told != null && told.Count > 0 && (onlyNew || pinned.Count > MaxPinned))
+            {
+                var ordered = pinned.FindAll(entry => !told.Contains(entry.Id));
+                if (!onlyNew) ordered.AddRange(pinned.FindAll(entry => told.Contains(entry.Id)));
+                pinned = ordered;
+            }
             var titles = new List<string>();
-            foreach (IndexEntry entry in PinnedEntries(entries))
+            foreach (IndexEntry entry in pinned)
             {
                 if (titles.Count == MaxPinned) break;
                 IndexEntry shown = Shown(entry, actor);

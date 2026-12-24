@@ -946,7 +946,7 @@ public class MemoryServiceTests
     {
         _context.Mode = "off";
         ServiceReply reply = _service.Remember(NewNote("Use tabs in shader code"));
-        Assert.IsTrue(reply.Ok);
+        Assert.IsFalse(reply.Ok, "nothing was saved, so the Chat shows the step as failed");
         Assert.IsFalse(reply.Wrote);
         Assert.AreEqual("The memory is switched off for this project. Do not save it anywhere else; tell the user.", reply.Text);
         Assert.AreEqual("The memory is switched off for this project. Go on without it.", Act("helped", "k7m2q9x4bt").Text, "a rating is no save");
@@ -1609,14 +1609,14 @@ public class MemoryServiceTests
     }
 
     [Test]
-    public void Remember_WrongTwiceArchivesTheNote()
+    public void Remember_WrongTwiceArchivesAnUnconfirmedNote()
     {
-        Note note = SeedCs0104();
+        Note note = SeedCs0104(n => n.Status = NoteStatus.Candidate);
 
         ServiceReply first = Act("wrong", note.Id, "s1");
         Assert.IsTrue(first.Wrote);
         Assert.AreEqual("Counted: [" + note.Id + "] was wrong.", first.Text);
-        Assert.AreEqual(NoteStatus.Active, _store.Read(note.Id).Status, "once is not enough");
+        Assert.AreEqual(NoteStatus.Candidate, _store.Read(note.Id).Status, "once is not enough");
 
         ServiceReply again = Act("wrong", note.Id, "s1");
         Assert.IsFalse(again.Wrote);
@@ -1640,13 +1640,84 @@ public class MemoryServiceTests
     [Test]
     public void Remember_WrongDoesNotArchiveANoteThatHelpedMoreOften()
     {
-        Note note = SeedCs0104(n => n.Helped = 2);
+        Note note = SeedCs0104(n => { n.Status = NoteStatus.Candidate; n.Helped = 2; });
         Act("wrong", note.Id, "s1");
         ServiceReply second = Act("wrong", note.Id, "s2");
         Assert.AreEqual("Counted: [" + note.Id + "] was wrong.", second.Text);
-        Assert.AreEqual(NoteStatus.Active, _store.Read(note.Id).Status, "two wrongs against two helps: it stays");
+        Assert.AreEqual(NoteStatus.Candidate, _store.Read(note.Id).Status, "two wrongs against two helps: it stays");
         Act("wrong", note.Id, "s3");
         Assert.AreEqual(NoteStatus.Archived, _store.Read(note.Id).Status, "three against two: it goes");
+    }
+
+    [Test]
+    public void Remember_WrongNeverArchivesANoteTheUserApproved()
+    {
+        Note note = SeedCs0104();
+        for (int i = 1; i <= 4; i++)
+        {
+            ServiceReply reply = Act("wrong", note.Id, "s" + i);
+            Assert.IsTrue(reply.Wrote);
+            Assert.AreEqual("Counted: [" + note.Id + "] was wrong.", reply.Text);
+        }
+        Assert.AreEqual(NoteStatus.Active, _store.Read(note.Id).Status);
+        IndexEntry entry = _store.Entries()[0];
+        Assert.AreEqual(4, entry.Wrong, "the list of the Memory tab can say how often an AI reported it");
+        Assert.Greater(entry.Wrong, entry.Helped);
+    }
+
+    /// <summary>The user approves the note in another window, right between the reading and the writing here.</summary>
+    [TestCase("wrong")]
+    [TestCase("forget")]
+    public void Remember_AnApprovalInBetweenIsNotOverridden(string action)
+    {
+        Note note = SeedCs0104(n => { n.Status = NoteStatus.Candidate; n.Wrong = 1; });
+        MemoryStore other = NewStore();
+        _others.Add(other);
+        int meddled = 0;
+        _service.BetweenReadAndWrite = () =>
+        {
+            if (meddled++ == 0) Assert.IsTrue(other.SetStatus(note.Id, NoteStatus.Active, "user"));
+        };
+
+        ServiceReply reply = Act(action, note.Id, "s1");
+
+        Note stored = _store.Read(note.Id);
+        Assert.AreEqual(NoteStatus.Active, stored.Status, reply.Text);
+        Assert.AreEqual(action == "wrong" ? 2 : 1, meddled, "decided again: the report is written again, the removal is not");
+        if (action == "wrong")
+        {
+            Assert.AreEqual("Counted: [" + note.Id + "] was wrong.", reply.Text);
+            Assert.AreEqual(2, stored.Wrong, "the report still counts");
+        }
+        else
+        {
+            Assert.AreEqual(AskTheUser, reply.Text);
+            Assert.IsFalse(reply.Ok);
+            Assert.IsFalse(reply.Wrote);
+        }
+    }
+
+    [Test]
+    public void Remember_ForgetTriesAgainOnlyOnce()
+    {
+        Note note = SeedCs0104(n => n.Status = NoteStatus.Candidate);
+        MemoryStore other = NewStore();
+        _others.Add(other);
+        int meddled = 0;
+        _service.BetweenReadAndWrite = () =>
+        {
+            Note theirs = other.Read(note.Id);
+            theirs.Summary = "change number " + (++meddled);
+            other.Save(theirs, "user");
+        };
+
+        ServiceReply reply = Act("forget", note.Id);
+
+        Assert.IsFalse(reply.Ok);
+        Assert.IsFalse(reply.Wrote);
+        StringAssert.Contains("changed in the meantime", reply.Text);
+        Assert.AreEqual(2, meddled);
+        Assert.AreEqual(NoteStatus.Candidate, _store.Read(note.Id).Status);
     }
 
     [Test]
@@ -1665,7 +1736,7 @@ public class MemoryServiceTests
     [Test]
     public void Remember_ForgetArchivesAndNeverDeletes()
     {
-        Note note = SeedCs0104();
+        Note note = SeedCs0104(n => n.Status = NoteStatus.Candidate);
 
         ServiceReply reply = Act("forget", " " + note.Id + " ");
 
@@ -1684,15 +1755,48 @@ public class MemoryServiceTests
         Assert.AreEqual("[" + note.Id + "] is already archived.", again.Text);
     }
 
-    [Test]
-    public void Remember_ForgetRefusesAPinnedNote()
+    private const string AskTheUser = "The user approved this note. Ask the user to archive it in the Memory tab.";
+
+    [TestCase(NoteStatus.Active, false)]
+    [TestCase(NoteStatus.Active, true)]
+    [TestCase(NoteStatus.Candidate, true)]
+    public void Remember_ForgetRefusesAnApprovedOrPinnedNote(string status, bool pinned)
     {
-        Note note = SeedCs0104(n => n.Pinned = true);
+        Note note = SeedCs0104(n => { n.Status = status; n.Pinned = pinned; });
         ServiceReply reply = Act("forget", note.Id);
         Assert.IsFalse(reply.Ok);
         Assert.IsFalse(reply.Wrote);
-        Assert.AreEqual("Pinned notes are changed only by the user.", reply.Text);
-        Assert.AreEqual(NoteStatus.Active, _store.Read(note.Id).Status);
+        Assert.AreEqual(AskTheUser, reply.Text);
+        Assert.AreEqual(status, _store.Read(note.Id).Status);
+    }
+
+    [Test]
+    public void Remember_ForgetOfAnArchivedNoteSaysSo_AlsoWhenItIsPinned()
+    {
+        Note note = SeedCs0104(n => { n.Status = NoteStatus.Archived; n.Pinned = true; });
+        ServiceReply reply = Act("forget", note.Id);
+        Assert.IsTrue(reply.Ok);
+        Assert.IsFalse(reply.Wrote);
+        Assert.AreEqual("[" + note.Id + "] is already archived.", reply.Text);
+    }
+
+    [Test]
+    public void Remember_SameLessonInOtherWordsStopsTheSave_ByItsTriggers()
+    {
+        Note note = SeedCs0104(n => n.Triggers = L("CS0104", "ambiguous reference"));
+        var again = new RememberRequest
+        {
+            Type = NoteTypes.Mistake, Title = "Write the engine's name in front of the logger", Summary = "The compiler cannot choose between them",
+            Body = "Say which one is meant.", Triggers = L("cs0104", "Ambiguous reference"), Session = "s1",
+        };
+
+        ServiceReply reply = _service.Remember(again);
+        Assert.IsFalse(reply.Ok);
+        Assert.IsFalse(reply.Wrote);
+        StringAssert.StartsWith("Similar notes exist: [" + note.Id + "]", reply.Text);
+
+        again.Type = NoteTypes.Technique;
+        Assert.IsTrue(_service.Remember(again).Wrote, "another type is another note");
     }
 
     // ---- remember: other windows --------------------------------------------------------------------------------------
@@ -1879,8 +1983,8 @@ public class MemoryServiceTests
         Note note = SeedCs0104();
         string filler = Repeat("warning: something long and dull. ", 520);
 
-        Assert.AreEqual(0, _service.Hints(L(filler + " error CS0104"), null, 2).Lines.Count, "what stands after character 500 is not read");
-        Assert.AreEqual(1, _service.Hints(L("error CS0104 " + filler), null, 2).Lines.Count);
+        Assert.AreEqual(0, _service.Hints(L(filler + " error CS0104 Debug"), null, 2).Lines.Count, "what stands after character 500 is not read");
+        Assert.AreEqual(1, _service.Hints(L("error CS0104 Debug " + filler), null, 2).Lines.Count);
 
         var many = new List<string>();
         for (int i = 0; i < 20; i++) many.Add("error CS1002: ; expected in file " + i);
@@ -2240,6 +2344,93 @@ public class MemoryServiceTests
             _service.Recall(new RecallRequest { Query = nothing }).Text, "the rule a nameless caller asked for is still in the nameless first lookup");
         Assert.AreEqual(1, _service.Pinned().Count, "and a pinned rule is not lost for the next caller without a name");
         Assert.AreEqual(1, _service.Pinned("  ").Count);
+    }
+
+    private const string Nothing = "volumetric clouds raymarching";
+
+    /// <summary>The numbers of the pinned rules in a text, in the order they stand there. Counts only lines of a list of rules.</summary>
+    private static string RulesIn(string text)
+    {
+        var numbers = new List<string>();
+        foreach (string line in text.Split('\n'))
+            if (line.StartsWith("- Pinned rule ", StringComparison.Ordinal)) numbers.Add(line.Substring("- Pinned rule ".Length, 1));
+        return string.Join("", numbers.ToArray());
+    }
+
+    private void SeedPinned(int count, int length = 190)
+    {
+        for (int i = 1; i <= count; i++)
+            Seed(NoteTypes.Workflow, "Pinned rule " + i + " " + Repeat("that goes on and on ", length), "", "", n => n.Pinned = true);
+    }
+
+    [Test]
+    public void Recall_PinnedRulesHaveTheirRoomBeforeTheResult_AndTheRestComesLater()
+    {
+        SeedPinned(5);
+        var notes = new List<Note>();
+        for (int i = 1; i <= 3; i++) notes.Add(Seed(NoteTypes.Technique, "Long technique number " + i, "", Repeat("word" + i + " ", 1900).TrimEnd()));
+        List<string> ids = L(notes[0].Id, notes[1].Id, notes[2].Id);
+
+        int chars = 0;
+        var heard = new StringBuilder();
+        for (int lookup = 1; lookup <= 3; lookup++)
+        {
+            ServiceReply reply = _service.Recall(new RecallRequest { Ids = ids, Session = "s1", SessionChars = chars });
+            Assert.LessOrEqual(reply.Text.Length, MemoryService.MaxResultChars);
+            string rules = RulesIn(reply.Text);
+            Assert.IsNotEmpty(rules, "lookup " + lookup + " is full and still carries pinned rules");
+            heard.Append(rules);
+            chars += reply.Chars;
+        }
+        Assert.AreEqual("12345", heard.ToString(), "each rule once, none dropped");
+        Assert.AreEqual("", RulesIn(_service.Recall(new RecallRequest { Ids = ids, Session = "s1", SessionChars = chars }).Text));
+        Assert.AreEqual(0, _service.Pinned("s1").Count);
+    }
+
+    [Test]
+    public void Recall_OneNoteThatFillsTheAnswerIsCutToMakeRoomForThePinnedRules()
+    {
+        SeedPinned(1);
+        Note note = Seed(NoteTypes.Technique, "A very long technique", "", Repeat("word ", 7000).TrimEnd());
+        ServiceReply reply = _service.Recall(new RecallRequest { Ids = L(note.Id), Session = "s1" });
+        Assert.LessOrEqual(reply.Text.Length, MemoryService.MaxResultChars);
+        StringAssert.Contains("\n\nAlways for this user:\n- Pinned rule 1 ", reply.Text);
+        Assert.AreEqual(0, _service.Pinned("s1").Count);
+    }
+
+    [Test]
+    public void Pinned_DeliversWhatTheFirstLookupHadNoRoomFor()
+    {
+        SeedPinned(5);
+        Assert.AreEqual("12", RulesIn(_service.Recall(new RecallRequest { Query = Nothing, Session = "s1" }).Text));
+        List<string> rest = _service.Pinned("s1");
+        Assert.AreEqual("345", RulesIn("- " + string.Join("\n- ", rest.ToArray())), "the rest, and not the two again");
+        Assert.AreEqual(0, _service.Pinned("s1").Count);
+        Assert.AreEqual(MemoryService.NoMatch, _service.Recall(new RecallRequest { Query = Nothing, Session = "s1" }).Text);
+    }
+
+    [Test]
+    public void Pinned_MoreThanFiveRulesAllArrive()
+    {
+        SeedPinned(7, 20);
+        Assert.AreEqual("12345", RulesIn("- " + string.Join("\n- ", _service.Pinned("s1").ToArray())));
+        Assert.AreEqual("67", RulesIn(_service.Recall(new RecallRequest { Query = Nothing, Session = "s1" }).Text));
+        Assert.AreEqual(0, _service.Pinned("s1").Count);
+
+        // The same by the prefix: what went out there counts as told.
+        Assert.AreEqual("1234567", RulesIn(_service.Recall(new RecallRequest { Query = Nothing, Session = "s2", IncludePinned = true }).Text));
+        Assert.AreEqual(0, _service.Pinned("s2").Count);
+    }
+
+    [Test]
+    public void Recall_PinnedRuleThatIsPartOfTheResultStillArrivesAsARule()
+    {
+        Note rule = Seed(NoteTypes.Workflow, "Pinned rule 1 about saving scenes", "", "", n => n.Pinned = true);
+        ServiceReply first = _service.Recall(new RecallRequest { Ids = L(rule.Id), Session = "s1" });
+        Assert.AreEqual("", RulesIn(first.Text), "not twice in one answer");
+        Assert.AreEqual("1", RulesIn(_service.Recall(new RecallRequest { Query = Nothing, Session = "s1", SessionChars = first.Chars }).Text),
+            "a search result is background; that this is a rule was not said yet");
+        Assert.AreEqual("", RulesIn(_service.Recall(new RecallRequest { Query = Nothing, Session = "s1", SessionChars = first.Chars }).Text));
     }
 
     [Test]

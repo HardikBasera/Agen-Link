@@ -44,6 +44,9 @@ namespace AgenLink.UserMemory
         /// <summary>How long a script reload or a quit waits for running memory requests.</summary>
         internal const int CloseWaitMs = 500;
 
+        /// <summary>How long it then waits for another Editor that holds the store, to write the use counters.</summary>
+        internal const int CloseLockMs = 200;
+
         /// <summary>The most note ids kept for the commit guard. A session recalls a handful; the newest are kept.</summary>
         internal const int MostRecalledIds = 200;
 
@@ -199,8 +202,9 @@ namespace AgenLink.UserMemory
             if (_loaded) return;
             _loaded = true;
             RestoreSession();
-            RefreshContext();
+            // The files first: they may tell that another Editor switched the memory on, and the snapshot must know that.
             MemorySettings.WriteMirrorFiles();
+            RefreshContext();
         }
 
         /// <summary>
@@ -454,7 +458,7 @@ namespace AgenLink.UserMemory
             catch (Exception)
             {
                 // Never the exception's own text: it could carry a path or a piece of a note.
-                response = Answer(null, ProblemSentence);
+                response = Refuse(line, ProblemSentence);
                 return true;
             }
             finally
@@ -674,7 +678,8 @@ namespace AgenLink.UserMemory
 
         /// <summary>
         /// A refusal made here, before the core is asked. It still wants the token first, so a program without it
-        /// learns nothing, not even whether the memory is busy.
+        /// learns nothing, not even whether the memory is busy. The sentence ends like the service's own refusals: the
+        /// tool server hands it to the AI word for word, so it must say that a lesson does not go anywhere else.
         /// </summary>
         private static string Refuse(string line, string sentence)
         {
@@ -685,12 +690,22 @@ namespace AgenLink.UserMemory
                 JObject request = JObject.Parse(line);
                 id = request["id"];
                 allowed = TokenMatches(request["token"]);
+                sentence += IsSave(request) ? MemoryService.NotElsewhere : MemoryService.GoOn;
             }
             catch (Exception)
             {
                 return Answer(null, UnreadableSentence);
             }
             return Answer(id, allowed ? sentence : RefusedSentence);
+        }
+
+        /// <summary>A request that brings a lesson: a new note or a changed one. The same rule as in the service.</summary>
+        private static bool IsSave(JObject request)
+        {
+            if ((request["command"] as JValue)?.Value as string != MemoryCommands.Remember) return false;
+            string action = ((request["params"] as JObject)?["action"] as JValue)?.Value as string;
+            action = (action ?? "").Trim().ToLowerInvariant();
+            return action.Length == 0 || action == "save" || action == "update";
         }
 
         private static bool TokenMatches(JToken sent)
@@ -792,7 +807,9 @@ namespace AgenLink.UserMemory
                 _service = null;
             }
             if (store == null) return;
-            try { store.Flush(); } catch (Exception) { /* counters are a nicety; a reload must go on */ }
+            // Dispose writes the use counters itself. It waits for another Editor that holds the store, but only shortly:
+            // this is Unity's main thread, and the counters may be lost. A reload must go on.
+            store.LockTimeoutMs = CloseLockMs;
             try { store.Dispose(); } catch (Exception) { }
         }
 

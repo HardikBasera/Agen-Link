@@ -17,11 +17,11 @@ namespace AgenLink.UserMemory
     /// - It cannot see a commit or a push the AI makes on its own, in its terminal or through a tool. Only the buttons
     ///   of Agen-Link's GitHub tab come through here. A commit the AI made is checked when Agen-Link pushes it, not before.
     /// - It finds copies, not meaning: a reworded note is not found, nor is text inside a binary file.
-    /// - It knows only the notes recalled in this Unity session (the newest 200), and none after the memory was
-    ///   switched off.
+    /// - It knows only the notes recalled in this Unity session (the newest 200), and not those deleted since.
     /// - What a merge commit changed by hand is not looked at when pushing.
     ///
-    /// When no note was recalled, or the memory is off or not ready, nothing happens: no git call and no waiting.
+    /// When no note was recalled, nothing happens: no git call and no waiting. When notes were recalled, they are
+    /// compared even if the memory was switched off since. When they cannot be read, the user is told and asked.
     /// A note's text is never shown and never logged. The question names files only.
     ///
     /// An AI that read a note usually changes a script next, and Unity then reloads all scripts. The ids of the
@@ -42,26 +42,30 @@ namespace AgenLink.UserMemory
         internal static Func<IEnumerable<string>> LiveIds = () => UserMemoryHost.RecalledIds;
 
         /// <summary>
-        /// The text of each of these notes (title, summary and body), or null while the memory is off for this project
-        /// or cannot be read. Uses no Unity API, so a push may call it from its background thread.
+        /// The text of each of these notes (title, summary and body), with null as the text of a note that cannot be read
+        /// right now. Null as a whole while the memory cannot be read. The switches are not asked: they decide what an AI
+        /// gets, and a note it got before the memory was switched off may be in a file all the same. The text stays in
+        /// this Editor. Uses no Unity API, so a push may call it from its background thread.
         /// </summary>
         internal static Func<IList<string>, List<KeyValuePair<string, string>>> ReadNotes = ids =>
         {
-            MemoryContext context = UserMemoryHost.ContextNow();   // with the switch files: another Editor may have switched it off
-            if (context == null || context.Mode == MemorySettings.Off) return null;
             MemoryStore store = UserMemoryHost.Store;
             if (store == null || store.State != StoreState.Ready) return null;
 
             var notes = new List<KeyValuePair<string, string>>();
             foreach (string id in ids)
             {
-                Note note;
-                try { note = store.Read(id); }
-                catch (Exception) { continue; } // a note that cannot be read cannot be compared; the others still are
-                if (note == null) continue;     // deleted since
-                notes.Add(new KeyValuePair<string, string>(id, note.Title + "\n" + note.Summary + "\n" + note.Body));
+                string text = null;
+                try
+                {
+                    Note note = store.Read(id);
+                    if (note == null) continue;     // deleted since
+                    text = note.Title + "\n" + note.Summary + "\n" + note.Body;
+                }
+                catch (Exception) { /* in use: it cannot be compared; the others still are */ }
+                notes.Add(new KeyValuePair<string, string>(id, text));
             }
-            return notes;
+            return store.State == StoreState.Ready ? notes : null;   // locked in the meantime: nothing was really read
         };
 
         /// <summary>Asks the user on the main thread. True means: go on.</summary>
@@ -91,25 +95,39 @@ namespace AgenLink.UserMemory
                 List<string> ids = IdsToCheck();
                 if (ids.Count == 0 || readDiff == null) return null;
 
-                List<KeyValuePair<string, string>> read = ReadNotes(ids);
-                if (read == null) return null;
+                List<KeyValuePair<string, string>> read;
+                try { read = ReadNotes(ids); }
+                catch (Exception) { read = null; }
+                bool allRead = read != null;
                 var notes = new List<KeyValuePair<string, string>>();
-                foreach (KeyValuePair<string, string> note in read)
-                    if (LeakCheck.Shingles(note.Value).Count > 0) notes.Add(note); // long enough to be looked for
-                if (notes.Count == 0) return null;
-
-                List<LeakHit> found = null;
-                bool ran = readDiff(reader => found = LeakCheck.FindInDiff(reader, notes));
-                if (!ran || found == null)
+                if (read != null)
                 {
-                    Log("[Agen-Link] The private memory check could not read what git would " + (push ? "push" : "commit") +
-                        ", so this " + (push ? "push" : "commit") + " was not checked.");
-                    return null;
+                    foreach (KeyValuePair<string, string> note in read)
+                    {
+                        if (note.Value == null) allRead = false;
+                        else if (LeakCheck.Shingles(note.Value).Count > 0) notes.Add(note); // long enough to be looked for
+                    }
                 }
-                if (found.Count == 0) return null;
 
-                hits = found;
-                return AskUser(LeakCheck.Question(hits, push), push) ? null : LeakCheck.Stopped(hits, push);
+                if (notes.Count > 0)
+                {
+                    List<LeakHit> found = null;
+                    bool ran = readDiff(reader => found = LeakCheck.FindInDiff(reader, notes));
+                    if (!ran || found == null)
+                    {
+                        Log("[Agen-Link] The private memory check could not read what git would " + (push ? "push" : "commit") +
+                            ", so this " + (push ? "push" : "commit") + " was not checked.");
+                    }
+                    else if (found.Count > 0)
+                    {
+                        hits = found;
+                        return AskUser(LeakCheck.Question(hits, push), push) ? null : LeakCheck.Stopped(hits, push);
+                    }
+                }
+                if (allRead) return null;
+
+                // Notes were handed out and at least one cannot be read now, so nobody can say that no copy goes out.
+                return AskUser(LeakCheck.NotChecked, push) ? null : LeakCheck.StoppedUnchecked(push);
             }
             catch (Exception)
             {
@@ -143,6 +161,7 @@ namespace AgenLink.UserMemory
             string sure = push
                 ? "Are you sure? The text from your private memory will be uploaded."
                 : "Are you sure? The text from your private memory will be in the commit.";
+            if (question == LeakCheck.NotChecked) sure = "Are you sure? Text from your private notes may be in these files.";
             return EditorUtility.DisplayDialog(DialogTitle, sure, anyway, "Cancel");
         }
 

@@ -141,6 +141,15 @@ namespace AgenLink.UserMemory
             return "Cancelled. Nothing was " + (push ? "pushed" : "committed") + ". Text from your private memory is in: " + Listed(files) + ".";
         }
 
+        /// <summary>The question when notes were looked up but cannot be read now, so nothing could be compared.</summary>
+        internal const string NotChecked = "Agen-Link could not check these files for text from your private notes. Go on anyway?";
+
+        /// <summary>What to tell the user after the answer to <see cref="NotChecked"/> was no.</summary>
+        public static string StoppedUnchecked(bool push)
+        {
+            return "Cancelled. Nothing was " + (push ? "pushed" : "committed") + ". Agen-Link could not check these files for text from your private notes.";
+        }
+
         /// <summary>The files of the hits, each once, in the order found, made safe to show: no control characters, not too long.</summary>
         public static List<string> Files(List<LeakHit> hits)
         {

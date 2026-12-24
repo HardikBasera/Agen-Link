@@ -150,12 +150,19 @@ namespace AgenLink
         /// Before a push: the same for every commit the push would send, which are the ones no branch of origin has
         /// yet. This is where a commit that the AI made by itself is looked at for the first time.
         /// </summary>
-        internal static string CheckOutgoing(string root, string what)
+        /// <param name="toAnotherRepository">
+        /// True when the push goes to a repository that is not the one origin points at now. What git knows of origin's
+        /// branches says nothing about that one, so every commit of <paramref name="what"/> is looked at.
+        /// </param>
+        internal static string CheckOutgoing(string root, string what, bool toAnotherRepository)
         {
-            return AgenLink.UserMemory.CommitGuard.Check(true, read => StreamGit(root, read,
+            var args = new List<string>
+            {
                 "-c", "core.quotepath=false", "-c", "log.showRoot=true", "log", "-p", "-U0", "--format=",
-                "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
-                what, "--not", "--remotes=origin"));
+                "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", what,
+            };
+            if (!toAnotherRepository) { args.Add("--not"); args.Add("--remotes=origin"); }
+            return AgenLink.UserMemory.CommitGuard.Check(true, read => StreamGit(root, read, args.ToArray()));
         }
 
         private static Result Cancelled(string sentence)
@@ -271,13 +278,19 @@ namespace AgenLink
         {
             RunBg(() =>
             {
-                string root = ConfigBuilder.ProjectRoot();
                 string name = string.IsNullOrEmpty(branch) ? "main" : branch;
-                string stopped = CheckOutgoing(root, "refs/heads/" + name);
-                if (stopped != null) return Cancelled(stopped);
-                EnsureRemote(root, owner, repo);
-                return RunGit(root, "push", "-u", "origin", name);
+                return Push(ConfigBuilder.ProjectRoot(), GitHubUrl(owner, repo), name);
             }, done);
+        }
+
+        /// <summary>Checks what would go out, points origin at <paramref name="url"/> and pushes the branch there.</summary>
+        internal static Result Push(string root, string url, string branch)
+        {
+            // Looked at first, while origin still has the address of the last push. A stopped push changes nothing.
+            string stopped = CheckOutgoing(root, "refs/heads/" + branch, !OriginIs(root, url));
+            if (stopped != null) return Cancelled(stopped);
+            var pointed = EnsureRemote(root, url);
+            return pointed.ok ? RunGit(root, "push", "-u", "origin", branch) : pointed;
         }
 
         /// <summary>Create a repo with a description and optional immediate push.</summary>
@@ -294,7 +307,7 @@ namespace AgenLink
                 }
                 else if (push)
                 {
-                    string stopped = CheckOutgoing(root, "HEAD");
+                    string stopped = CheckOutgoing(root, "HEAD", true);   // a new repository has nothing yet
                     if (stopped != null) return Cancelled(stopped + " No repository was created.");
                 }
                 string target = string.IsNullOrWhiteSpace(owner) ? repo : $"{owner}/{repo}";
@@ -327,30 +340,30 @@ namespace AgenLink
                 int slash = nameWithOwner.IndexOf('/');
                 string owner = slash > 0 ? nameWithOwner.Substring(0, slash) : "";
                 string repo = slash > 0 ? nameWithOwner.Substring(slash + 1) : nameWithOwner;
-                EnsureRemote(root, owner, repo);
-                RunGit(root, "fetch", "origin");
-
-                string br = string.IsNullOrEmpty(branch) ? CurrentBranch() : branch;
-                bool localHas = RunGit(root, "rev-parse", "--verify", "HEAD").ok;
-                bool remoteHas = RunGit(root, "rev-parse", "--verify", "origin/" + br).ok;
-
-                LinkOutcome o;
-                if (!remoteHas || !localHas) o = LinkOutcome.LinkedClean;
-                else
-                {
-                    bool remoteIsAncestor = RunGit(root, "merge-base", "--is-ancestor", "origin/" + br, "HEAD").ok;
-                    bool localIsAncestor = RunGit(root, "merge-base", "--is-ancestor", "HEAD", "origin/" + br).ok;
-                    if (localIsAncestor && !remoteIsAncestor) o = LinkOutcome.LinkedRemoteAhead;
-                    else if (remoteIsAncestor && !localIsAncestor) o = LinkOutcome.LinkedLocalAhead;
-                    else if (!remoteIsAncestor && !localIsAncestor) o = LinkOutcome.LinkedDiverged;
-                    else o = LinkOutcome.LinkedClean;
-                }
+                LinkOutcome o = Link(root, GitHubUrl(owner, repo), string.IsNullOrEmpty(branch) ? CurrentBranch() : branch);
                 return new Result { ok = true, stdout = o.ToString(), stderr = stopped };
             }, r =>
             {
                 LinkOutcome oc; Enum.TryParse(r.stdout, out oc);
                 done(new LinkResult { outcome = oc, message = LinkMessage(oc, r.ok ? r.stderr : null) });
             });
+        }
+
+        /// <summary>Points origin at <paramref name="url"/>, fetches it and says how its history relates to the one here.</summary>
+        internal static LinkOutcome Link(string root, string url, string branch)
+        {
+            if (!EnsureRemote(root, url).ok) return LinkOutcome.Failed;
+            RunGit(root, "fetch", "origin");
+
+            bool localHas = RunGit(root, "rev-parse", "--verify", "HEAD").ok;
+            bool remoteHas = RunGit(root, "rev-parse", "--verify", "origin/" + branch).ok;
+            if (!remoteHas || !localHas) return LinkOutcome.LinkedClean;
+
+            bool remoteIsAncestor = RunGit(root, "merge-base", "--is-ancestor", "origin/" + branch, "HEAD").ok;
+            bool localIsAncestor = RunGit(root, "merge-base", "--is-ancestor", "HEAD", "origin/" + branch).ok;
+            if (localIsAncestor && !remoteIsAncestor) return LinkOutcome.LinkedRemoteAhead;
+            if (remoteIsAncestor && !localIsAncestor) return LinkOutcome.LinkedLocalAhead;
+            return remoteIsAncestor ? LinkOutcome.LinkedClean : LinkOutcome.LinkedDiverged;
         }
 
         /// <param name="stopped">What to say about a first commit the user stopped, or null.</param>
@@ -419,12 +432,63 @@ namespace AgenLink
 
         // ----- helpers -----
 
-        private static void EnsureRemote(string root, string owner, string repo)
+        private static string GitHubUrl(string owner, string repo) => $"https://github.com/{owner}/{repo}.git";
+
+        /// <summary>
+        /// True when origin already points at <paramref name="url"/>. Reads the address as it was written down, because
+        /// "remote get-url" may show it changed by the user's own git settings (url.insteadOf).
+        /// </summary>
+        private static bool OriginIs(string root, string url)
         {
-            string url = $"https://github.com/{owner}/{repo}.git";
-            var get = RunGit(root, "remote", "get-url", "origin");
-            if (get.ok) RunGit(root, "remote", "set-url", "origin", url);
-            else RunGit(root, "remote", "add", "origin", url);
+            var written = RunGit(root, "config", "--get", "remote.origin.url");
+            return written.ok && SameAddress(written.stdout, url);
+        }
+
+        /// <summary>
+        /// The same address, whatever its capitals and with or without ".git". Anything else counts as another
+        /// repository: that only costs one check of the whole branch.
+        /// </summary>
+        internal static bool SameAddress(string a, string b)
+        {
+            string left = PlainAddress(a);
+            return left.Length > 0 && string.Equals(left, PlainAddress(b), StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string PlainAddress(string url)
+        {
+            string plain = (url ?? "").Trim().TrimEnd('/');
+            return plain.EndsWith(".git", StringComparison.OrdinalIgnoreCase) ? plain.Substring(0, plain.Length - 4) : plain;
+        }
+
+        /// <summary>
+        /// Points origin at <paramref name="url"/>. When that is another repository than before, git still remembers the
+        /// branches of the old one under refs/remotes/origin. They are forgotten first, so that nobody takes a commit
+        /// the old repository has for one the new repository has: see <see cref="CheckOutgoing"/>.
+        /// </summary>
+        private static Result EnsureRemote(string root, string url)
+        {
+            if (!OriginIs(root, url) && !ForgetOriginBranches(root))
+                return new Result { ok = false, code = -1, stderr = "Git could not forget the branches of the repository this project was linked to before. Close other git programs and try again." };
+            return RunGit(root, "remote", "get-url", "origin").ok
+                ? RunGit(root, "remote", "set-url", "origin", url)
+                : RunGit(root, "remote", "add", "origin", url);
+        }
+
+        /// <summary>Only what git remembers of origin's branches; no branch of the user and no commit is touched.</summary>
+        private static bool ForgetOriginBranches(string root)
+        {
+            // --no-deref: origin/HEAD only names another branch, and it is the name that has to go.
+            foreach (string line in OriginBranches(root).stdout.Split('\n'))
+                if (line.Trim().Length > 0) RunGit(root, "update-ref", "--no-deref", "-d", line.Trim());
+            var left = OriginBranches(root);
+            return left.ok && left.stdout.Trim().Length == 0;
+        }
+
+        private static Result OriginBranches(string root)
+        {
+            var r = RunGit(root, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/");
+            r.stdout = r.stdout ?? "";
+            return r;
         }
 
         private static void EnsureGitignore(string root)

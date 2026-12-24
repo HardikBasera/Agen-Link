@@ -50,8 +50,18 @@ namespace AgenLink.UserMemory
             {
                 if (value == Enabled) return;
                 EditorPrefs.SetBool(KeyPrefix + "Enabled", value);
+                SessionState.EraseBool(SeenKey);   // a click here starts over: what was seen before says nothing about it
                 Apply(value);
             }
+        }
+
+        /// <summary>
+        /// In this Editor session "off.flag" was in place while this Editor's own setting was "off". When the flag is
+        /// gone later, another Editor switched the memory on. Without the mark (a fresh start) a missing flag is written.
+        /// </summary>
+        private static string SeenKey
+        {
+            get { return KeyPrefix + "OffFlagSeen"; }
         }
 
         /// <summary>This Editor's own setting. It is as old as this Editor: a change made in another one is not in it.</summary>
@@ -137,9 +147,17 @@ namespace AgenLink.UserMemory
 
                 string offFlag = Path.Combine(root, "off.flag");
                 bool flagged = File.Exists(offFlag);
+                if (!OwnEnabled && !flagged && SessionState.GetBool(SeenKey, false) && Directory.Exists(root))
+                {
+                    // The flag was there for this Editor's own "off" and is gone. Only a click on "on" removes it, so the
+                    // user switched the memory on in another Editor. That is the latest choice, and it counts here too.
+                    EditorPrefs.SetBool(KeyPrefix + "Enabled", true);
+                    SessionState.EraseBool(SeenKey);
+                }
                 if (!OwnEnabled)
                 {
                     if (!flagged) MemoryFiles.WriteAtomic(offFlag, new byte[0]);
+                    SessionState.SetBool(SeenKey, true);
                 }
                 else if (switchedOn && flagged) File.Delete(offFlag);
 

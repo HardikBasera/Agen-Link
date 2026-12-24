@@ -126,6 +126,7 @@ public class UserMemoryHostTests
         SessionState.EraseString(MemorySettings.KeyPrefix + "LastAi");
         SessionState.EraseString(MemorySettings.KeyPrefix + "RecalledIds");
         SessionState.EraseBool(MemorySettings.KeyPrefix + "TrashEmptied");
+        SessionState.EraseBool(MemorySettings.KeyPrefix + "OffFlagSeen");
         UserMemoryHost.Clock = _savedClock;
         UserMemoryHost.DetectShared = _savedDetect;
         UserMemoryHost.RunInBackground = _savedBackground;
@@ -592,6 +593,60 @@ public class UserMemoryHostTests
         StringAssert.Contains("switched off", (string)RecallById(id)["data"]["text"], "Both this Editor's switch and the files must allow a request");
     }
 
+    [Test]
+    public void Switch_OnInAnotherEditorIsNotUndoneByAScriptReloadHere()
+    {
+        string offFlag = Path.Combine(_root, "off.flag");
+        string id = Save("Keep input handling out of Update");
+        MemorySettings.Enabled = false;   // switched off here ...
+        Reload();
+        Assert.IsTrue(File.Exists(offFlag), "Off stays off through a reload");
+
+        File.Delete(offFlag);             // ... and later on again in another open Editor, which takes the flag away
+        Reload();
+        Assert.IsFalse(File.Exists(offFlag), "A reload here does not switch the memory off again");
+        Assert.IsTrue(MemorySettings.Enabled, "The switch shown here follows the user's latest choice");
+        Assert.AreEqual("learn", UserMemoryHost.Context.Mode, "So does the snapshot");
+        StringAssert.Contains("input handling", (string)RecallById(id)["data"]["text"], "Requests are answered again");
+
+        MemorySettings.Enabled = false;   // the user switches it off here once more
+        Assert.IsTrue(File.Exists(offFlag), "That writes the flag as before");
+        Reload();
+        Assert.IsTrue(File.Exists(offFlag), "And it holds");
+        Assert.IsFalse(MemorySettings.Enabled, "The memory is off");
+    }
+
+    [Test]
+    public void Switch_OnInAnotherEditorAlsoCountsForAFlagLeftByAnEarlierSession()
+    {
+        string offFlag = Path.Combine(_root, "off.flag");
+        MemorySettings.Enabled = false;
+        SessionState.EraseBool(MemorySettings.KeyPrefix + "OffFlagSeen");   // both Editors were started later, with the memory off
+        Reload();
+        File.Delete(offFlag);   // switched on in the other one
+        MemorySettings.ProjectMode = "use";   // no reload: another switch is changed here, which writes the files too
+        Assert.IsFalse(File.Exists(offFlag), "The flag is not written again");
+        Assert.AreEqual("use", MemorySettings.EffectiveMode, "The memory is on, and this project only uses it");
+        Assert.AreEqual("use", UserMemoryHost.Context.Mode, "The snapshot agrees");
+    }
+
+    [Test]
+    public void Switch_AFreshEditorWritesAFlagThatIsMissing()
+    {
+        string offFlag = Path.Combine(_root, "off.flag");
+        MemorySettings.Enabled = false;
+        File.Delete(offFlag);
+        SessionState.EraseBool(MemorySettings.KeyPrefix + "OffFlagSeen");   // a new Editor session remembers nothing
+        Reload();
+        Assert.IsTrue(File.Exists(offFlag), "Nobody is known to have switched it on, so off counts");
+        Assert.IsFalse(MemorySettings.Enabled, "The memory stays off");
+
+        Directory.Delete(_root, true);   // the whole folder is gone: that is no click on a switch
+        Reload();
+        Assert.IsTrue(File.Exists(offFlag), "Off counts here as well");
+        Assert.IsFalse(MemorySettings.Enabled, "The memory still stays off");
+    }
+
     [TestCase("learn", "learn", ExpectedResult = "learn")]
     [TestCase("learn", "use", ExpectedResult = "use")]
     [TestCase("use", "learn", ExpectedResult = "use")]
@@ -784,21 +839,57 @@ public class UserMemoryHostTests
     }
 
     [Test]
-    public void CommitGuard_ReadsNoNoteWhileAnotherEditorSwitchedTheMemoryOff()
+    public void CommitGuard_StillChecksAfterTheMemoryWasSwitchedOff()
+    {
+        RecallById(Save("Expose tunable values as private serialized fields"));
+        string diff = "diff --git a/Assets/Notes.txt b/Assets/Notes.txt\nnew file mode 100644\n--- /dev/null\n+++ b/Assets/Notes.txt\n" +
+                      "@@ -0,0 +1 @@\n+Use a private field with the SerializeField attribute and give it a tooltip.\n";
+        Func<Action<TextReader>, bool> git = read => { read(new StringReader(diff)); return true; };
+        int asked = 0;
+        Func<string, bool, bool> savedAsk = CommitGuard.Ask;
+        CommitGuard.Ask = (question, push) => { asked++; StringAssert.Contains("Assets/Notes.txt", question, "The question names the file"); return false; };
+        try
+        {
+            string offFlag = Path.Combine(_root, "off.flag");
+            File.WriteAllBytes(offFlag, new byte[0]);   // switched off in another Editor
+            Assert.IsNotNull(CommitGuard.Check(false, git), "The text got into the file before the switch, so it is still found");
+            File.Delete(offFlag);
+            MemorySettings.ProjectMode = "off";         // off for this project
+            Assert.IsNotNull(CommitGuard.Check(false, git), "The same here");
+            MemorySettings.Enabled = false;             // off for every project
+            Reload();
+            Assert.IsNotNull(CommitGuard.Check(true, git), "And after a script reload");
+            Assert.AreEqual(3, asked, "The user was asked each time");
+        }
+        finally
+        {
+            CommitGuard.Ask = savedAsk;
+        }
+    }
+
+    [Test]
+    public void CommitGuard_AsksWhenTheRecalledNotesCannotBeRead()
     {
         string id = Save("Expose tunable values as private serialized fields");
         RecallById(id);
-        int gitCalls = 0;
-        Func<Action<TextReader>, bool> git = read => { gitCalls++; read(new StringReader("")); return true; };
+        var asked = new System.Collections.Generic.List<string>();
+        Func<string, bool, bool> savedAsk = CommitGuard.Ask;
+        CommitGuard.Ask = (question, push) => { asked.Add(question); return false; };
+        try
+        {
+            string noteFile = Directory.GetFiles(_root, id + "*", SearchOption.AllDirectories)[0];
+            using (new FileStream(noteFile, FileMode.Open, FileAccess.Read, FileShare.None))   // held by another program
+                Assert.IsNotNull(CommitGuard.Check(false, read => true), "Cancel stops the commit");
+            CollectionAssert.AreEqual(new[] { LeakCheck.NotChecked }, asked, "One note in use: the guard says that it could not check");
 
-        string offFlag = Path.Combine(_root, "off.flag");
-        File.WriteAllBytes(offFlag, new byte[0]);
-        Assert.IsNull(CommitGuard.Check(false, git), "The commit goes on");
-        Assert.AreEqual(0, gitCalls, "Off means off: no note is read and git is not asked");
-
-        File.Delete(offFlag);
-        Assert.IsNull(CommitGuard.Check(false, git), "Nothing private is in this commit");
-        Assert.AreEqual(1, gitCalls, "Switched on again, the guard looks");
+            UserMemoryHost.Close();   // the memory is not there at all
+            Assert.IsNotNull(CommitGuard.Check(true, read => true), "Cancel stops the push");
+            Assert.AreEqual(2, asked.Count, "The user was asked again");
+        }
+        finally
+        {
+            CommitGuard.Ask = savedAsk;
+        }
     }
 
     // ---- the rules the user pinned ----
@@ -1027,7 +1118,7 @@ public class UserMemoryHostTests
 
         JObject answer = Ask("memory_remember", SaveRequest("Never used"));
         Assert.IsFalse((bool)answer["ok"], "A request is refused");
-        Assert.AreEqual(UserMemoryHost.InsideProjectSentence, (string)answer["error"], "The AI is told why");
+        Assert.AreEqual(UserMemoryHost.InsideProjectSentence + MemoryService.NotElsewhere, (string)answer["error"], "The AI is told why");
 
         MemorySettings.Enabled = false;
         Assert.AreEqual(0, Directory.GetFileSystemEntries(_project).Length, "Not even a switch file is written into a project");
@@ -1043,7 +1134,7 @@ public class UserMemoryHostTests
         Assert.AreEqual(StoreState.Unavailable, UserMemoryHost.State, "A folder taken from the working folder is not used");
         Assert.AreEqual(UserMemoryHost.NoFolderSentence, UserMemoryHost.Problem, "The reason is a plain sentence");
         JObject answer = Ask("memory_remember", SaveRequest("Never used"));
-        Assert.AreEqual(UserMemoryHost.NoFolderSentence, (string)answer["error"], "The AI is told why");
+        Assert.AreEqual(UserMemoryHost.NoFolderSentence + MemoryService.NotElsewhere, (string)answer["error"], "The AI is told why");
     }
 
     [TestCase("C:agenlink-memory-test")]    // completed from the current folder of drive C
@@ -1080,7 +1171,7 @@ public class UserMemoryHostTests
 
         JObject busy = RecallById(id);
         Assert.IsFalse((bool)busy["ok"], "No request is started while Unity reloads scripts");
-        Assert.AreEqual(UserMemoryHost.BusySentence, (string)busy["error"], "The answer asks to try again");
+        Assert.AreEqual(UserMemoryHost.BusySentence + MemoryService.GoOn, (string)busy["error"], "The answer asks to try again");
 
         var p = new JObject();
         p["ids"] = new JArray(id);
@@ -1090,6 +1181,54 @@ public class UserMemoryHostTests
         UserMemoryHost.Forget();
         UserMemoryHost.OnBridgeListening(Port);
         StringAssert.Contains("bootstrap", (string)RecallById(id)["data"]["text"], "After the reload the note is there again");
+    }
+
+    [Test]
+    public void Refusals_MadeByTheHostEndLikeTheOnesOfTheService()
+    {
+        UserMemoryHost.Close();
+        Assert.AreEqual(UserMemoryHost.BusySentence + MemoryService.NotElsewhere, RefusedAs("save"), "A refused save must not end up in a project file");
+        Assert.AreEqual(UserMemoryHost.BusySentence + MemoryService.NotElsewhere, RefusedAs(null), "Without an action it is a save");
+        Assert.AreEqual(UserMemoryHost.BusySentence + MemoryService.NotElsewhere, RefusedAs(" Update "), "An update is one too");
+        Assert.AreEqual(UserMemoryHost.BusySentence + MemoryService.GoOn, RefusedAs("helped"), "A rating holds no lesson");
+        Assert.AreEqual(UserMemoryHost.BusySentence + MemoryService.GoOn, RefusedAs("wrong"), "Neither does this one");
+        foreach (string command in new[] { "memory_recall", "memory_hints", "memory_pinned" })
+            Assert.AreEqual(UserMemoryHost.BusySentence + MemoryService.GoOn, (string)Ask(command, new JObject())["error"], command + ": the AI goes on without the memory");
+        Assert.AreEqual(UserMemoryHost.BusySentence, UserMemoryHost.Problem, "The Memory tab shows the plain sentence");
+    }
+
+    private string RefusedAs(string action)
+    {
+        JObject request = SaveRequest("Never saved");
+        if (action == null) request.Remove("action");
+        else request["action"] = action;
+        return (string)Ask("memory_remember", request)["error"];
+    }
+
+    [Test]
+    public void Refusals_AProblemInTheHostSaysWhatToDoToo()
+    {
+        Save("Keep scene references in one bootstrap object");
+        UserMemoryHost.Clock = () => { throw new InvalidOperationException("a path that must not be shown"); };
+        Assert.AreEqual(UserMemoryHost.ProblemSentence + MemoryService.NotElsewhere, RefusedAs("save"), "A save");
+        Assert.AreEqual(UserMemoryHost.ProblemSentence + MemoryService.GoOn, (string)RecallByQuery("scene")["error"], "A search");
+        JObject stranger = Send(Line("memory_recall", new JObject(), _project, "not-the-token"));
+        Assert.AreEqual(UserMemoryHost.RefusedSentence, (string)stranger["error"], "The token still comes first");
+    }
+
+    [Test]
+    public void Closing_DoesNotWaitLongForAnotherEditorThatHoldsTheStore()
+    {
+        RecallById(Save("Keep scene references in one bootstrap object"));   // leaves a use that is not written down yet
+        long ms;
+        using (MemoryFiles.Lock(Path.Combine(_root, "store.lock")))   // another Editor is in the middle of a long restore
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            UserMemoryHost.Close();
+            ms = watch.ElapsedMilliseconds;
+        }
+        Assert.Less(ms, 700, "A script reload is not held up; the use counters may be lost");
+        Assert.IsNull(UserMemoryHost.ServiceIfStarted, "The store is let go all the same");
     }
 
     // ---- the encryption check ----
@@ -1114,7 +1253,7 @@ public class UserMemoryHostTests
         Assert.AreEqual(StoreState.Unavailable, UserMemoryHost.State, "Encryption that does not work means no memory");
         Assert.AreEqual(UserMemoryHost.SelfTestSentence, UserMemoryHost.Problem, "The reason is a plain sentence");
         JObject answer = Ask("memory_remember", SaveRequest("Never saved"));
-        Assert.AreEqual(UserMemoryHost.SelfTestSentence, (string)answer["error"], "The AI is told why");
+        Assert.AreEqual(UserMemoryHost.SelfTestSentence + MemoryService.NotElsewhere, (string)answer["error"], "The AI is told why");
         Assert.IsFalse(Directory.Exists(_root), "Nothing is written");
     }
 

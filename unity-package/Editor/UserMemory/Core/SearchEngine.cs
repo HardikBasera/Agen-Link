@@ -101,6 +101,13 @@ namespace AgenLink.UserMemory
             "put", "keep", "let", "run", "running", "start", "call", "called", "happen", "wrong", "right", "sure", "really", "still", "even",
             "back", "well", "other", "many", "much", "more", "most", "few", "lot", "thank", "ok", "okay", "yes", "hello", "hi", "hey");
 
+        /// <summary>
+        /// Words of the compiler's own sentences and of nearly every class name it prints. For a trigger that is only a
+        /// compiler code they are no evidence: "System" stands in every CS0104 about a class of .NET.
+        /// </summary>
+        private static readonly HashSet<string> CompilerWords = AsSearchWords(
+            "system", "reference", "namespace", "type", "assembly", "directive", "missing", "ambiguous");
+
         /// <summary>The words as they are listed and as the tokenizer folds them, so that "called" and "call" are both known.</summary>
         private static HashSet<string> AsSearchWords(params string[] words)
         {
@@ -412,9 +419,7 @@ namespace AgenLink.UserMemory
                 else if (overlap >= SimilarOverlap) found.Add(new KeyValuePair<double, IndexEntry>(overlap, entry));
                 else if (wantedTriggers.Count > 0 && string.Equals(entry.Type, sameType, StringComparison.OrdinalIgnoreCase))
                 {
-                    int shared = 0;
-                    foreach (string trigger in prepared.TriggerTexts)
-                        if (wantedTriggers.Contains(trigger)) shared++;
+                    int shared = SharedTriggers(prepared, wantedTriggers);
                     // After the notes that share most of their words, and among themselves by shared words.
                     if (shared >= 2 || (shared == 1 && overlap >= SimilarOverlapWithTrigger)) found.Add(new KeyValuePair<double, IndexEntry>(overlap, entry));
                 }
@@ -426,6 +431,25 @@ namespace AgenLink.UserMemory
             });
             for (int i = 0; i < found.Count && i < max; i++) result.Add(found[i].Value);
             return result;
+        }
+
+        /// <summary>How many triggers a note shares with the wanted ones. "CS0104" and "error CS0104" are one code written twice and count once.</summary>
+        private static int SharedTriggers(Prepared prepared, HashSet<string> wanted)
+        {
+            int shared = 0;
+            var codes = new List<string[]>();
+            for (int t = 0; t < prepared.TriggerTexts.Length; t++)
+            {
+                if (!wanted.Contains(prepared.TriggerTexts[t])) continue;
+                if (prepared.TriggerIsCode[t])
+                {
+                    string[] code = prepared.TriggerWords[t];
+                    if (codes.Exists(known => SameCode(known, code))) continue;
+                    codes.Add(code);
+                }
+                shared++;
+            }
+            return shared;
         }
 
         /// <summary>The triggers that do not fit any text, each once, written the way <see cref="Prepared.TriggerTexts"/> writes them.</summary>
@@ -519,7 +543,8 @@ namespace AgenLink.UserMemory
         /// <summary>
         /// A compiler code names a kind of error and not this one: CS0104 is about any two classes with one name. So a
         /// trigger that is only a code counts when the same text also holds another trigger of the note, or a word of
-        /// its title that says something (not the code itself, no other code, and no word that fits any note).
+        /// its title that says something (not the code itself, no other code, no word that fits any note, and none that
+        /// the compiler always prints).
         /// </summary>
         private static bool CodeFits(Prepared prepared, int code, List<ErrorText> texts)
         {
@@ -533,7 +558,7 @@ namespace AgenLink.UserMemory
                     if (!prepared.TriggerIsCode[t] || !SameCode(prepared.TriggerWords[code], prepared.TriggerWords[t])) return true;
                 }
                 foreach (string word in prepared.Title)
-                    if (!Ordinary.Contains(word) && !Tokenizer.IsCode(word) && text.Tokens.Contains(word)) return true;
+                    if (!Ordinary.Contains(word) && !CompilerWords.Contains(word) && !Tokenizer.IsCode(word) && text.Tokens.Contains(word)) return true;
             }
             return false;
         }

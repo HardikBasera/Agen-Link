@@ -1222,6 +1222,40 @@ public class MemoryServiceTests
     }
 
     [Test]
+    public void Remember_SameNoteSavedAtTheSameMomentIsStoredOnce()
+    {
+        // The second caller comes exactly between the first one's check for a twin and its write.
+        ServiceReply second = null;
+        Thread other = null;
+        _service.BetweenReadAndWrite = () =>
+        {
+            _service.BetweenReadAndWrite = null;
+            other = new Thread(() => second = _service.Remember(NewNote("Use tabs in shader code", "Tabs, four wide.", "agent", "s2")));
+            other.Start();
+            other.Join(400);
+        };
+        ServiceReply first = _service.Remember(NewNote("Use tabs in shader code", "Tabs, four wide."));
+        Assert.IsNotNull(other, "the other caller really came in between");
+        Assert.IsTrue(other.Join(10000), "nobody waits for ever");
+
+        Assert.IsTrue(first.Wrote, first.Text);
+        Assert.IsFalse(second.Wrote);
+        Assert.AreEqual("Already saved as [" + first.Ids[0] + "].", second.Text);
+        Assert.AreEqual(1, _store.Entries().Count);
+    }
+
+    [Test]
+    public void Remember_OneCompilerCodeWrittenTwiceDoesNotMakeTwoLessonsAlike()
+    {
+        Seed(NoteTypes.Mistake, "Qualify Debug when System.Diagnostics is imported", "Compile error after a using line", "", n => n.Triggers = L("CS0104", "error CS0104"));
+        ServiceReply reply = _service.Remember(new RememberRequest
+        {
+            Type = "mistake", Title = "Pick UnityEngine.Random over System.Random in spawners", Summary = "Rolling loot tables", Triggers = L("CS0104", "error CS0104"),
+        });
+        Assert.IsTrue(reply.Wrote, reply.Text);
+    }
+
+    [Test]
     public void Remember_ArchivedTwinDoesNotStandInTheWay()
     {
         ServiceReply first = _service.Remember(NewNote("Use tabs in shader code", "Tabs, four wide."));
@@ -1305,9 +1339,52 @@ public class MemoryServiceTests
     [TestCase(null, "D:/Games/SpaceMiner", ExpectedResult = "D:/Games/SpaceMiner")]
     [TestCase("D:/Games/SpaceMiner", "", ExpectedResult = "")]
     [TestCase("D:/Games/SpaceMiner", null, ExpectedResult = null)]
+    [TestCase("D:/Games/SpaceMiner", "cd /d/Games/SpaceMiner/Assets", ExpectedResult = "cd <project>/Assets")]
+    [TestCase("D:\\Games\\SpaceMiner", "/D/games/spaceminer", ExpectedResult = "<project>")]
+    [TestCase("D:/Games/SpaceMiner", "\"/mnt/d/Games/SpaceMiner\" in the Linux shell", ExpectedResult = "\"<project>\" in the Linux shell")]
+    [TestCase("D:/Games/SpaceMiner", "/d/Games/SpaceMiner2 and /mnt/d/Games/SpaceMiner_old", ExpectedResult = "/d/Games/SpaceMiner2 and /mnt/d/Games/SpaceMiner_old")]
+    [TestCase("D:/Games/SpaceMiner", "/e/Games/SpaceMiner and src/d/Games/SpaceMiner", ExpectedResult = "/e/Games/SpaceMiner and src/d/Games/SpaceMiner")]
+    [TestCase("D:/", "/d/ is a drive", ExpectedResult = "/d/ is a drive")]
     public string HideProjectPath_ReplacesTheFolderHoweverItIsWritten(string folder, string text)
     {
         return MemoryService.HideProjectPath(text, folder);
+    }
+
+    [TestCase("D:/Games/SpaceMiner", "D:/Games/SpaceMiner")]
+    [TestCase("D:/Games/SpaceMiner", "D:\\Games\\SpaceMiner")]
+    [TestCase("D:/Games/SpaceMiner", "/d/Games/SpaceMiner")]
+    [TestCase("D:/Games/SpaceMiner", "/mnt/d/Games/SpaceMiner")]
+    [TestCase("C:/Users/devuser/Unity/SpaceMiner", "C:/Users/devuser/Unity/SpaceMiner")]
+    [TestCase("C:/Users/devuser/Unity/SpaceMiner", "/c/Users/devuser/Unity/SpaceMiner")]
+    public void Remember_ProjectFolderReachesNoOtherProject(string folder, string written)
+    {
+        _context.ProjectFolder = folder;
+        _context.Shared = true;
+        ServiceReply saved = _service.Remember(new RememberRequest
+        {
+            Type = "workflow", Title = "Start the build from " + written, Summary = "Run from " + written, Body = "Go to " + written + "/Builds first.",
+            Tags = L("build", written + "/x", written), Triggers = L("cannot open " + written), Scope = L("urp", written),
+        });
+        Assert.IsTrue(saved.Wrote, saved.Text);
+        string id = saved.Ids[0];
+        NotInThere(id);
+
+        // The same for a note that is changed later.
+        ServiceReply updated = _service.Remember(new RememberRequest { Action = "update", Id = id, Tags = L(written, "build"), Scope = L(written, "urp") });
+        Assert.IsTrue(updated.Ok, updated.Text);
+        NotInThere(id);
+    }
+
+    private void NotInThere(string id)
+    {
+        Note note = _store.Read(id);
+        CollectionAssert.AreEqual(new[] { "build" }, note.Tags, "a tag that holds the folder is left out");
+        CollectionAssert.AreEqual(new[] { "urp" }, note.Scope, "and so is such a scope word");
+        var elsewhere = new MemoryService(_store, () => new MemoryContext { ProjectFolder = "E:/Other", Mode = "learn" }, () => _now);
+        string text = elsewhere.Recall(new RecallRequest { Ids = L(id) }).Text.ToLowerInvariant();
+        StringAssert.Contains("run from <project>", text);
+        StringAssert.DoesNotContain("spacemin", text);
+        StringAssert.DoesNotContain("devuser", text);
     }
 
     // ---- remember: update ---------------------------------------------------------------------------------------------
@@ -1919,7 +1996,7 @@ public class MemoryServiceTests
     {
         var ids = new List<string>();
         for (int i = 1; i <= 8; i++)
-            ids.Add(Seed(NoteTypes.Mistake, "Mistake number " + i + " about ambiguous names", "", "", n => n.Triggers = L("CS0104")).Id);
+            ids.Add(Seed(NoteTypes.Mistake, "Mistake number " + i + " about the two Debug classes", "", "", n => n.Triggers = L("CS0104")).Id);
 
         Assert.AreEqual(2, _service.Hints(L(Cs0104Error), null, 2).Lines.Count);
         Assert.AreEqual(1, _service.Hints(L(Cs0104Error), null, 1).Ids.Count);
@@ -2057,7 +2134,7 @@ public class MemoryServiceTests
         Assert.AreEqual(" Go on without it.", MemoryService.GoOn);
         Assert.AreEqual(Elsewhere, MemoryService.NotElsewhere);
         Assert.AreEqual("Always for this user:", MemoryService.StandingStart);
-        Assert.AreEqual("More: agen_recall with type style.", MemoryService.MoreStanding);
+        Assert.AreEqual("More: agen_recall with type style.", MemoryService.MoreOf(NoteTypes.Style));
         Assert.AreEqual(Approved, MemoryService.ApprovedByUser);
         Assert.AreEqual(Unconfirmed, MemoryService.StaysUnconfirmed);
 
@@ -2312,6 +2389,88 @@ public class MemoryServiceTests
         StringAssert.StartsWith("Always for this user:\n- Pinned rule 1 ", longer);
         StringAssert.EndsWith("\nMore: agen_recall with type style.", longer);
         Assert.AreEqual(4, longer.Split('\n').Length, "two titles of 200 characters fit between the heading and the last line");
+    }
+
+    [Test]
+    public void Recall_FollowingTheAdviceBringsTheOtherStandingRules()
+    {
+        var styles = new List<Note>();
+        for (int i = 1; i <= 12; i++)
+        {
+            int helped = i;
+            styles.Add(Seed(NoteTypes.Style, "Style rule " + i + ".", "", "", n => n.Helped = helped));
+        }
+        Seed(NoteTypes.Workflow, "Show a plan first");
+        Note guessed = SeedUnconfirmed(NoteTypes.Style, "Style an AI guessed", "", "", n => n.Helped = 99);
+
+        string first = _service.Recall(new RecallRequest { Query = Nothing, Session = "y" }).Text;
+        for (int i = 8; i <= 12; i++) StringAssert.Contains("- Style rule " + i + ".", first);
+        StringAssert.EndsWith("\nMore: agen_recall with type style.", first);
+
+        // What the session has not heard comes first, and the answer says when there is still more.
+        ServiceReply second = _service.Recall(new RecallRequest { Type = "style", Session = "y" });
+        Assert.IsTrue(second.Ok);
+        CollectionAssert.AreEqual(new[] { styles[6].Id, styles[5].Id, styles[4].Id, styles[3].Id, styles[2].Id }, second.Ids);
+        StringAssert.StartsWith(MemoryService.Header + "\n[" + styles[6].Id + "] style" + Dot + "Style rule 7.\n", second.Text);
+        StringAssert.EndsWith("\nRead one in full: agen_recall with ids.\nMore: agen_recall with type style.", second.Text);
+        Assert.AreEqual(second.Text.Length, second.Chars, "it counts toward the session's budget");
+
+        ServiceReply third = _service.Recall(new RecallRequest { Type = " Style ", Ids = L(""), Session = "y" });
+        CollectionAssert.AreEqual(new[] { styles[1].Id, styles[0].Id, styles[11].Id, styles[10].Id, styles[9].Id }, third.Ids, "then the best of those it knows");
+        StringAssert.EndsWith("\nRead one in full: agen_recall with ids.", third.Text, "nothing is left to ask for");
+
+        // The usual limit, and approved notes before unconfirmed ones however often those helped.
+        CollectionAssert.AreEqual(new[] { styles[11].Id, styles[10].Id, styles[9].Id },
+            _service.Recall(new RecallRequest { Type = "style", Session = "z", Limit = 3 }).Ids);
+        Assert.AreEqual(8, _service.Recall(new RecallRequest { Type = "style", Session = "z", Limit = 500 }).Ids.Count);
+        CollectionAssert.DoesNotContain(second.Ids, guessed.Id);
+        Assert.AreEqual(0, _service.RecalledIds.Count, "a card is not a note in full");
+    }
+
+    [Test]
+    public void Recall_TypeAloneListsThatType()
+    {
+        Note mistake = SeedCs0104();
+        Note guessed = SeedUnconfirmed(NoteTypes.Mistake, "Unsubscribe from events", "", "", n => n.Helped = 9);
+        Seed(NoteTypes.Mistake, "A mistake put away", "", "", n => n.Status = NoteStatus.Archived);
+        Seed(NoteTypes.Technique, "Pool bullets with ObjectPool");
+
+        ServiceReply reply = _service.Recall(new RecallRequest { Type = "mistake" });
+        CollectionAssert.AreEqual(new[] { mistake.Id, guessed.Id }, reply.Ids, "approved ones first");
+        StringAssert.Contains("Unsubscribe from events (unconfirmed)", reply.Text);
+        StringAssert.DoesNotContain("Pool", reply.Text);
+
+        Assert.AreEqual(MemoryService.NoMatch, _service.Recall(new RecallRequest { Type = "workflow" }).Text);
+        ServiceReply unknown = _service.Recall(new RecallRequest { Type = "recipe" });
+        Assert.IsFalse(unknown.Ok);
+        Assert.AreEqual(MemoryService.UnknownType, unknown.Text);
+        StringAssert.StartsWith("3 notes: 2 mistake, 1 technique.", _service.Recall(new RecallRequest { Type = " " }).Text, "a blank type is no type");
+
+        ServiceReply spent = _service.Recall(new RecallRequest { Type = "mistake", SessionChars = MemoryService.MaxSessionChars });
+        StringAssert.EndsWith(MemoryService.BudgetUsedUp, spent.Text);
+        StringAssert.DoesNotContain("CS0104 after", spent.Text, "titles only");
+    }
+
+    [Test]
+    public void Recall_TheAdviceNamesATypeThatHasMore()
+    {
+        for (int i = 1; i <= 5; i++) Seed(NoteTypes.Style, "Style rule " + i);
+        Note plan = Seed(NoteTypes.Workflow, "Show a plan first");
+        StringAssert.EndsWith("\nMore: agen_recall with type workflow.", _service.Recall(new RecallRequest { Query = Nothing, Session = "y" }).Text,
+            "every style note stands above already");
+        CollectionAssert.AreEqual(new[] { plan.Id }, _service.Recall(new RecallRequest { Type = "workflow", Session = "y" }).Ids);
+    }
+
+    [TestCase("")]
+    [TestCase(" ")]
+    [TestCase("none")]
+    [TestCase("[]")]
+    public void Recall_IdsThatAreNoIdsDoNotCancelTheSearch(string id)
+    {
+        Note note = Seed(NoteTypes.Style, "Private fields start with an underscore");
+        const string query = "naming private fields underscore";
+        CollectionAssert.AreEqual(new[] { note.Id }, _service.Recall(new RecallRequest { Query = query, Ids = L(id) }).Ids);
+        Assert.AreEqual(MemoryService.NoMatch, _service.Recall(new RecallRequest { Query = query, Ids = L(id, "zzzzzzzzzz") }).Text, "a real id is still what counts");
     }
 
     [Test]

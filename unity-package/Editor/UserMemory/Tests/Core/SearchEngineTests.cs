@@ -554,7 +554,37 @@ public class SearchEngineTests
         Assert.AreEqual("", Ids(SearchEngine.Similar(OneLesson(), "Shorten the build", "Strip unused shaders", 3, new[] { "CS0104" }, NoteTypes.Mistake)));
     }
 
+    [Test]
+    public void Similar_OneCodeWrittenTwiceIsOneSharedTrigger()
+    {
+        const string title = "Pick UnityEngine.Random over System.Random in spawners", summary = "Rolling loot tables";
+        var notes = new List<IndexEntry>
+        {
+            E("d1", "Qualify Debug when System.Diagnostics is imported", "Compile error after a using line", type: NoteTypes.Mistake, triggers: "CS0104|error CS0104|CS0246|spawner prefab"),
+        };
+        Assert.AreEqual("", Ids(SearchEngine.Similar(notes, title, summary, 3, new[] { "CS0104", "error CS0104" }, NoteTypes.Mistake)), "one code, written twice");
+        Assert.AreEqual("d1", Ids(SearchEngine.Similar(notes, title, summary, 3, new[] { "error CS0104", "CS0246" }, NoteTypes.Mistake)), "two codes are two triggers");
+        Assert.AreEqual("d1", Ids(SearchEngine.Similar(notes, title, summary, 3, new[] { "error CS0104", "spawner prefab" }, NoteTypes.Mistake)), "a code and something else as well");
+    }
+
     // ---- triggers ---------------------------------------------------------------------------------------------------
+
+    [Test]
+    public void MatchTriggers_WordsTheCompilerAlwaysPrintsAreNoEvidenceForACode()
+    {
+        const string random = "error CS0104: 'Random' is an ambiguous reference between 'UnityEngine.Random' and 'System.Random'";
+        const string debug = "error CS0104: 'Debug' is an ambiguous reference between 'UnityEngine.Debug' and 'System.Diagnostics.Debug'";
+        const string missing = "error CS0246: The type or namespace name 'Foo' could not be found (are you missing a using directive or an assembly reference?)";
+
+        var note = new List<IndexEntry> { E("m1", "Qualify UnityEngine.Debug in files that import System.Diagnostics", triggers: "CS0104") };
+        Assert.AreEqual("", Ids(SearchEngine.MatchTriggers(note, new[] { random }, null, 5)), "System stands in both, and says nothing");
+        Assert.AreEqual("m1", Ids(SearchEngine.MatchTriggers(note, new[] { debug }, null, 5)));
+
+        var vague = new List<IndexEntry> { E("m2", "Missing assembly references: ambiguous namespaces, types and directives of the system", triggers: "CS0104|CS0246") };
+        Assert.AreEqual("", Ids(SearchEngine.MatchTriggers(vague, new[] { random, missing }, null, 5)));
+        var foo = new List<IndexEntry> { E("m3", "Missing assembly reference for Foo", triggers: "CS0246") };
+        Assert.AreEqual("m3", Ids(SearchEngine.MatchTriggers(foo, new[] { missing }, null, 5)));
+    }
 
     [Test]
     public void MatchTriggers_ABareCompilerCodeAloneIsNoHint()
@@ -654,9 +684,9 @@ public class SearchEngineTests
     [Test]
     public void MatchTriggers_ReadsTheStartOfEachText_AndTheFirstTextsOnly()
     {
-        var notes = new List<IndexEntry> { E("a", "Debug", triggers: "CS0104"), E("b", "Missing", triggers: "CS0246") };
+        var notes = new List<IndexEntry> { E("a", "Debug", triggers: "CS0104"), E("b", "Spawner", triggers: "CS0246") };
 
-        var longText = new StringBuilder("error CS0104 Debug missing ");
+        var longText = new StringBuilder("error CS0104 Debug Spawner ");
         while (longText.Length < SearchEngine.MaxTextLength + 50) longText.Append("filler ");
         longText.Append("error CS0246");
         Assert.AreEqual("a", Ids(SearchEngine.MatchTriggers(notes, new[] { longText.ToString() }, null, 9)),
@@ -667,7 +697,7 @@ public class SearchEngineTests
         many.Add(null);
         many.Add("");
         many.Add("error CS0104 Debug");
-        many.Add("error CS0246 missing");
+        many.Add("error CS0246 Spawner");
         Assert.AreEqual("a", Ids(SearchEngine.MatchTriggers(notes, many, null, 9)),
             "the first " + SearchEngine.MaxErrorTexts + " texts that are not empty are read, the next one is not");
     }

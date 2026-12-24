@@ -2,7 +2,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { tools } from "./tools.js";
-import { memoryInstructions, MemorySays } from "./userMemory.js";
+import { Says } from "./says.js";
+import { memoryInstructions } from "./userMemory.js";
 const PORT = Number.parseInt(process.env.AGEN_LINK_PORT ?? "6577", 10);
 // While the user's personal memory is on, one sentence tells the AI that it exists. Off: nothing is sent.
 const instructions = memoryInstructions();
@@ -19,7 +20,7 @@ for (const tool of tools) {
         }
         catch (err) {
             // The memory's own sentences ("Similar notes exist ...") are written for the AI and stay as they are.
-            const text = err instanceof MemorySays ? err.message : `Error: ${err.message}`;
+            const text = err instanceof Says ? err.message : `Error: ${err.message}`;
             return { content: [{ type: "text", text }], isError: true };
         }
     });

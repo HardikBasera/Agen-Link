@@ -70,6 +70,8 @@ namespace AgenLink.UserMemory
         public bool Shared;
         /// <summary>Characters of notes sent to AIs in the last seven days.</summary>
         public int CharsThisWeek;
+        /// <summary>Characters of the pinned rules as an AI gets them, once per session.</summary>
+        public int PinnedChars;
         /// <summary>Files that failed their check and were set aside.</summary>
         public int Quarantined;
         public string QuarantineFolder = "";
@@ -444,8 +446,6 @@ namespace AgenLink.UserMemory
         internal const int ReminderDays = 30;
         internal const int MaxRelated = 3;
 
-        // What a pinned note costs: its title (the service cuts it at 200 characters) in a short list under one heading.
-        private const int PinnedTitleMax = 200, PinnedHeadingChars = 24, PinnedLineChars = 3;
         private const string PlaceholderId = "aaaaaaaaaa";
 
         private static readonly string[] Months = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
@@ -1136,17 +1136,16 @@ namespace AgenLink.UserMemory
             footer.Folder = MemoryTexts.StoredIn + FolderText(snapshot.Folder, snapshot.AppData);
 
             MemoryLimits limits = LimitsOf(snapshot);
-            int pinned = 0, pinnedChars = PinnedHeadingChars, notes = 0;
+            int pinned = 0, notes = 0;
             foreach (IndexEntry entry in EntriesOf(snapshot))
             {
                 if (entry == null) continue;
                 notes++;
                 if (!entry.Pinned || entry.Status == NoteStatus.Archived || pinned >= limits.MaxPinned) continue;
                 pinned++;
-                pinnedChars += Math.Min(PinnedTitleMax, (entry.Title ?? "").Length) + PinnedLineChars;
             }
             if (pinned > 0)
-                footer.Pinned = Number(pinned) + (pinned == 1 ? " pinned note costs " : " pinned notes cost ") + TokensText(pinnedChars) + " once per session.";
+                footer.Pinned = Number(pinned) + (pinned == 1 ? " pinned note costs " : " pinned notes cost ") + TokensText(snapshot.PinnedChars) + " once per session.";
 
             bool open = snapshot.State == "Ready" || snapshot.State == "Empty";
             if (open && NeedsBackupReminder(notes, lastBackup, now)) footer.Reminder = MemoryTexts.BackupReminder;
@@ -1212,6 +1211,7 @@ namespace AgenLink.UserMemory
             hash = Mix(hash, snapshot.Shared ? 1 : 0);
             hash = Mix(hash, snapshot.Folder);
             hash = Mix(hash, snapshot.CharsThisWeek);
+            hash = Mix(hash, snapshot.PinnedChars);
             hash = Mix(hash, snapshot.Quarantined);
             foreach (IndexEntry entry in EntriesOf(snapshot))
             {

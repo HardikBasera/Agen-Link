@@ -194,7 +194,8 @@ It is not the project notes (`AGENTS.md` and the `agen_memory_*` tools). Those l
 - **No note is loaded at the start.** Pinned rules are told when the AI first looks at the project or at your memory, and an error can bring a one-line pointer. All a session carries from the start is two short tool descriptions and a few sentences of instructions. With the memory off, not even those.
 - **A known mistake comes back with its fix.** When a compile error or a Console error matches a mistake you saved, the AI gets a one-line pointer to that note.
 - **Only you approve a note.** Every note an AI saves starts as **unconfirmed**. The AI can still find it, ranked a little lower than an approved note, and marked as unconfirmed. It becomes an approved note when you press **Looks right** or edit it yourself. An AI can correct or put away an unconfirmed note. It cannot change, archive or delete a note you approved.
-- **Your style comes along.** With the first lookup of a session the AI also gets the titles of up to five standing rules: your pinned notes first, then your approved style and workflow notes.
+- **Your style comes along.** With the first lookup of a session the AI also gets your standing rules, one line each, with their text: up to five pinned notes, then up to five of your approved style and workflow notes. All of this takes at most 1,600 characters, about 400 tokens.
+- **A correction counts in the next session.** You do not have to approve it first: below your rules the AI is told up to three style and workflow notes that wait for your approval, marked as not approved yet. Notes from a backup that is not yours are never told this way.
 - Agen-Link makes no AI calls of its own for the memory. All the thinking is done by the AI session you already have open.
 
 ### The Memory tab
@@ -203,7 +204,7 @@ Everything in the memory is yours to see and change.
 
 - **See and search.** The notes the AI would find come first, then every other note whose title, summary or tags hold what you typed. Filter by **To review**, **Style**, **Workflow**, **Mistakes**, **Techniques**, **Notes**, **Archived** or **Trash**.
 - **Edit** a note, or write one of your own.
-- **Pin** up to five approved notes. A pinned note is told to the AI once per session, the first time it looks at the project or at your memory. Pin only what should always apply.
+- **Pin** up to five approved notes. A pinned note is told to the AI once per session, with its text, the first time it looks at the project or at your memory. Pin only what should always apply. The bottom of the tab says what your pinned notes cost.
 - **Looks right** approves an unconfirmed note. **Archive** puts a note aside without deleting it.
 - **Delete** moves a note to the Trash, where it stays for 30 days. The last five earlier versions of a note are kept, and you can restore one.
 - **Back up…** writes the whole memory to one file, protected by a passphrase you choose. **Restore…** reads such a file back, on this PC or on another one. Without the passphrase the backup cannot be opened. A backup made by this memory keeps your approvals and pins. For any other file you say whether it is your own; if not, its notes come in as unconfirmed and replace nothing.
@@ -221,7 +222,7 @@ Switching off works at once: a running AI gets no more notes. After switching on
 - **Stored in your Windows profile**, in `%APPDATA%\AgenLink\memory`, outside every project. Removing Agen-Link and adding it again keeps it.
 - **Encrypted.** Opened in a text editor, the files show nothing readable. A file that was changed, renamed or swapped by hand is refused and set aside.
 - **Tied to your Windows account.** Another Windows account on the same PC cannot open it, and neither can someone who copies the folder to another PC.
-- **Never written into a project.** No note text goes into project files, `AGENTS.md`, the project notes or a log. Every lookup tells the AI not to copy notes into files, the project-notes tool refuses text that was just looked up from the memory, and the GitHub tab checks for such text before **Commit now**, **Initialize repo** and **Push**.
+- **Never written into a project.** No note text goes into project files, `AGENTS.md`, the project notes or a log. The AI is told not to copy notes into files, the project-notes tool refuses text that was just looked up from the memory, and the GitHub tab checks for such text before **Commit now**, **Initialize repo** and **Push**.
 - **Secrets are filtered out before saving.** Keys, tokens and passwords are cut out of a note. A private key or a pasted credentials file is refused. Your user folder path and PC name are rewritten.
 
 ### What it cannot do

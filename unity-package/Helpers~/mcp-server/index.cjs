@@ -37024,7 +37024,7 @@ var MAX_HINT_CHARS = 300;
 var MAX_ERROR_TEXTS = 20;
 var MAX_ERROR_CHARS = 500;
 var MAX_PINNED = 5;
-var MAX_RULE_CHARS = 200;
+var MAX_RULE_CHARS = 240;
 var MAX_BODIES = 50;
 var MAX_SHOWN = 120;
 var MAX_KEPT_CHARS = 8e3;
@@ -37269,11 +37269,17 @@ function keep(into, most, given, lineByLine) {
   const wholes = [];
   const short = (u) => void (u.total < RUN && u.total >= WHOLE_WORDS * PER_WORD && wholes.push(` ${u.list.join(" ")} `));
   short(units);
-  if (lineByLine) for (const line of text.split("\n")) short(unitsOf(line));
+  if (lineByLine) for (const line of text.split("\n")) for (const part of partsOf(line)) short(unitsOf(part));
   into.delete(text);
   into.set(text, { runs: units.total >= RUN ? runsOf(units) : [], wholes });
   if (into.size > most) into.delete(into.keys().next().value);
   known = void 0;
+}
+function partsOf(line) {
+  const rule = /^(?:- )?\[[a-z0-9]{10}\] (.+)$/.exec(line)?.[1];
+  if (!rule) return [line];
+  const text = rule.indexOf(": ");
+  return text < 0 ? [rule] : [rule, rule.slice(0, text), rule.slice(text + 2)];
 }
 function keepBodies(bodies) {
   if (Array.isArray(bodies)) for (const body of bodies) keep(session.bodies, MAX_BODIES, body, false);

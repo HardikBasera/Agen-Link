@@ -1026,11 +1026,12 @@ public class MemoryListModelTests
     {
         MemorySnapshot snapshot = Mixed();
         snapshot.CharsThisWeek = 4800;
+        snapshot.PinnedChars = 238;
         MemoryFooter footer = MemoryListModel.Footer(snapshot, "learn", null, Now);
         Assert.AreEqual("Use and learn", footer.ModeName);
         Assert.AreEqual("Sent to AIs this week: about 1,200 tokens", footer.Tokens);
         Assert.AreEqual(@"Stored in %APPDATA%\AgenLink\memory", footer.Folder);
-        Assert.AreEqual("1 pinned note costs about 10 tokens once per session.", footer.Pinned, "the user sees what pinning costs");
+        Assert.AreEqual("1 pinned note costs about 60 tokens once per session.", footer.Pinned, "the user sees what pinning costs");
         Assert.AreEqual("", footer.Shared, "nothing is said about git when the project is not shared");
         Assert.AreEqual("", footer.Reminder, "seven notes are too few for a reminder");
         Assert.AreEqual("", footer.Quarantine);
@@ -1041,16 +1042,13 @@ public class MemoryListModelTests
     }
 
     [Test]
-    public void Footer_TwoPinnedNotesAreCountedTogether()
+    public void Footer_PinnedNotesAreCountedTogether()
     {
         MemorySnapshot snapshot = Snap(E("pa", "Show a plan before big changes", pinned: true), E("pb", "Qualify UnityEngine.Debug", pinned: true),
             E("pc", new string('x', 500), status: NoteStatus.Archived, pinned: true));
-        Assert.AreEqual("2 pinned notes cost about 20 tokens once per session.", MemoryListModel.Footer(snapshot, "learn", null, Now).Pinned,
-            "two titles of 30 and 25 characters under one heading are about 85 characters; an archived note is not told to the AI");
-
-        MemorySnapshot longTitles = Snap(E("pa", new string('x', 900), pinned: true));
-        Assert.AreEqual("1 pinned note costs about 60 tokens once per session.", MemoryListModel.Footer(longTitles, "learn", null, Now).Pinned,
-            "only the first 200 characters of a title are sent");
+        snapshot.PinnedChars = 360;   // what the service sends, counted where the notes can be read
+        Assert.AreEqual("2 pinned notes cost about 90 tokens once per session.", MemoryListModel.Footer(snapshot, "learn", null, Now).Pinned,
+            "an archived note is not told to the AI");
 
         var many = new List<IndexEntry>();
         for (int i = 0; i < 8; i++) many.Add(E("p" + L(i), "Pinned rule", pinned: true));
@@ -1359,6 +1357,7 @@ public class MemoryListModelTests
             { "read only", s => s.CanWrite = false },
             { "shared", s => s.Shared = true },
             { "what was sent", s => s.CharsThisWeek = 400 },
+            { "what the pinned notes cost", s => s.PinnedChars = 400 },
             { "files set aside", s => s.Quarantined = 1 },
             { "the folder", s => s.Folder = @"E:\elsewhere" },
         };

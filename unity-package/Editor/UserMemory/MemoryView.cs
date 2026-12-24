@@ -657,6 +657,7 @@ namespace AgenLink.UserMemory
             }
 
             snapshot.CharsThisWeek = store.CharsServedSince(now.AddDays(-7));
+            snapshot.PinnedChars = MemoryService.PinnedChars(store, snapshot.Entries);
             snapshot.QuarantineFolder = Path.Combine(snapshot.Folder, "quarantine");
             snapshot.Quarantined = CountFiles(snapshot.QuarantineFolder);
             return snapshot;

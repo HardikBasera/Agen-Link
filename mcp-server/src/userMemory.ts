@@ -61,7 +61,7 @@ const MAX_HINT_CHARS = 300;
 const MAX_ERROR_TEXTS = 20;
 const MAX_ERROR_CHARS = 500;
 const MAX_PINNED = 5;
-const MAX_RULE_CHARS = 200;
+const MAX_RULE_CHARS = 240; // "[id] title: text"; the Editor cuts at a word before that
 const MAX_BODIES = 50;
 const MAX_SHOWN = 120; // other texts the memory handed out: lists of cards, hints, pinned rules
 const MAX_KEPT_CHARS = 8000; // of one such text; the Editor sends 6,000 at most
@@ -440,11 +440,19 @@ function keep(into: Map<string, Kept>, most: number, given: unknown, lineByLine:
   const wholes: string[] = [];
   const short = (u: Units) => void (u.total < RUN && u.total >= WHOLE_WORDS * PER_WORD && wholes.push(` ${u.list.join(" ")} `));
   short(units);
-  if (lineByLine) for (const line of text.split("\n")) short(unitsOf(line));
+  if (lineByLine) for (const line of text.split("\n")) for (const part of partsOf(line)) short(unitsOf(part));
   into.delete(text); // handed out again: it becomes the newest
   into.set(text, { runs: units.total >= RUN ? runsOf(units) : [], wholes });
   if (into.size > most) into.delete(into.keys().next().value as string);
   known = undefined;
+}
+
+/** A rule is told as "- [id] title: text". A copy of it has no id and may be the title or the text alone. */
+function partsOf(line: string): string[] {
+  const rule = /^(?:- )?\[[a-z0-9]{10}\] (.+)$/.exec(line)?.[1];
+  if (!rule) return [line];
+  const text = rule.indexOf(": ");
+  return text < 0 ? [rule] : [rule, rule.slice(0, text), rule.slice(text + 2)];
 }
 
 /** Full notes: each one is a private text. */
@@ -453,7 +461,8 @@ function keepBodies(bodies: unknown): void {
 }
 /**
  * Every other text the memory handed to the AI: a list of cards, a hint, a pinned rule, the titles named by a
- * refused save. Runs are taken from the whole text; a line of five to seven words (a rule, a title) also counts alone.
+ * refused save. Runs are taken from the whole text; a line of five to seven words also counts alone, and so do the
+ * title and the text of a rule.
  */
 function keepShown(text: unknown): void {
   keep(session.shown, MAX_SHOWN, text, true);

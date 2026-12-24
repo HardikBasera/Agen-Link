@@ -325,18 +325,18 @@ public class MemoryCommandsTests
     {
         Note pinned = Seed(NoteTypes.Workflow, "Never save the scene without asking", "", "", n => n.Pinned = true);
         Note stick = Seed(NoteTypes.Technique, "Mobile controls: on-screen stick through the Input System", "touch input on phones");
-        Note legacy = Seed(NoteTypes.Style, "Use the new Input System, never the legacy Input class");
-        Note actions = Seed(NoteTypes.Style, "Read Input System actions from one asset");
+        Note legacy = Seed(NoteTypes.Mistake, "Use the new Input System, never the legacy Input class");
+        Note actions = Seed(NoteTypes.Mistake, "Read Input System actions from one asset");
 
         // The line the helper sends for agen_recall {query}: what it does not have is simply not there.
         JObject plain = Data("memory_recall", new JObject { ["query"] = "Input System", ["session"] = "helper-session-1", ["sessionChars"] = 0, ["includePinned"] = false });
-        Assert.AreEqual(3, Strings(plain["ids"]).Count);
+        CollectionAssert.AreEquivalent(new[] { stick.Id, legacy.Id, actions.Id, pinned.Id }, Strings(plain["ids"]), "the three that match, and the rule told with a first lookup");
         StringAssert.StartsWith(MemoryService.Header + "\n", (string)plain["text"]);
 
-        JObject limited = Data("memory_recall", new JObject { ["query"] = "Input System", ["limit"] = 2 });
+        JObject limited = Data("memory_recall", new JObject { ["query"] = "Input System", ["session"] = "helper-session-1", ["limit"] = 2 });
         Assert.AreEqual(2, Strings(limited["ids"]).Count, "limit");
 
-        JObject typed = Data("memory_recall", new JObject { ["query"] = "Input System", ["type"] = "technique" });
+        JObject typed = Data("memory_recall", new JObject { ["query"] = "Input System", ["session"] = "helper-session-1", ["type"] = "technique" });
         CollectionAssert.AreEqual(new[] { stick.Id }, Strings(typed["ids"]), "type");
 
         JObject spent = Data("memory_recall", new JObject { ["ids"] = new JArray(legacy.Id, actions.Id), ["sessionChars"] = 24000 });
@@ -344,7 +344,7 @@ public class MemoryCommandsTests
         Assert.AreEqual(0, Strings(spent["bodies"]).Count);
 
         JObject withRules = Data("memory_recall", new JObject { ["includePinned"] = true });
-        StringAssert.StartsWith("Rules this user pinned:\n- " + pinned.Title + "\n\n", (string)withRules["text"], "includePinned");
+        StringAssert.StartsWith("Rules this user pinned:\n- [" + pinned.Id + "] " + pinned.Title + "\n\n", (string)withRules["text"], "includePinned");
     }
 
     [Test]
@@ -483,11 +483,12 @@ public class MemoryCommandsTests
     {
         Assert.AreEqual("{\"id\":\"r1\",\"ok\":true,\"data\":{\"rules\":[],\"ids\":[]}}", Handle(Line("memory_pinned")));
 
-        Seed(NoteTypes.Workflow, "Never save the scene without asking", "", "", n => n.Pinned = true);
+        Note rule = Seed(NoteTypes.Workflow, "Never save the scene without asking", "", "Not after a test either.", n => n.Pinned = true);
         Seed(NoteTypes.Style, "Not pinned");
         JObject data = Data("memory_pinned");
         CollectionAssert.AreEqual(new[] { "rules", "ids" }, Names(data));
-        CollectionAssert.AreEqual(new[] { "Never save the scene without asking" }, Strings(data["rules"]));
+        CollectionAssert.AreEqual(new[] { "[" + rule.Id + "] Never save the scene without asking: Not after a test either." }, Strings(data["rules"]));
+        CollectionAssert.AreEqual(new[] { rule.Id }, Strings(data["ids"]));
     }
 
     // ---- lines that are not as they should be -------------------------------------------------------------------------
@@ -590,16 +591,18 @@ public class MemoryCommandsTests
     [Test]
     public void Handle_PinnedTakesTheSession_SoTheFirstLookupDoesNotRepeatTheRules()
     {
-        Seed(NoteTypes.Workflow, "Never save the scene without asking", "", "", n => n.Pinned = true);
-        Seed(NoteTypes.Style, "Comments in plain English");
+        Note rule = Seed(NoteTypes.Workflow, "Never save the scene without asking", "", "", n => n.Pinned = true);
+        Note comments = Seed(NoteTypes.Style, "Comments in plain English");
+        string ruleLine = "[" + rule.Id + "] Never save the scene without asking", commentsLine = "[" + comments.Id + "] Comments in plain English";
+        const string nothingElse = "\n\nNothing else matches. No need to search again for this task.";
         var nothing = new JObject { ["query"] = "volumetric clouds raymarching", ["session"] = "helper-session-1", ["sessionChars"] = 0, ["includePinned"] = false };
 
         // The helper asks for the rules beside its first search, with the same session name.
         JObject pinned = Data("memory_pinned", new JObject { ["session"] = "helper-session-1" });
-        CollectionAssert.AreEqual(new[] { "Never save the scene without asking" }, Strings(pinned["rules"]));
+        CollectionAssert.AreEqual(new[] { ruleLine }, Strings(pinned["rules"]));
         nothing["pinnedIds"] = pinned["ids"];   // and says with the search which of them it shows
         JObject first = Data("memory_recall", nothing);
-        Assert.AreEqual("No notes match. No need to search again for this task.\n\nAlways for this user:\n- Comments in plain English", (string)first["text"]);
+        Assert.AreEqual("Always for this user:\n- " + commentsLine + nothingElse, (string)first["text"]);
         Assert.AreEqual(((string)first["text"]).Length, (int)first["chars"], "the block is counted");
         Assert.AreEqual("{\"id\":\"r1\",\"ok\":true,\"data\":{\"rules\":[],\"ids\":[]}}", Handle(Line("memory_pinned", new JObject { ["session"] = "helper-session-1" })), "nothing once the block was sent");
         Assert.AreEqual("No notes match. No need to search again for this task.", (string)Data("memory_recall", nothing)["text"], "the first lookup only");
@@ -607,7 +610,7 @@ public class MemoryCommandsTests
         // A session whose search arrives first gets the pinned rule in the block, and nothing from memory_pinned after it.
         nothing["session"] = "another";
         nothing.Remove("pinnedIds");
-        StringAssert.EndsWith("Always for this user:\n- Never save the scene without asking\n- Comments in plain English", (string)Data("memory_recall", nothing)["text"]);
+        Assert.AreEqual("Always for this user:\n- " + ruleLine + "\n- " + commentsLine + nothingElse, (string)Data("memory_recall", nothing)["text"]);
         Assert.AreEqual(0, Strings(Data("memory_pinned", new JObject { ["session"] = "another" })["rules"]).Count);
         Assert.AreEqual(1, Strings(Data("memory_pinned", new JObject { ["session"] = 7 })["rules"]).Count, "a session of the wrong kind counts as none");
     }

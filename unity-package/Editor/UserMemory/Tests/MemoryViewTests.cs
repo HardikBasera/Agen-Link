@@ -1084,6 +1084,22 @@ public class MemoryViewTests
     }
 
     [Test]
+    public void Footer_SaysWhatThePinnedNotesReallyCost()
+    {
+        Note note = Add("Use tabs in shaders", "Also in include files, and never mixed with spaces.");
+        MemoryView view = View();
+        view.Activate();
+        Assert.IsNull(TextOf(view, "foot-pinned"), "nothing is pinned yet");
+
+        view.Open(note.Id);
+        view.Do(MemoryActions.Pin);
+
+        Assert.AreEqual(MemoryService.PinnedChars(_store, _store.Entries()), view.Snapshot.PinnedChars, "the text that is sent, not the title alone");
+        Assert.Greater(view.Snapshot.PinnedChars, note.Title.Length + note.Body.Length);
+        Assert.AreEqual(MemoryListModel.Footer(view.Snapshot, "learn", null, _now).Pinned, TextOf(view, "foot-pinned"));
+    }
+
+    [Test]
     public void Footer_ShowsFilesThatWereSetAside()
     {
         Add("Use tabs in shaders");

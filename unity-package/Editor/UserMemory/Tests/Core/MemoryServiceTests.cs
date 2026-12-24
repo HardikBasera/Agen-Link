@@ -13,7 +13,7 @@ using NUnit.Framework;
 /// Every test works on a real store in its own temp folder, with a key protector that needs no Windows.
 /// Samples that look like a key or like an order to an AI are put together from pieces when the test runs.
 /// </summary>
-public class MemoryServiceTests
+public partial class MemoryServiceTests
 {
     private const string Dot = " \u00b7 ";
     private const string Dash = " \u2014 ";
@@ -480,7 +480,7 @@ public class MemoryServiceTests
     public void Recall_ExactlyOneHitComesInFull()
     {
         Note note = SeedCs0104();
-        Seed(NoteTypes.Style, "Use tabs in shader code", "indentation of hlsl files");
+        Seed(NoteTypes.Technique, "Use tabs in shader code", "indentation of hlsl files");
 
         ServiceReply reply = Search("Assets/Player.cs(12,9): error CS0104: 'Debug' is an ambiguous reference");
 
@@ -574,6 +574,7 @@ public class MemoryServiceTests
     {
         Note technique = Seed(NoteTypes.Technique, "Mobile controls: on-screen stick through the Input System", "touch input on phones");
         Note style = Seed(NoteTypes.Style, "Use the new Input System, never the legacy Input class");
+        Looked();
 
         CollectionAssert.AreEqual(new[] { technique.Id }, Search("Input System", NoteTypes.Technique).Ids);
         CollectionAssert.AreEqual(new[] { style.Id }, Search("Input System", " Style ").Ids, "the type may come in any case");
@@ -663,7 +664,7 @@ public class MemoryServiceTests
         Note rule = Seed(NoteTypes.Workflow, "Never save the scene without asking", "", "", n => n.Pinned = true);
         Note second = Seed(NoteTypes.Style, "Comments in plain English", "", "", n => n.Pinned = true);
         Note note = SeedCs0104();
-        string start = "Rules this user pinned:\n- Never save the scene without asking\n- Comments in plain English\n\n";
+        string start = "Rules this user pinned:\n" + Line(rule, "Never save the scene without asking") + "\n" + Line(second, "Comments in plain English") + "\n\n";
 
         ServiceReply overview = _service.Recall(new RecallRequest { IncludePinned = true });
         StringAssert.StartsWith(start + "3 notes: ", overview.Text);
@@ -673,12 +674,10 @@ public class MemoryServiceTests
         Assert.AreEqual(full.Text.Length, full.Chars);
 
         ServiceReply none = _service.Recall(new RecallRequest { Query = "volumetric clouds raymarching", IncludePinned = true });
-        Assert.AreEqual(start + MemoryService.NoMatch, none.Text);
+        Assert.AreEqual(start + NothingElse, none.Text);
         Assert.AreEqual(none.Text.Length, none.Chars, "the rules are text from the memory too");
 
         StringAssert.DoesNotContain("Rules this user pinned", ByIds(note.Id).Text, "only when asked for");
-        Assert.IsNotNull(rule);
-        Assert.IsNotNull(second);
     }
 
     [Test]
@@ -730,7 +729,7 @@ public class MemoryServiceTests
 
         Assert.AreEqual(MemoryService.MaxResultChars, reply.Text.Length);
         StringAssert.EndsWith(Ellipsis, reply.Text);
-        StringAssert.StartsWith("Rules this user pinned:\n- " + pinned.Title, reply.Text);
+        StringAssert.StartsWith("Rules this user pinned:\n" + Line(pinned, pinned.Title), reply.Text);
         Assert.AreEqual(reply.Text.Length, reply.Chars);
     }
 
@@ -796,7 +795,7 @@ public class MemoryServiceTests
     public void Recall_CountsWhatWasRead()
     {
         Note stick = Seed(NoteTypes.Technique, "Mobile controls: on-screen stick through the Input System", "touch input on phones");
-        Note legacy = Seed(NoteTypes.Style, "Use the new Input System, never the legacy Input class");
+        Note legacy = Seed(NoteTypes.Technique, "Use the new Input System, never the legacy Input class");
         DateTime before = _now.AddDays(-1);   // the store counts by the day
 
         ServiceReply cards = Search("Input System");
@@ -2081,19 +2080,19 @@ public class MemoryServiceTests
     // ---- pinned rules -------------------------------------------------------------------------------------------------
 
     [Test]
-    public void Pinned_GivesTheTitlesOfPinnedNotesOldestFirst()
+    public void Pinned_GivesThePinnedNotesOldestFirst()
     {
-        Seed(NoteTypes.Workflow, "Never save the scene without asking", "", "A body that is not a rule.", n => n.Pinned = true);
+        Note first = Seed(NoteTypes.Workflow, "Never save the scene without asking", "", "Also not after a test.", n => n.Pinned = true);
         Seed(NoteTypes.Style, "Not pinned at all");
         Seed(NoteTypes.Style, "Pinned once, then put away", "", "", n => { n.Pinned = true; n.Status = NoteStatus.Archived; });
-        Seed(NoteTypes.Style, "Comments in plain English", "", "", n => n.Pinned = true);
+        Note second = Seed(NoteTypes.Style, "Comments in plain English", "", "", n => n.Pinned = true);
 
-        CollectionAssert.AreEqual(new[] { "Never save the scene without asking", "Comments in plain English" }, _service.Pinned());
+        CollectionAssert.AreEqual(new[] { "[" + first.Id + "] Never save the scene without asking: Also not after a test.", "[" + second.Id + "] Comments in plain English" }, _service.Pinned());
         Assert.AreEqual(2, _service.RecalledIds.Count, "a commit is checked for them");
     }
 
     [Test]
-    public void Pinned_FiveAtMost_EachCutToTwoHundredCharacters()
+    public void Pinned_FiveAtMost_EachLineCutTo240Characters()
     {
         string longTitle = Repeat("A very long rule that goes on and on ", 250);
         Seed(NoteTypes.Workflow, longTitle, "", "", n => n.Pinned = true);
@@ -2103,9 +2102,9 @@ public class MemoryServiceTests
 
         Assert.AreEqual(5, MemoryService.MaxPinned);
         Assert.AreEqual(5, rules.Count);
-        Assert.AreEqual(200, rules[0].Length);
-        StringAssert.EndsWith(Ellipsis, rules[0]);
-        Assert.AreEqual("Pinned rule number 5", rules[4]);
+        Assert.LessOrEqual(("- " + rules[0]).Length, 240);
+        StringAssert.EndsWith(" ...", rules[0]);
+        StringAssert.EndsWith("] Pinned rule number 5", rules[4]);
     }
 
     [Test]
@@ -2138,9 +2137,11 @@ public class MemoryServiceTests
     public void Sentences_ThatEndTheMatterAreTheAgreedOnes()
     {
         Assert.AreEqual("No notes match. No need to search again for this task.", MemoryService.NoMatch);
+        Assert.AreEqual(NothingElse, MemoryService.NothingElse);
         Assert.AreEqual(" Go on without it.", MemoryService.GoOn);
         Assert.AreEqual(Elsewhere, MemoryService.NotElsewhere);
         Assert.AreEqual("Always for this user:", MemoryService.StandingStart);
+        Assert.AreEqual(UnapprovedStart, MemoryService.UnapprovedStart);
         Assert.AreEqual("More: agen_recall with type style.", MemoryService.MoreOf(NoteTypes.Style));
         Assert.AreEqual(Approved, MemoryService.ApprovedByUser);
         Assert.AreEqual(Unconfirmed, MemoryService.StaysUnconfirmed);
@@ -2337,37 +2338,39 @@ public class MemoryServiceTests
     [Test]
     public void Recall_FirstLookupOfASessionCarriesTheStandingRules()
     {
-        Seed(NoteTypes.Workflow, "Show a plan before a change over three files", "", "", n => n.Helped = 9);
-        Seed(NoteTypes.Style, "Comments in plain English", "", "", n => { n.Helped = 1; n.Wrong = 1; });
-        Seed(NoteTypes.Style, "Name private fields with an underscore", "", "", n => { n.Helped = 4; n.Wrong = 1; });
-        Seed(NoteTypes.Style, "Braces on their own line", "", "", n => n.Helped = 3);
-        Seed(NoteTypes.Mistake, "Never save the scene without asking", "", "", n => n.Pinned = true);
-        SeedUnconfirmed(NoteTypes.Style, "A style an AI guessed");
+        Note plan = Seed(NoteTypes.Workflow, "Show a plan before a change over three files", "", "", n => n.Helped = 9);
+        Note comments = Seed(NoteTypes.Style, "Comments in plain English", "", "", n => { n.Helped = 1; n.Wrong = 1; });
+        Note fields = Seed(NoteTypes.Style, "Name private fields with an underscore", "", "", n => { n.Helped = 4; n.Wrong = 1; });
+        Note braces = Seed(NoteTypes.Style, "Braces on their own line", "", "", n => n.Helped = 3);
+        Note pinned = Seed(NoteTypes.Mistake, "Never save the scene without asking", "", "", n => n.Pinned = true);
         Seed(NoteTypes.Style, "A style that was put away", "", "", n => n.Status = NoteStatus.Archived);
         Seed(NoteTypes.Technique, "Pool bullets with ObjectPool", "many bullets per second");
         Note hit = SeedCs0104();
-        // Pinned first, then style, then workflow; in each the one that helped most, and of two equals the newer.
-        const string block = "\n\nAlways for this user:\n- Never save the scene without asking\n- Braces on their own line\n- Name private fields with an underscore\n"
-            + "- Comments in plain English\n- Show a plan before a change over three files";
+        // Pinned first, then style and workflow notes, the newest first.
+        string block = "Always for this user:\n" + Line(pinned, "Never save the scene without asking") + "\n" + Line(braces, "Braces on their own line") + "\n"
+            + Line(fields, "Name private fields with an underscore") + "\n" + Line(comments, "Comments in plain English") + "\n" + Line(plan, "Show a plan before a change over three files");
 
         ServiceReply first = _service.Recall(new RecallRequest { Query = "error CS0104 ambiguous reference", Session = "s1" });
         StringAssert.StartsWith(MemoryService.Header + "\n[" + hit.Id + "] mistake", first.Text);
-        StringAssert.EndsWith(block, first.Text);
+        StringAssert.EndsWith("\n\n" + block, first.Text);
         Assert.AreEqual(first.Text.Length, first.Chars, "the block counts toward the session's budget");
-        CollectionAssert.AreEqual(new[] { hit.Id }, first.Ids, "the ids are those of the result");
-        foreach (string absent in new[] { "guessed", "put away", "Pool bullets", "More:" }) StringAssert.DoesNotContain(absent, first.Text);
+        CollectionAssert.AreEqual(new[] { hit.Id, pinned.Id, braces.Id, fields.Id, comments.Id, plan.Id }, first.Ids, "the result, then the block");
+        foreach (string absent in new[] { "put away", "Pool bullets", "More:", UnapprovedStart }) StringAssert.DoesNotContain(absent, first.Text);
 
         ServiceReply second = _service.Recall(new RecallRequest { Query = "error CS0104 ambiguous reference", Session = "s1" });
-        Assert.AreEqual(first.Text.Substring(0, first.Text.Length - block.Length), second.Text, "the first lookup only");
+        Assert.AreEqual(first.Text.Substring(0, first.Text.Length - block.Length - 2), second.Text, "the first lookup only");
 
         // No match is exactly when the rules are needed: a task seldom shares a word with a style note.
+        // All of them were read at the same moment, so now the one that helped most comes first, and of two equals the newer.
+        block = "Always for this user:\n" + Line(pinned, "Never save the scene without asking") + "\n" + Line(plan, "Show a plan before a change over three files") + "\n"
+            + Line(braces, "Braces on their own line") + "\n" + Line(fields, "Name private fields with an underscore") + "\n" + Line(comments, "Comments in plain English");
         ServiceReply none = _service.Recall(new RecallRequest { Query = "volumetric clouds raymarching", Session = "s2" });
-        Assert.AreEqual(MemoryService.NoMatch + block, none.Text);
+        Assert.AreEqual(block + "\n\n" + NothingElse, none.Text);
         Assert.AreEqual(none.Text.Length, none.Chars);
         Assert.AreEqual(MemoryService.NoMatch, _service.Recall(new RecallRequest { Query = "volumetric clouds raymarching", Session = "s2" }).Text);
-        StringAssert.EndsWith("Search with a few words about your task." + block, _service.Recall(new RecallRequest { Session = "s3" }).Text);
+        StringAssert.EndsWith("Search with a few words about your task.\n\n" + block, _service.Recall(new RecallRequest { Session = "s3" }).Text);
         CollectionAssert.Contains(_service.RecalledIds, hit.Id);
-        Assert.AreEqual(6, _service.RecalledIds.Count, "the titles in the block count as well");
+        Assert.AreEqual(6, _service.RecalledIds.Count, "the notes in the block count as well");
     }
 
     [Test]
@@ -2384,19 +2387,20 @@ public class MemoryServiceTests
         string block = reply.Text.Substring(reply.Text.IndexOf("Always for this user:", StringComparison.Ordinal));
         string[] lines = block.Split('\n');
         Assert.AreEqual(5, MemoryService.MaxStanding);
-        Assert.AreEqual(7, lines.Length, "the heading, five titles and where to find more");
-        for (int i = 1; i <= 5; i++) StringAssert.StartsWith("- Style rule " + (8 - i) + " ", lines[i], "best first, without the note that is shown in full above");
+        Assert.AreEqual(1600, MemoryService.MaxStandingChars);
+        Assert.AreEqual(7, lines.Length, "the heading, five rules and where to find more");
+        for (int i = 1; i <= 5; i++) StringAssert.StartsWith(Line(styles[7 - i], "Style rule " + (8 - i) + " "), lines[i], "newest first, without the note that is shown in full above");
         Assert.AreEqual("More: agen_recall with type style.", lines[6]);
-        Assert.LessOrEqual(block.Length, 600);
 
-        // Longer titles: fewer of them. The block never passes 600 characters.
-        for (int i = 1; i <= 5; i++) Seed(NoteTypes.Workflow, "Pinned rule " + i + " " + Repeat("that goes on and on ", 190), "", "", n => n.Pinned = true);
-        string text = _service.Recall(new RecallRequest { Query = "volumetric clouds raymarching", Session = "s2" }).Text;
-        string longer = text.Substring(text.IndexOf("Always for this user:", StringComparison.Ordinal));
-        Assert.LessOrEqual(longer.Length, 600);
-        StringAssert.StartsWith("Always for this user:\n- Pinned rule 1 ", longer);
+        // Longer ones: fewer of them. The block never passes 1,600 characters, and the pinned ones stay.
+        SeedPinned(5);
+        string longer = LookUp("s2");
+        longer = longer.Substring(0, longer.Length - NothingElse.Length - 2);
+        Assert.LessOrEqual(longer.Length, 1600);
+        StringAssert.StartsWith("Always for this user:\n- [", longer);
         StringAssert.EndsWith("\nMore: agen_recall with type style.", longer);
-        Assert.AreEqual(4, longer.Split('\n').Length, "two titles of 200 characters fit between the heading and the last line");
+        Assert.AreEqual("12345", RulesIn(longer));
+        Assert.AreEqual(1 + 5 + 4 + 1, longer.Split('\n').Length, "one style rule less than before");
     }
 
     [Test]
@@ -2408,27 +2412,29 @@ public class MemoryServiceTests
             int helped = i;
             styles.Add(Seed(NoteTypes.Style, "Style rule " + i + ".", "", "", n => n.Helped = helped));
         }
-        Seed(NoteTypes.Workflow, "Show a plan first");
+        Note plan = Seed(NoteTypes.Workflow, "Show a plan first");
         Note guessed = SeedUnconfirmed(NoteTypes.Style, "Style an AI guessed", "", "", n => n.Helped = 99);
 
-        string first = _service.Recall(new RecallRequest { Query = Nothing, Session = "y" }).Text;
-        for (int i = 8; i <= 12; i++) StringAssert.Contains("- Style rule " + i + ".", first);
-        StringAssert.EndsWith("\nMore: agen_recall with type style.", first);
+        string first = LookUp("y");
+        StringAssert.StartsWith(RulesStart + "\n" + Line(plan, "Show a plan first") + "\n", first);
+        for (int i = 9; i <= 12; i++) StringAssert.Contains(Line(styles[i - 1], "Style rule " + i + ".") + "\n", first);
+        StringAssert.EndsWith(MoreStyle + "\n\n" + UnapprovedStart + "\n" + Line(guessed, "Style an AI guessed") + "\n\n" + NothingElse, first);
 
         // What the session has not heard comes first, and the answer says when there is still more.
         ServiceReply second = _service.Recall(new RecallRequest { Type = "style", Session = "y" });
         Assert.IsTrue(second.Ok);
-        CollectionAssert.AreEqual(new[] { styles[6].Id, styles[5].Id, styles[4].Id, styles[3].Id, styles[2].Id }, second.Ids);
-        StringAssert.StartsWith(MemoryService.Header + "\n[" + styles[6].Id + "] style" + Dot + "Style rule 7.\n", second.Text);
+        CollectionAssert.AreEqual(new[] { styles[7].Id, styles[6].Id, styles[5].Id, styles[4].Id, styles[3].Id }, second.Ids);
+        StringAssert.StartsWith(MemoryService.Header + "\n[" + styles[7].Id + "] style" + Dot + "Style rule 8.\n", second.Text);
         StringAssert.EndsWith("\nRead one in full: agen_recall with ids.\nMore: agen_recall with type style.", second.Text);
         Assert.AreEqual(second.Text.Length, second.Chars, "it counts toward the session's budget");
 
         ServiceReply third = _service.Recall(new RecallRequest { Type = " Style ", Ids = L(""), Session = "y" });
-        CollectionAssert.AreEqual(new[] { styles[1].Id, styles[0].Id, styles[11].Id, styles[10].Id, styles[9].Id }, third.Ids, "then the best of those it knows");
+        CollectionAssert.AreEqual(new[] { styles[2].Id, styles[1].Id, styles[0].Id, styles[11].Id, styles[10].Id }, third.Ids, "then the best of those it knows");
         StringAssert.EndsWith("\nRead one in full: agen_recall with ids.", third.Text, "nothing is left to ask for");
 
         // The usual limit, and approved notes before unconfirmed ones however often those helped.
-        CollectionAssert.AreEqual(new[] { styles[11].Id, styles[10].Id, styles[9].Id },
+        LookUp("z");
+        CollectionAssert.AreEqual(new[] { styles[7].Id, styles[6].Id, styles[5].Id },
             _service.Recall(new RecallRequest { Type = "style", Session = "z", Limit = 3 }).Ids);
         Assert.AreEqual(8, _service.Recall(new RecallRequest { Type = "style", Session = "z", Limit = 500 }).Ids.Count);
         CollectionAssert.DoesNotContain(second.Ids, guessed.Id);
@@ -2462,10 +2468,9 @@ public class MemoryServiceTests
     [Test]
     public void Recall_TheAdviceNamesATypeThatHasMore()
     {
-        for (int i = 1; i <= 5; i++) Seed(NoteTypes.Style, "Style rule " + i);
         Note plan = Seed(NoteTypes.Workflow, "Show a plan first");
-        StringAssert.EndsWith("\nMore: agen_recall with type workflow.", _service.Recall(new RecallRequest { Query = Nothing, Session = "y" }).Text,
-            "every style note stands above already");
+        for (int i = 1; i <= 5; i++) Seed(NoteTypes.Style, "Style rule " + i);
+        StringAssert.EndsWith("\nMore: agen_recall with type workflow.\n\n" + NothingElse, LookUp("y"), "every style note stands above already");
         CollectionAssert.AreEqual(new[] { plan.Id }, _service.Recall(new RecallRequest { Type = "workflow", Session = "y" }).Ids);
     }
 
@@ -2484,33 +2489,31 @@ public class MemoryServiceTests
     [Test]
     public void Pinned_AndTheFirstLookupNeverTellTheSameRuleTwice()
     {
-        Seed(NoteTypes.Workflow, "Never save the scene without asking", "", "", n => n.Pinned = true);
-        Seed(NoteTypes.Style, "Comments in plain English");
+        Note rule = Seed(NoteTypes.Workflow, "Never save the scene without asking", "", "", n => n.Pinned = true);
+        Note comments = Seed(NoteTypes.Style, "Comments in plain English");
         SeedCs0104();
-        const string nothing = "volumetric clouds raymarching";
+        string pinned = Line(rule, "Never save the scene without asking"), other = Line(comments, "Comments in plain English"), end = "\n\n" + NothingElse;
 
         // The rules went out with the project info: the first lookup does not repeat them.
         var given = new List<string>();
-        CollectionAssert.AreEqual(new[] { "Never save the scene without asking" }, _service.Pinned("s1", given));
-        Assert.AreEqual(MemoryService.NoMatch + "\n\nAlways for this user:\n- Comments in plain English",
-            _service.Recall(new RecallRequest { Query = nothing, Session = "s1", PinnedIds = given }).Text);
+        CollectionAssert.AreEqual(new[] { pinned.Substring(2) }, _service.Pinned("s1", given));
+        Assert.AreEqual("Always for this user:\n" + other + end,
+            _service.Recall(new RecallRequest { Query = Nothing, Session = "s1", PinnedIds = given }).Text);
         Assert.AreEqual(0, _service.Pinned("s1").Count, "nothing more once the block has been sent");
 
         // The lookup came first: it carries the pinned rule, and asking for the rules afterwards gives nothing.
-        Assert.AreEqual(MemoryService.NoMatch + "\n\nAlways for this user:\n- Never save the scene without asking\n- Comments in plain English",
-            _service.Recall(new RecallRequest { Query = nothing, Session = "s2" }).Text);
+        Assert.AreEqual("Always for this user:\n" + pinned + "\n" + other + end, LookUp("s2"));
         Assert.AreEqual(0, _service.Pinned("s2").Count);
 
         Assert.AreEqual(1, _service.Pinned("s3").Count, "another session has heard nothing yet");
         Assert.AreEqual(1, _service.Pinned().Count, "and neither has a caller without a name");
 
         // With the rules asked for as a prefix, a rule stands there and not a second time below.
-        Assert.AreEqual("Rules this user pinned:\n- Never save the scene without asking\n\n" + MemoryService.NoMatch + "\n\nAlways for this user:\n- Comments in plain English",
-            _service.Recall(new RecallRequest { Query = nothing, Session = "s4", IncludePinned = true }).Text);
+        Assert.AreEqual("Rules this user pinned:\n" + pinned + "\n\nAlways for this user:\n" + other + end,
+            _service.Recall(new RecallRequest { Query = Nothing, Session = "s4", IncludePinned = true }).Text);
 
         // Callers without a name cannot be told apart: what one of them heard is never held back from the next.
-        Assert.AreEqual(MemoryService.NoMatch + "\n\nAlways for this user:\n- Never save the scene without asking\n- Comments in plain English",
-            _service.Recall(new RecallRequest { Query = nothing }).Text, "the rule a nameless caller asked for is still in the nameless first lookup");
+        Assert.AreEqual("Always for this user:\n" + pinned + "\n" + other + end, LookUp(null), "the rule a nameless caller asked for is still in the nameless first lookup");
         Assert.AreEqual(1, _service.Pinned().Count, "and a pinned rule is not lost for the next caller without a name");
         Assert.AreEqual(1, _service.Pinned("  ").Count);
     }
@@ -2520,9 +2523,13 @@ public class MemoryServiceTests
     /// <summary>The numbers of the pinned rules in a text, in the order they stand there. Counts only lines of a list of rules.</summary>
     private static string RulesIn(string text)
     {
+        const string name = "] Pinned rule ";
         var numbers = new List<string>();
-        foreach (string line in text.Split('\n'))
-            if (line.StartsWith("- Pinned rule ", StringComparison.Ordinal)) numbers.Add(line.Substring("- Pinned rule ".Length, 1));
+        foreach (string line in LinesOf(text))
+        {
+            int at = line.IndexOf(name, StringComparison.Ordinal);
+            if (at > 0) numbers.Add(line.Substring(at + name.Length, 1));
+        }
         return string.Join("", numbers.ToArray());
     }
 
@@ -2535,24 +2542,20 @@ public class MemoryServiceTests
     [Test]
     public void Recall_PinnedRulesHaveTheirRoomBeforeTheResult_AndTheRestComesLater()
     {
-        SeedPinned(5);
+        SeedPinned(7);
         var notes = new List<Note>();
         for (int i = 1; i <= 3; i++) notes.Add(Seed(NoteTypes.Technique, "Long technique number " + i, "", Repeat("word" + i + " ", 1900).TrimEnd()));
         List<string> ids = L(notes[0].Id, notes[1].Id, notes[2].Id);
 
         int chars = 0;
-        var heard = new StringBuilder();
-        for (int lookup = 1; lookup <= 3; lookup++)
+        foreach (string expected in new[] { "12345", "67", "" })
         {
             ServiceReply reply = _service.Recall(new RecallRequest { Ids = ids, Session = "s1", SessionChars = chars });
             Assert.LessOrEqual(reply.Text.Length, MemoryService.MaxResultChars);
-            string rules = RulesIn(reply.Text);
-            Assert.IsNotEmpty(rules, "lookup " + lookup + " is full and still carries pinned rules");
-            heard.Append(rules);
+            Assert.AreEqual(expected, RulesIn(reply.Text), "each rule once, none dropped, though the notes alone fill the answer");
+            StringAssert.StartsWith(MemoryService.Header + "\n[" + notes[0].Id + "] ", reply.Text, "what was asked for comes first");
             chars += reply.Chars;
         }
-        Assert.AreEqual("12345", heard.ToString(), "each rule once, none dropped");
-        Assert.AreEqual("", RulesIn(_service.Recall(new RecallRequest { Ids = ids, Session = "s1", SessionChars = chars }).Text));
         Assert.AreEqual(0, _service.Pinned("s1").Count);
     }
 
@@ -2562,19 +2565,20 @@ public class MemoryServiceTests
         SeedPinned(1);
         Note note = Seed(NoteTypes.Technique, "A very long technique", "", Repeat("word ", 7000).TrimEnd());
         ServiceReply reply = _service.Recall(new RecallRequest { Ids = L(note.Id), Session = "s1" });
-        Assert.LessOrEqual(reply.Text.Length, MemoryService.MaxResultChars);
-        StringAssert.Contains("\n\nAlways for this user:\n- Pinned rule 1 ", reply.Text);
+        Assert.AreEqual(MemoryService.MaxResultChars, reply.Text.Length);
+        StringAssert.Contains(Ellipsis + "\n\nAlways for this user:\n- [", reply.Text);
+        Assert.AreEqual("1", RulesIn(reply.Text));
         Assert.AreEqual(0, _service.Pinned("s1").Count);
     }
 
     [Test]
     public void Pinned_DeliversWhatTheFirstLookupHadNoRoomFor()
     {
-        SeedPinned(5);
-        Assert.AreEqual("12", RulesIn(_service.Recall(new RecallRequest { Query = Nothing, Session = "s1" }).Text));
+        SeedPinned(7);
+        Assert.AreEqual("12345", RulesIn(_service.Recall(new RecallRequest { Query = Nothing, Session = "s1" }).Text));
         var given = new List<string>();
         List<string> rest = _service.Pinned("s1", given);
-        Assert.AreEqual("345", RulesIn("- " + string.Join("\n- ", rest.ToArray())), "the rest, and not the two again");
+        Assert.AreEqual("67", RulesIn("- " + string.Join("\n- ", rest.ToArray())), "the rest, and not the five again");
         Assert.AreEqual(MemoryService.NoMatch, _service.Recall(new RecallRequest { Query = Nothing, Session = "s1", PinnedIds = given }).Text);
         Assert.AreEqual(0, _service.Pinned("s1").Count);
     }
@@ -2608,9 +2612,9 @@ public class MemoryServiceTests
     public void Recall_OnlyARealFirstLookupCarriesTheStandingRules()
     {
         Assert.AreEqual("No notes yet.", _service.Recall(new RecallRequest { Session = "s1" }).Text, "an empty memory adds nothing");
-        Seed(NoteTypes.Style, "Comments in plain English");
+        Note rule = Seed(NoteTypes.Style, "Comments in plain English");
         SeedCs0104();
-        const string block = "\n\nAlways for this user:\n- Comments in plain English";
+        string block = "\n\nAlways for this user:\n" + Line(rule, "Comments in plain English");
 
         _context.Mode = "off";
         StringAssert.DoesNotContain("Always", _service.Recall(new RecallRequest { Query = "CS0104", Session = "s1" }).Text);

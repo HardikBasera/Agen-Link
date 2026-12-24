@@ -755,7 +755,7 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
     await scene({ answers: { get_project_info: INFO, memory_pinned: { rules } } }, async (w) => {
       const got = JSON.parse((await w.call('agen_get_project_info')).text).userRules;
       assert.equal(got.length, 5);
-      assert.equal(got[0], rules[0].slice(0, 200));
+      assert.equal(got[0], rules[0].slice(0, 240), 'the Editor sends 240 characters at most: "- [id] title: text"');
       assert.equal(got[4], rules[4]);
     });
   });
@@ -853,12 +853,14 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
 
   test('project notes: cards, hints, pinned rules and standing rules are guarded like full notes', async () => {
     const card = '[p3n8w2c5vd] style \u00b7 Never call Find in Update \u2014 cache the reference in Awake and reuse it every frame (performance)';
-    const standing = 'Always for this user:\n- Use the new Input System only.\n- Pool every bullet.';
+    // Rules come with the id of their note and with their text. Whoever copies one leaves the id out.
+    const standing = 'Always for this user:\n- [t5r8w3k6zn] Use the new Input System only: The legacy class misses half of the gamepads people own today.\n- [c4v9b2x7dq] Pool every bullet'
+      + '\n\nNot approved by the user yet:\n- [m8s3g6y2hd] Braces: Every method body stands in braces';
     const hint = 'A note from your memory may apply: [k7m2q9x4bt] Qualify UnityEngine.Debug in every file that imports System.Diagnostics';
     const similar = 'Similar notes exist: [h4c9t2m8qa] Bake the lighting again after moving any static mesh in the scene. Update one (action update with its id), or repeat with force if this one is different.';
     const answers = {
       memory_recall: { text: `${CARDS}\n${card}\n\n${standing}`, ids: [], bodies: [], chars: 10 },
-      memory_pinned: { rules: ['Never save the scene without asking.'] },
+      memory_pinned: { rules: ['[z2n7f4p9kt] Never save the scene without asking: Also not after a test.', '[d6h2v8j3mp] Put every manager into the boot scene'], ids: ['z2n7f4p9kt', 'd6h2v8j3mp'] },
       memory_hints: { lines: [hint], ids: ['k7m2q9x4bt'] }, get_compile_errors: ERRORS,
       memory_remember: { text: similar, ids: [], wrote: false },
     };
@@ -870,8 +872,11 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
 
       await w.call('agen_recall', { query: 'find in update' });
       assert.deepEqual(await append('Never call Find in Update: cache the reference in Awake and reuse it.'), refused, 'eight words in a row from a card');
-      assert.deepEqual(await append(rule), refused, 'a standing rule of six words, whole');
-      assert.deepEqual(await append('Reminder: NEVER save the scene without asking.'), refused, 'a pinned rule, whole');
+      assert.deepEqual(await append(rule), refused, 'the title of a standing rule: six words, whole');
+      assert.deepEqual(await append('The legacy class misses half of the gamepads.'), refused, 'eight words in a row from its text');
+      assert.deepEqual(await append('Style: every method body stands in braces.'), refused, 'the text of a note nobody approved yet: six words, whole');
+      assert.deepEqual(await append('Reminder: NEVER save the scene without asking.'), refused, 'the title of a pinned rule, whole');
+      assert.deepEqual(await append('We put every manager into the boot scene.'), refused, 'a pinned rule that is only a title: seven words, whole');
       assert.deepEqual(await append({ text: 'Rules', tags: ['never save the scene', 'without asking'] }), refused, 'a pinned rule cut up between the tags');
       await w.call('agen_get_compile_errors');
       assert.deepEqual(await append('Qualify UnityEngine.Debug in every file that imports System.Diagnostics here too.'), refused, 'eight words in a row from a hint');

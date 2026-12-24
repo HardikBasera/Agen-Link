@@ -470,7 +470,7 @@ public class MemorySafeguardTests
         Note pinned = Seed(NoteTypes.Workflow, "Ask before adding a package", "", "", n => n.Pinned = true);
         Seed(NoteTypes.Style, "Private fields with SerializeField", "");
         var ids = new List<string>();
-        CollectionAssert.AreEqual(new[] { pinned.Title }, _service.Pinned("s", ids));
+        CollectionAssert.AreEqual(new[] { "[" + pinned.Id + "] " + pinned.Title }, _service.Pinned("s", ids));
         CollectionAssert.AreEqual(new[] { pinned.Id }, ids);
         // The AI's helper had given up waiting, so it does not say that the rule was shown.
         StringAssert.Contains(pinned.Title, _service.Recall(new RecallRequest { Query = "a cube", Session = "s" }).Text);

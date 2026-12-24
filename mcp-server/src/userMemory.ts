@@ -154,15 +154,18 @@ function readToken(port: number): string {
   }
 }
 
-/** True when the process with this id runs. Anything that is not a plain process id counts as not running. */
+/**
+ * True when the process with this id runs. Anything that is not a plain process id counts as not running, and so does
+ * a process this account may not signal: the Editor runs as the same Windows user as this server, so it is not that one.
+ */
 function isRunning(id: string): boolean {
   const pid = /^[0-9]{1,10}$/.test(id) ? Number(id) : 0;
   if (pid <= 0 || pid > 0x7fffffff) return false;
   try {
     process.kill(pid, 0); // signal 0 only asks; it ends nothing
     return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "EPERM"; // it runs, and this account may not touch it
+  } catch {
+    return false;
   }
 }
 
@@ -255,7 +258,7 @@ async function takePinned(port: number): Promise<string[]> {
   if (pinnedState !== "open") return [];
   pinnedState = "held";
   if (!pinnedRules) {
-    const data = await quietly(port, "memory_pinned", {});
+    const data = await quietly(port, "memory_pinned", { session: sessionId() }); // the session of memory_recall: the Editor must not tell them twice
     if (data === undefined) {
       pinnedState = "open"; // no answer: the next call asks again
       return [];

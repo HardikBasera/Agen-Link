@@ -323,14 +323,14 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
   });
 
   test('remember sends every field, saves by default, and hands the answer back as it is', async () => {
-    const answers = { memory_remember: (req, nth) => ({ text: `Saved [n${nth}]. It is unconfirmed until it helps in a later session or the user approves it.`, ids: ['n' + nth], wrote: true }) };
+    const answers = { memory_remember: (req, nth) => ({ text: `Saved [n${nth}]. It stays unconfirmed until the user approves it in the Memory tab.`, ids: ['n' + nth], wrote: true }) };
     await scene({ answers }, async (w) => {
       const note = {
         type: 'mistake', title: 'Qualify UnityEngine.Debug', summary: 'CS0104 in files that import System.Diagnostics', body: BODY,
         tags: ['csharp', 'compile'], triggers: ['CS0104'], scope: ['unity6'], source: 'user', force: true,
       };
       const saved = await w.call('agen_remember', note);
-      assert.equal(saved.text, 'Saved [n1]. It is unconfirmed until it helps in a later session or the user approves it.');
+      assert.equal(saved.text, 'Saved [n1]. It stays unconfirmed until the user approves it in the Memory tab.');
       assert.equal(saved.isError, false);
       await w.call('agen_remember', { action: 'helped', id: 'k7m2q9x4bt' });
 
@@ -610,7 +610,7 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
   test('a failing or odd memory_hints leaves the result exactly as it was', async () => {
     const answers = {
       get_compile_errors: ERRORS,
-      memory_hints: (req, nth) => [new Refusal('The memory is locked on this PC.'), DROP, { lines: 'nope' }, { lines: [7, null, ''], ids: [1] }, null, { lines: [HINT_A], ids: ['k7m2q9x4bt'] }][nth - 1],
+      memory_hints: (req, nth) => [new Refusal('The memory is locked on this PC. Open the Memory tab in Agen-Link. Go on without it.'), DROP, { lines: 'nope' }, { lines: [7, null, ''], ids: [1] }, null, { lines: [HINT_A], ids: ['k7m2q9x4bt'] }][nth - 1],
     };
     await scene({ answers }, async (w) => {
       for (const why of ['a refusal', 'a dropped connection', 'lines that are no list', 'lines that are no text', 'no data']) {
@@ -677,7 +677,7 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
       assert.equal((await w.call('agen_recall', { query: 'anything' })).text, CARDS, 'and not again before a recall');
       const asked = w.sent('memory_pinned');
       assert.equal(asked.length, 1, 'the Editor is asked for the pinned rules once');
-      assert.deepEqual([asked[0].token, asked[0].project, asked[0].params], [w.secret, w.project, {}]);
+      assert.deepEqual([asked[0].token, asked[0].project, asked[0].params], [w.secret, w.project, { session: w.sent('memory_recall')[0].params.session }]);
     });
   });
 
@@ -705,14 +705,14 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
   test('a failing memory_pinned changes nothing, and the rules arrive with a later call', async () => {
     const answers = {
       get_project_info: INFO,
-      memory_recall: (req, nth) => (nth === 1 ? new Refusal('The memory is busy because Unity is reloading scripts. Try again in a moment.') : { text: CARDS, ids: [], bodies: [], chars: 1 }),
-      memory_pinned: (req, nth) => [new Refusal('The memory is busy because Unity is reloading scripts. Try again in a moment.'), DROP, { rules: ['A rule'] }][nth - 1],
+      memory_recall: (req, nth) => (nth === 1 ? new Refusal('The memory is busy because Unity is reloading scripts. Go on without it.') : { text: CARDS, ids: [], bodies: [], chars: 1 }),
+      memory_pinned: (req, nth) => [new Refusal('The memory is busy because Unity is reloading scripts. Go on without it.'), DROP, { rules: ['A rule'] }][nth - 1],
     };
     await scene({ answers }, async (w) => {
       assert.equal((await w.call('agen_get_project_info')).text, pretty(INFO), 'a refusal');
       assert.equal((await w.call('agen_get_project_info')).text, pretty(INFO), 'a dropped connection');
       // The rules arrive now, but this recall is refused: they are kept for the next result that works.
-      assert.deepEqual(await w.call('agen_recall', { query: 'anything' }), failed('The memory is busy because Unity is reloading scripts. Try again in a moment.'));
+      assert.deepEqual(await w.call('agen_recall', { query: 'anything' }), failed('The memory is busy because Unity is reloading scripts. Go on without it.'));
       assert.equal((await w.call('agen_get_project_info')).text, pretty({ ...INFO, userRules: ['A rule'] }));
       assert.equal((await w.call('agen_recall', { query: 'anything' })).text, CARDS);
       assert.equal(w.sent('memory_pinned').length, 3, 'asked until it answers, then never again');
@@ -875,10 +875,11 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
         assert.equal(w.connections(), 0, `second line ${pid}: nothing may connect to whoever holds the port now`);
       });
     }
-    // The Editor of another account, or one with more rights: Windows refuses the question, and that means it runs.
+    // A process that Windows does not let this account ask about (4 is Windows itself) is not the user's own Editor.
     if (process.platform === 'win32') {
       await scene({ answers, token: 'two lines', pid: 4 }, async (w) => {
-        assert.deepEqual(await w.call('agen_recall', { query: 'anything' }), { text: CARDS, isError: false });
+        assert.deepEqual(await w.call('agen_recall', { query: 'anything' }), failed(NEEDS_EDITOR));
+        assert.equal(w.connections(), 0, 'nothing may connect to whoever holds the port now');
       });
     }
   });
@@ -890,7 +891,7 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
       memory_recall: (req, nth) => { if (nth > 1) return { text: CARDS, ids: [], bodies: [], chars: 5 }; next = world.newToken(); return new Refusal(REFUSED); },
       memory_remember: new Refusal(REFUSED),
       memory_hints: (req, nth) => (nth === 1 ? new Refusal(REFUSED) : { lines: [HINT_A], ids: ['k7m2q9x4bt'] }),
-      memory_pinned: new Refusal('The memory is locked on this PC.'), get_compile_errors: ERRORS,
+      memory_pinned: new Refusal('The memory is locked on this PC. Open the Memory tab in Agen-Link. Go on without it.'), get_compile_errors: ERRORS,
     };
     await scene({ answers, token: 'two lines' }, async (w) => {
       world = w;
@@ -1010,6 +1011,59 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
     'the keystore field of Unity': j('PlayerSettings.Android.keystore', 'Pass = "', 'S3cure', 'Build9', '";'),
     'an API key with its name': j('"api', '_key": "', '7f3d9a1c2b4e', '6f8091a2b3c4d5e6f708', '"'),
     'a web address with a password': j('https://builder', ':', 'S3cr3tPw9', '@', 'git.example.com/team/game.git'),
+    // A stand-in word, a sign or a bracket somewhere in a value does not make it a stand-in.
+    'a password that begins with a stand-in word': j('pass', 'word = ', 'my', 'Dragon', '77!'),
+    'a password that begins with "test"': j('pass', 'word: ', 'test', '4Blue', '9x'),
+    'a password that begins with "password"': j('pass', 'word=', 'pass', 'word', '1987'),
+    'a password after "your-"': j('pass', 'word: ', 'your-', 'Tiger', '42'),
+    'a password with a dollar sign': j('pass', 'word = ', 'Tr0ub', '$', '4dor'),
+    'a password that begins with a dollar sign': j('pass', 'word = ', '$', 'ecret', 'Pw9'),
+    'a password whose only sign is a dollar': j('pass', 'word = ', 'Blue', '$', 'Tiger'),
+    'a password with a percent sign': j('pass', 'word = ', 'Tr0ub', '%', '4dor'),
+    'a password with a bracket': j('pass', 'word = ', 'Tr0', '[', 'ub4dor'),
+    'a password in brackets': j('(pass', 'word: ', 'Tr0', 'ub4dor', ')'),
+    'a password that begins with a slash': j('pass', 'word = ', '/', 'Tr0ub', '4dor'),
+    'a password that begins like a drive': j('pass', 'word = ', 'C:', 'Tr0ub', '4dor'),
+    'a password after a placeholder': j('pass', 'word = ', '<', 'name', '>', 'Tr0ub4'),
+    'a password with dots': j('pass', 'word = ', 'blue', '.', 'tiger', '.', 'x99'),
+    'a key that begins with a stand-in word': j('api', '_key = ', 'test', run(28)),
+    'a key that begins with a slash': j('secret', '_key: ', '/', run(39)),
+    'a key with a slash and a dot': j('secret', '_key: ', run(20), '/', run(12), '.', 'x9'),
+    'a key in brackets': j('{api', '_key: ', run(32), '}'),
+    'a key with a dollar sign': j('client_sec', 'ret = ', run(16), '$', run(8)),
+    'a key before a comma': j('access', '_token=', run(32), ',', 'user=ana'),
+    'a web address whose password begins with "test"': j('https://builder', ':', 'test', 'S3cr3t9', '@', 'git.example.com/game.git'),
+    'a web address whose password begins with a dollar sign': j('https://builder', ':', '$', '3cr3tPw', '@', 'git.example.com/game.git'),
+    'a web address whose password begins with a bracket': j('https://builder', ':', '[', '3cr3tPw', '@', 'git.example.com/game.git'),
+    // Markdown, the way an AI writes notes.
+    'a password after a bold name': j('**Pass', 'word:** ', 'Hun', 'ter2', '!x9'),
+    'a password in backticks after a bold name': j('**Pass', 'word**: `', 'Hun', 'ter2', '!x9', '`'),
+    'a bold password after a bold name': j('**Pass', 'word:** **', 'Hun', 'ter2', '!x9', '**'),
+    'a password after a slanted name': j('_Pass', 'word_: ', 'Hun', 'ter2', '!x9'),
+    'a password after a name in backticks': j('`pass', 'word`: ', 'Hun', 'ter2', '!x9'),
+    'a password after a bold name in backticks': j('**`pass', 'word`**: `', 'Hun', 'ter2', '!x9', '`'),
+    'a password whose only signs are stars at its start': j('pass', 'word = ', '**', 'Blue', 'Tiger'),
+    'a key after a bold name': j('**API', ' key:** ', run(20)),
+    'a password in a table': j('| Pass', 'word | ', 'Hun', 'ter2', '!x9', ' |'),
+    'a password in a table without spaces': j('|Pass', 'word|', 'Hun', 'ter2', '!x9', '|'),
+    'a password in a table with a bold name': j('| **Pass', 'word** | `', 'Hun', 'ter2', '!x9', '` |'),
+    'a key in a table': j('| API', ' key | ', run(20), ' |'),
+    // Other plain ways to write a name and its value.
+    'the token of a chat bot': j('Bot tok', 'en: ', '1234567890', ':', run(40)),
+    'a password after many spaces': j('Pass', 'word:', ' '.repeat(5), 'Hun', 'ter2', '!x9'),
+    'a password in aligned settings': j('pass', 'word', ' '.repeat(16), '= ', 'Hun', 'ter2', '!x9'),
+    'a password after "is:"': j('pass', 'word is: ', 'Hun', 'ter2', '!x9'),
+    'a password after a plural name': j('pass', 'words: ', 'Hun', 'ter2', '!x9'),
+    'a password after a full-width colon': j('pass', 'word', '\uFF1A', 'Hun', 'ter2', '!x9'),
+    // What excuses ordinary game notes does not excuse these.
+    'a password that is compared': j('if (pass', 'word == "', 'Hun', 'ter2', 'x9")'),
+    'a password without quotes that is compared': j('if (pass', 'word == ', 'Tr0', 'ub4', 'dor9)'),
+    'a key that is compared': j('tok', 'en == ', run(32)),
+    'a password in a sentence that ends in a sign and has a digit': j('the pass', 'word is ', 'Hun', 'ter2', '!'),
+    'a password that begins like a length': j('the pass', 'word is ', '4', '-', 'Tiger', '9'),
+    'a key with underscores after the name of a service': j('client_sec', 'ret: ', 'Gold', '_01_', 'Castle', '_02'),
+    'a token with underscores and mixed parts': j('tok', 'en = ', 'a1B2c3', '_', 'D4e5F6', '_', 'g7H8i9'),
+    'a key with a dot at its end part': j('tok', 'en = ', run(24), '.', 'x9y8'),
   };
   const NOT_SAVED = 'Not saved: this looks like it holds a password or key. Project notes are plain text inside the project.';
 
@@ -1042,6 +1096,22 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
       'Scene GUID 7f3d9a1c2b4e6f8091a2b3c4d5e6f708 is the main menu; commit 6fc1978 added the render pass: ForwardLit.',
       'keyCode = KeyCode.Alpha1 selects the first weapon; secretLevelIndex = 12 unlocks after the boss.',
       'The spawner lives in Assets/Scripts/Spawning and is driven by GameManager.OnWaveStart.',
+      // The whole value is a stand-in, a placeholder or a call: nothing to hide.
+      'password = ${DB_PASS_2}, password: $DB_PASS_2, password: %DB_PASS_2%, password = {{ db_pass_2 }}, password: <password 2>.',
+      'password: ********, api_key: xxxxxxxxxxxxxxxxxxxxxxxx, password = "changeme", (password: my-password).',
+      'password = Decrypt(slot2, salt1); token = Env.Read("BUILD_TOKEN_2024_01"); then the upload starts.',
+      'Use https://builder:password@git.example.com/game.git or https://builder:${GIT_PASS_2}@git.example.com/game.git with your own.',
+      // A comparison, a file name, a sentence on the screen, a place in the game.
+      'if (password == confirmPassword2) enables the Continue button; password==saved.Password2 skips the login.',
+      'token = ShopToken_Gold_Tier02.prefab, spawned by ShopManager. The token: TokenShop_Variant02.cs:120 reads it.',
+      'The login screen shows "Password is required!" in red. **Password is required!** is the bold one, **Password is required** the grey one.',
+      'The password is 4-digit and typed on the keypad; the second password is 6-characters long.',
+      'Secret: Level_03_HiddenRoom_02 opens with the left torch. The token: Shop_Token_Gold_Tier02 is the big one.',
+      // The same ordinary words in Markdown.
+      '**Password:** required for the login scene. **Token:** ShopToken_Gold_Tier02.prefab. **Secret:** Level_03_HiddenRoom_02 is behind the torch.',
+      '| Field | Password |\n| --- | --- |\n| Password | **Required** |\n| Password | passwordField.text |\n| Token | coin_token_01 |\n| Secret | Level_03_HiddenRoom_02 |',
+      '**Password:** <your password 2>, **API key:** `${UNITY_API_KEY_2024}`, |Password|required|8 to 20 characters|',
+      'if (password || Input.GetKey2) is wrong; password = "" (Unity2022 default); token: https://docs.unity3d.com/2022.3/Manual/index.html explains it.',
       'इस प्रोजेक्ट में बुलेट पूल सीन के गेम मैनेजर ऑब्जेक्ट पर है और उसमें चौंसठ बुलेट हैं।',
     ];
     await scene({}, async (w) => {
@@ -1054,7 +1124,8 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
   test('the check for passwords and keys stays quick on a long text', async () => {
     const { holdsSecret } = await import(pathToFileURL(path.join(repo, 'mcp-server', 'build', 'secrets.js')).href);
     for (const [what, sample] of Object.entries(SECRETS)) assert.equal(holdsSecret(`Notes: ${sample}.`), true, what);
-    const long = ['a', '-', 'password = ', 'pwd: ', 'token:', 'api_key=', 'x ', 'a://a:', 'a.b@c ', '"', j('s', 'k-'), j('ey', 'J'), j('AK', 'IA'), j('gh', 'p_'), '-----BEGIN ', '= ', '\n']
+    const long = ['a', '-', 'password = ', 'pwd=a1(b ', 'pwd=<a1 ', 'pwd={{a1.', 'pwd=Assets/a1/', 'pwd=$A1_', 'a://<a>:<', 'pwd: ', 'token:', 'api_key=', 'x ', 'a://a:', 'a.b@c ', '"', j('s', 'k-'), j('ey', 'J'), j('AK', 'IA'), j('gh', 'p_'), '-----BEGIN ', '= ', '\n',
+      'pwd**:** **', 'pwd|', 'pwd' + ' '.repeat(20) + ':' + ' '.repeat(20), 'pwd is' + ' '.repeat(20), 'pwd____:', 'token=Ab_01_', 'token=AbCdEf', 'token=a:', 'token=a1.a1.', 'secret|Aa', 'token==a1', '*', '_', '|']
       .map((piece) => piece.repeat(30000).slice(0, 30000));
     long.push(run(30000), 'x '.repeat(14900) + SECRETS['a GitHub token']);
     for (const text of long) {

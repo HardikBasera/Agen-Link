@@ -85,6 +85,18 @@ public class MemoryStoreTests
             return path;
         }
 
+        public string KeyFile { get { return PathOf("keyring.alk"); } }
+
+        /// <summary>The spare copy of the key file.</summary>
+        public string SpareFile { get { return PathOf("keyring.bak"); } }
+
+        /// <summary>Takes the key away for good: the key file and its spare copy.</summary>
+        public void DeleteBothKeyFiles()
+        {
+            File.Delete(KeyFile);
+            File.Delete(SpareFile);
+        }
+
         public string NoteFile(string id)
         {
             return PathOf("notes", id + ".alm");
@@ -293,6 +305,7 @@ public class MemoryStoreTests
         Assert.AreEqual(StoreState.Ready, store.State);
         Assert.IsTrue(store.CanWrite);
         Assert.IsTrue(File.Exists(_bed.PathOf("keyring.alk")), "the key file");
+        CollectionAssert.AreEqual(File.ReadAllBytes(_bed.KeyFile), File.ReadAllBytes(_bed.SpareFile), "its spare copy, byte for byte");
         Assert.IsTrue(File.Exists(_bed.PathOf("store.lock")), "the lock file stays");
         Assert.IsTrue(File.Exists(_bed.PathOf("index.alm")), "the index");
         Assert.IsTrue(File.Exists(_bed.PathOf("activity.alm")), "the activity list");
@@ -683,6 +696,73 @@ public class MemoryStoreTests
         noTitle.Id = "abcdefghjk";
         Assert.Throws<ArgumentException>(() => store.Import(noTitle, "restore"));
         Assert.IsFalse(Directory.Exists(_bed.Folder));
+    }
+
+    [TestCase(-1L)]
+    [TestCase(long.MinValue)]
+    [TestCase(1000000001L)]
+    [TestCase(long.MaxValue)]
+    public void Import_RefusesARevisionOutOfRange(long rev)
+    {
+        MemoryStore store = _bed.Open();
+        Note note = Bed.NewNote("From a strange backup");
+        note.Id = "abcdefghjk";
+        note.Rev = rev;
+        Assert.Throws<ArgumentException>(() => store.Import(note, "restore"));
+        Assert.IsFalse(Directory.Exists(_bed.Folder), "refused before anything is made");
+    }
+
+    [Test]
+    public void Rev_AtTheLastNumber_EveryChangeIsRefusedAndTheNoteStays()
+    {
+        MemoryStore store = _bed.Open();
+        Note note = Bed.NewNote("Restored with the largest revision");
+        note.Id = "abcdefghjk";
+        note.Rev = MemoryStore.MaxRev - 1;
+        store.Import(note, "restore");
+        Note last = store.Read(note.Id);
+        last.Title = "The last change";
+        last = store.Save(last, "tester");
+        Assert.AreEqual(1000000000L, last.Rev, "the last number can be used");
+
+        Note edit = store.Read(note.Id);
+        edit.Title = "One change too many";
+        var refusals = new List<MemoryStateException>
+        {
+            Assert.Throws<MemoryStateException>(() => store.Save(edit, "tester")),
+            Assert.Throws<MemoryStateException>(() => store.Save(edit, "tester", MemoryStore.MaxRev)),
+            Assert.Throws<MemoryStateException>(() => store.Import(edit, "restore")),
+            Assert.Throws<MemoryStateException>(() => store.SetStatus(note.Id, NoteStatus.Archived, "tester")),
+        };
+        foreach (MemoryStateException refusal in refusals) StringAssert.Contains("cannot be changed any more", refusal.Message);
+
+        MemoryStore later = _bed.Open();
+        Assert.AreEqual("The last change", later.Read(note.Id).Title, "the note is still there, as it was");
+        Assert.AreEqual(MemoryStore.MaxRev, later.Read(note.Id).Rev);
+        Assert.AreEqual(1, later.History(note.Id).Count, "a refused change leaves no earlier version behind");
+        Assert.AreEqual(0, _bed.Quarantined().Length);
+        Assert.IsTrue(later.Delete(note.Id, "tester"), "it can still be deleted");
+        Assert.IsTrue(later.RestoreFromTrash(note.Id, "tester"));
+    }
+
+    [Test]
+    public void Rev_AFileAboveTheLastNumber_IsNotLostByAChange()
+    {
+        // What a restore of an earlier test build could leave behind: the next revision would be a negative number.
+        MemoryStore store = _bed.Open();
+        store.Save(Bed.NewNote("Makes the memory"), "tester");
+        Note note = Bed.NewNote("Has the largest number there is");
+        note.Id = "abcdefghjk";
+        note.Rev = long.MaxValue;
+        note.Created = note.Updated = _bed.Now;
+        _bed.WriteNoteFileByHand(note);
+
+        MemoryStore later = _bed.Open();
+        Note read = later.Read(note.Id);
+        Assert.Throws<MemoryStateException>(() => later.Save(read, "tester"));
+        Assert.Throws<MemoryStateException>(() => later.SetStatus(note.Id, NoteStatus.Archived, "tester"));
+        Assert.AreEqual("Has the largest number there is", _bed.Open().Read(note.Id).Title);
+        Assert.AreEqual(0, _bed.Quarantined().Length);
     }
 
     [Test]

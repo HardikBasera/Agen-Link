@@ -863,6 +863,7 @@ public class MemoryBackupTests
         Put(healthy, Fixed(IdE, NoteTypes.Plain, "A note nobody can open any more"));
         healthy.Dispose();
         File.Delete(Path.Combine(healthy.Folder, KeyFileName));
+        File.Delete(Path.Combine(healthy.Folder, "keyring.bak"));
         MemoryStore locked = Open(name, 7);
         Assert.AreEqual(StoreState.Locked, locked.State, "The test needs a locked memory.");
         return locked;

@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { agenLinkRequest, BridgeRefusal } from "./agenLinkClient.js";
+import { agenLinkRequest, BridgeRefusal, BridgeSilence } from "./agenLinkClient.js";
 import { projectRoot } from "./memory.js";
 // The user's PERSONAL memory: private, encrypted, kept by the Unity Editor in the user's Windows profile, shared by
 // all their projects. This file is only the AI's door to it. The two tools forward to the Editor over the bridge
@@ -18,9 +18,19 @@ export const MEMORY_INSTRUCTIONS_USE = "This user has a private game-dev memory.
     "with a few words about it. Never copy memory notes into project files.";
 const NEEDS_EDITOR = "The memory needs the Unity Editor with Agen-Link open. Try again in a moment.";
 const NO_ANSWER = "The memory gave no answer. Try again in a moment.";
+// The Editor had the request and went quiet. Saying "the Editor is missing" here would be untrue and invite a second save.
+const UNSURE = "The memory did not answer. The change may have been made anyway: check with agen_recall before you send it again.";
 const KEEP_OUT = "That text comes from the user's private memory. It stays out of project notes.";
+/**
+ * A sentence for the AI that also means "this did not work": the Editor was not reached, it refused, or it kept
+ * nothing. The server sends it as it is and marks the result as an error, so that the Chat does not show
+ * "Saved to your memory" for a note that was not saved.
+ */
+export class MemorySays extends Error {
+}
 const TOOL_TIMEOUT_MS = 8000; // the two tools
 const QUICK_MS = 1500; // hints and pinned rules ride on other tools and may not hold them up for longer
+const PAUSE_MS = 30000; // how long hints and pinned rules are not asked for after the memory failed to answer in time
 const MAX_HINTS_PER_RESULT = 2;
 const MAX_HINTS_PER_SESSION = 6;
 const MAX_HINT_CHARS = 300;
@@ -29,8 +39,9 @@ const MAX_ERROR_CHARS = 500;
 const MAX_PINNED = 5;
 const MAX_RULE_CHARS = 200;
 const MAX_BODIES = 50;
-const GUARD_MIN_CHARS = 40;
-const GUARD_OVERLAP = 0.8;
+const RUN_WORDS = 8; // this many words in a row from a private note count as a copy of it
+const WHOLE_WORDS = 5; // a private text shorter than a run counts only as a whole, and under five words never
+const PER_WORD = 3; // a character of a script written without spaces counts as a third of a word
 const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 // ---------------------------------------------------------------------------------------------------------------
 // Where things are. Resolved when needed, never at load: the server must start with none of these variables set.
@@ -93,22 +104,44 @@ const session = {
     chars: 0, // characters of notes handed to the AI so far
     writes: 0, // notes written so far
     hinted: new Set(), // ids of the notes already hinted at
-    bodies: new Map(), // the last full notes recalled, with their words, for the project-notes guard
+    bodies: new Map(), // the last full notes recalled, as the project-notes guard needs them
 };
 const sessionId = () => (session.id ||= randomBytes(8).toString("hex"));
 /**
- * The bridge's token for this Editor session. The Editor writes it for this Windows account when the bridge starts;
- * it is read afresh for every request and never logged. Empty when there is none.
+ * The bridge's token for this Editor session. The Editor writes it for this Windows account whenever the bridge
+ * starts, so it is read afresh for every request and never kept or logged. Only the first line is the token (a newer
+ * Editor writes its process id on the second). Empty when there is none.
  */
 function readToken(port) {
     try {
-        const token = readFileSync(join(localDir(), "bridge", `port-${port}.token`), "utf8").trim();
+        const token = readFileSync(join(localDir(), "bridge", `port-${port}.token`), "utf8").split("\n")[0].trim();
         return token.length <= 512 ? token : "";
     }
     catch {
         return "";
     }
 }
+/**
+ * The two tools send their requests one at a time. Each request carries what the session used so far, and that is
+ * only right once the request before it has been answered: six searches sent at once would otherwise all say
+ * "nothing read yet" and together pass the limit the Editor keeps per session.
+ */
+let turn = Promise.resolve();
+function inTurn(work) {
+    const mine = turn.then(work, work);
+    turn = mine.catch(() => undefined);
+    return mine;
+}
+/**
+ * A pause that starts when the memory fails to answer in time. While it is on, hints and pinned rules are not asked
+ * for, so a memory that hangs costs the tools it rides on 1.5 s once and not on every call. The clock is passed in
+ * for the test.
+ */
+export function makePause(now = Date.now) {
+    let until = 0;
+    return { on: () => now() < until, start: () => void (until = now() + PAUSE_MS) };
+}
+const pause = makePause();
 /** One memory command. Rejects with BridgeRefusal when the Editor said no, with another error when no answer came. */
 function ask(port, token, command, params, quick = false) {
     return agenLinkRequest(port, command, params, quick ? QUICK_MS : TOOL_TIMEOUT_MS, {
@@ -128,10 +161,15 @@ function quietly(port, command, params) {
             done(value);
         };
         try {
+            if (pause.on())
+                return finish(undefined);
             const token = readToken(port);
             if (!token)
                 return finish(undefined);
-            timer = setTimeout(() => finish(undefined), QUICK_MS);
+            timer = setTimeout(() => {
+                pause.start();
+                finish(undefined);
+            }, QUICK_MS);
             ask(port, token, command, params, true).then((data) => finish(data ?? null), () => finish(undefined));
         }
         catch {
@@ -208,8 +246,13 @@ function errorTexts(result) {
         if (!isObject(row) || typeof row.message !== "string" || !ERROR_TYPES.has(String(row.type)))
             continue;
         const text = row.message.slice(0, MAX_ERROR_CHARS);
-        if (text.trim() !== "")
-            texts.add(text);
+        if (text.trim() === "")
+            continue;
+        // The Console lists the oldest first: an error that came again moves to its newest place, or the cut below
+        // would drop exactly the error that keeps coming back.
+        if (!fromCompiler)
+            texts.delete(text);
+        texts.add(text);
     }
     // The compiler's first errors usually cause the rest; in the Console the newest ones matter.
     return fromCompiler ? [...texts].slice(0, MAX_ERROR_TEXTS) : [...texts].slice(-MAX_ERROR_TEXTS);
@@ -252,42 +295,83 @@ async function withHints(port, result) {
 // ---------------------------------------------------------------------------------------------------------------
 // The project-notes guard. Project notes (agen_memory_append) are plain text inside the project, and a project may
 // be shared with a team. A note that was just recalled from the private memory must not be copied there.
-const wordsOf = (text) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+//
+// The rule: eight words in a row taken from a private note are a copy, wherever they stand and whatever stands
+// around them. (Counting how many of the new text's words occur in a note does not work: a long note holds most
+// everyday words, so honest project notes on the same subject were refused, and a copy got through with padding.)
+// Words are compared in lower case, without punctuation and line breaks. A private text of five to seven words
+// counts only as a whole, a shorter one never: too easy to match by chance.
+// Scripts written without spaces between words. There a "word" would be a whole clause, so each character is a
+// unit of its own and counts as a third of a word: 24 characters in a row are a copy.
+const UNSPACED = "\\p{scx=Han}\\p{scx=Hiragana}\\p{scx=Katakana}\\p{scx=Thai}\\p{scx=Lao}\\p{scx=Khmer}\\p{scx=Myanmar}";
+// A unit: one such character with its marks, or a word. A word is letters and digits together with their marks:
+// in Hindi and its relatives the vowel signs are marks, and a word cut at every mark falls apart into single letters.
+const UNIT = new RegExp(`(?=[\\p{L}\\p{N}])[${UNSPACED}]\\p{M}*|(?:(?![${UNSPACED}])[\\p{L}\\p{N}\\p{M}])+`, "gu");
+const IS_UNSPACED = new RegExp(`^[${UNSPACED}]`, "u");
+const RUN = RUN_WORDS * PER_WORD;
+function unitsOf(text) {
+    // NFKC: full-width letters and letters typed as letter plus accent compare equal to the ordinary ones.
+    const list = text.normalize("NFKC").toLowerCase().match(UNIT) ?? [];
+    const cost = list.map((unit) => (IS_UNSPACED.test(unit) ? 1 : PER_WORD));
+    return { list, cost, total: cost.reduce((sum, c) => sum + c, 0) };
+}
+/** Every shortest stretch of units that is worth eight words, each as one string. */
+function runsOf({ list, cost }) {
+    const runs = [];
+    let end = 0;
+    let sum = 0;
+    for (let start = 0; start < list.length; start++) {
+        while (end < list.length && sum < RUN)
+            sum += cost[end++];
+        if (sum < RUN)
+            break;
+        runs.push(list.slice(start, end).join(" "));
+        sum -= cost[start];
+    }
+    return runs;
+}
+let knownRuns; // the runs of every kept text; made again after a change
 function keepBodies(bodies) {
     if (!Array.isArray(bodies))
         return;
     for (const body of bodies) {
         if (typeof body !== "string" || body.trim() === "")
             continue;
+        const units = unitsOf(body);
+        const kept = units.total >= RUN ? { runs: runsOf(units) } : { runs: [], whole: units.total >= WHOLE_WORDS * PER_WORD ? ` ${units.list.join(" ")} ` : undefined };
         session.bodies.delete(body); // recalled again: it becomes the newest
-        session.bodies.set(body, wordsOf(body));
+        session.bodies.set(body, kept);
         if (session.bodies.size > MAX_BODIES)
             session.bodies.delete(session.bodies.keys().next().value);
+        knownRuns = undefined;
     }
 }
-/** True for a text of 40 characters or more of which four words in five are in one note recalled in this session. */
-function cameFromMemory(text) {
-    if (text.trim().length < GUARD_MIN_CHARS || session.bodies.size === 0)
+/**
+ * True when the texts, read one after another, hold a copy of a note recalled in this session. All free text of
+ * the new project note is passed in together, so a copy cannot hide in the tags or be cut up between them.
+ */
+function cameFromMemory(texts) {
+    if (session.bodies.size === 0)
         return false;
-    const words = wordsOf(text);
-    if (words.size === 0)
+    const units = unitsOf(texts.flat().filter((t) => typeof t === "string").join("\n"));
+    if (units.total < WHOLE_WORDS * PER_WORD)
         return false;
-    for (const theirs of session.bodies.values()) {
-        let shared = 0;
-        for (const word of words)
-            if (theirs.has(word))
-                shared++;
-        if (shared / words.size >= GUARD_OVERLAP)
+    knownRuns ??= new Set([...session.bodies.values()].flatMap((kept) => kept.runs));
+    if (runsOf(units).some((run) => knownRuns?.has(run)))
+        return true;
+    const all = ` ${units.list.join(" ")} `;
+    for (const kept of session.bodies.values())
+        if (kept.whole !== undefined && all.includes(kept.whole))
             return true;
-    }
     return false;
 }
 // ---------------------------------------------------------------------------------------------------------------
 // The two tools. Their result is the Editor's own text, passed on as it is: short plain lines, not JSON.
+// A call that did not work throws MemorySays: the same plain sentence, marked as a failure.
 async function recall(port, a) {
     const token = readToken(port);
     if (!token)
-        return NEEDS_EDITOR;
+        throw new MemorySays(NEEDS_EDITOR);
     const pinned = takePinned(port); // asked beside the search, shown before its text
     let data;
     try {
@@ -303,13 +387,13 @@ async function recall(port, a) {
     }
     catch (err) {
         void pinned.then((rules) => settlePinned(rules, false));
-        return err instanceof BridgeRefusal ? err.message : NEEDS_EDITOR;
+        throw new MemorySays(err instanceof BridgeRefusal ? err.message : err instanceof BridgeSilence ? NO_ANSWER : NEEDS_EDITOR);
     }
     const rules = await pinned;
     const reply = isObject(data) ? data : {};
     if (typeof reply.text !== "string") {
         settlePinned(rules, false);
-        return NO_ANSWER;
+        throw new MemorySays(NO_ANSWER);
     }
     if (typeof reply.chars === "number" && Number.isFinite(reply.chars) && reply.chars > 0)
         session.chars += reply.chars;
@@ -317,14 +401,17 @@ async function recall(port, a) {
     settlePinned(rules, true);
     return rules.length > 0 ? `Rules this user pinned:\n${rules.map((r) => `- ${r}`).join("\n")}\n\n${reply.text}` : reply.text;
 }
+const CHANGES_A_NOTE = new Set(["save", "update", "forget"]); // the other two actions, helped and wrong, only rate one
 async function remember(port, a) {
     const token = readToken(port);
     if (!token)
-        return NEEDS_EDITOR;
+        throw new MemorySays(NEEDS_EDITOR);
+    const action = a.action ?? "save";
+    const changes = CHANGES_A_NOTE.has(String(action));
     let data;
     try {
         data = await ask(port, token, "memory_remember", {
-            action: a.action ?? "save",
+            action,
             id: a.id,
             type: a.type,
             title: a.title,
@@ -340,12 +427,27 @@ async function remember(port, a) {
         });
     }
     catch (err) {
-        return err instanceof BridgeRefusal ? err.message : NEEDS_EDITOR;
+        if (err instanceof BridgeRefusal)
+            throw new MemorySays(err.message);
+        if (!(err instanceof BridgeSilence))
+            throw new MemorySays(NEEDS_EDITOR);
+        // The Editor got the request and no answer came back. The note may be saved: count it, so that lost answers
+        // cannot take the session past the number of notes the Editor allows.
+        if (changes)
+            session.writes++;
+        throw new MemorySays(UNSURE);
     }
     const reply = isObject(data) ? data : {};
     if (reply.wrote === true)
         session.writes++;
-    return typeof reply.text === "string" ? reply.text : NO_ANSWER;
+    if (typeof reply.text !== "string")
+        throw new MemorySays(NO_ANSWER);
+    // Did it work? The Editor's own word when it gives one; otherwise a save, an update or a removal that wrote
+    // nothing did not ("Similar notes exist ...", a refused note, a pinned note).
+    const worked = typeof reply.ok === "boolean" ? reply.ok : !changes || reply.wrote === true;
+    if (!worked)
+        throw new MemorySays(reply.text);
+    return reply.text;
 }
 const NOTE_TYPES = ["style", "workflow", "mistake", "technique", "note"];
 // Every character below is sent to the AI in every session: the two entries together may take at most 2,000
@@ -363,7 +465,7 @@ const recallTool = {
         type: z.enum(NOTE_TYPES).optional(),
         limit: z.number().int().min(1).max(8).optional(),
     },
-    run: recall,
+    run: (port, a) => inTurn(() => recall(port, a)),
 };
 const rememberTool = {
     name: "agen_remember",
@@ -383,7 +485,7 @@ const rememberTool = {
         source: z.enum(["user", "agent"]).optional().describe("user: they said it. agent: your conclusion."),
         force: z.boolean().optional(),
     },
-    run: remember,
+    run: (port, a) => inTurn(() => remember(port, a)),
 };
 function wrap(tools, name, around) {
     const tool = tools.find((t) => t.name === name);
@@ -404,7 +506,7 @@ export function addUserMemory(tools) {
     wrap(tools, "agen_read_console", hinted);
     wrap(tools, "agen_get_project_info", (run) => async (port, args) => withPinned(port, run(port, args)));
     wrap(tools, "agen_memory_append", (run) => async (port, args) => {
-        if (cameFromMemory(String(args.text ?? "")))
+        if (cameFromMemory([args.text, args.tags, args.scope]))
             throw new Error(KEEP_OUT);
         return run(port, args);
     });

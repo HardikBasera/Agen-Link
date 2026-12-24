@@ -28,7 +28,9 @@ before(() => {
 after(async () => {
   // Wait for the helpers to be gone, or Windows refuses to delete the folder they were started from.
   for (const c of started) {
-    if (c.exitCode === null) { c.kill(); await new Promise((r) => c.once('exit', r)); }
+    // A helper that a test already stopped has no exit code, only a signal: waiting for it again would never end,
+    // and every run would leave its copy of Helpers~ in the temp folder.
+    if (c.exitCode === null && c.signalCode === null) { c.kill(); await new Promise((r) => c.once('exit', r)); }
   }
   if (sandbox) fs.rmSync(sandbox, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
 });
@@ -48,7 +50,12 @@ test('the MCP server answers initialize and lists every tool declared in the sou
 
   const child = spawn(process.execPath, [path.join(helpers, 'mcp-server', 'index.cjs')], {
     cwd: os.tmpdir(), // not the sandbox, so no process keeps the folder locked
-    env: { SystemRoot: process.env.SystemRoot, AGEN_LINK_PORT: '1', AGEN_LINK_PROJECT_ROOT: sandbox },
+    // The two folders are named, or the server would read the personal-memory switches of whoever runs this test
+    // and list two tools fewer on a PC where that memory is switched off.
+    env: {
+      SystemRoot: process.env.SystemRoot, AGEN_LINK_PORT: '1', AGEN_LINK_PROJECT_ROOT: sandbox,
+      AGEN_LINK_USER_DIR: path.join(sandbox, 'user'), AGEN_LINK_LOCAL_DIR: path.join(sandbox, 'local'),
+    },
   });
   started.push(child);
   let stderr = '';

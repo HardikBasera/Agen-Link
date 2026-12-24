@@ -4,6 +4,9 @@ import { projectRoot } from "./memory.js";
 /** The Editor answered, and its answer was a refusal. Every other failure means that no answer came at all. */
 export class BridgeRefusal extends Error {
 }
+/** The request reached the Editor and no answer came back (too slow, or the connection ended): it may have been carried out. */
+export class BridgeSilence extends Error {
+}
 const CONNECT_BUDGET_MS = 10000;
 const CONNECT_BACKOFFS_MS = [250, 500, 1000, 2000];
 /**
@@ -73,7 +76,7 @@ export function agenLinkRequest(port, command, params = {}, timeoutMs = 15000, o
             fn();
         };
         const timer = setTimeout(() => {
-            finish(() => reject(new Error(`Agen-Link timed out after ${timeoutMs}ms on 127.0.0.1:${port}. The Unity Editor most likely ` +
+            finish(() => reject(new BridgeSilence(`Agen-Link timed out after ${timeoutMs}ms on 127.0.0.1:${port}. The Unity Editor most likely ` +
                 `parked its main thread because its window is unfocused or has been idle — a backgrounded ` +
                 `Editor stops processing until it regains focus. Click the Unity Editor window once to wake ` +
                 `it, then retry. (If you just edited scripts it may instead be mid-recompile — retry shortly.)`)));
@@ -98,11 +101,11 @@ export function agenLinkRequest(port, command, params = {}, timeoutMs = 15000, o
                 finish(() => reject(new BridgeRefusal(resp.error ?? "Agen-Link returned an error")));
         });
         socket.on("error", (err) => {
-            finish(() => reject(new Error(`Lost the Agen-Link connection on 127.0.0.1:${port} (${err.message}). ` +
+            finish(() => reject(new BridgeSilence(`Lost the Agen-Link connection on 127.0.0.1:${port} (${err.message}). ` +
                 `Open your Unity project and the Agen-Link window, then try again.`)));
         });
         socket.on("close", () => {
-            finish(() => reject(new Error("Agen-Link closed the connection before responding — this usually means the Editor is doing a " +
+            finish(() => reject(new BridgeSilence("Agen-Link closed the connection before responding — this usually means the Editor is doing a " +
                 "domain reload (a recompile after a script change). The bridge restarts within a few seconds; " +
                 "call the tool again — do not switch to another approach.")));
         });

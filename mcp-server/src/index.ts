@@ -2,7 +2,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { tools } from "./tools.js";
-import { memoryInstructions } from "./userMemory.js";
+import { memoryInstructions, MemorySays } from "./userMemory.js";
 
 const PORT = Number.parseInt(process.env.AGEN_LINK_PORT ?? "6577", 10);
 
@@ -24,10 +24,9 @@ for (const tool of tools) {
       // A tool that answers in plain text (the personal memory) is passed on as it is, not as a quoted JSON string.
       return { content: [{ type: "text" as const, text: typeof data === "string" ? data : JSON.stringify(data, null, 2) }] };
     } catch (err) {
-      return {
-        content: [{ type: "text" as const, text: `Error: ${(err as Error).message}` }],
-        isError: true,
-      };
+      // The memory's own sentences ("Similar notes exist ...") are written for the AI and stay as they are.
+      const text = err instanceof MemorySays ? err.message : `Error: ${(err as Error).message}`;
+      return { content: [{ type: "text" as const, text }], isError: true };
     }
   });
 }

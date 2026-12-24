@@ -49,6 +49,39 @@ test('the personal memory tools go ahead without a card and say what they do', (
   assert.notEqual(recall.key, remember.key, 'looking and saving are two different steps in the chat');
 });
 
+test('the memory step says what was asked for: saving, removing or rating a note', () => {
+  const said = (input) => { const d = labels.describe(mcp('agen_remember'), input); return [d.text(1, false), d.text(1, true)]; };
+  const saving = ['Saving to your memory', 'Saved to your memory'];
+  assert.deepEqual(said({ title: 'Use the new Input System' }), saving, 'no action named means save');
+  assert.deepEqual(said({ action: 'save' }), saving);
+  assert.deepEqual(said({ action: 'update', id: 'k7m2q9x4bt' }), saving);
+  assert.deepEqual(said({ action: 'forget', id: 'k7m2q9x4bt' }), ['Removing a note from your memory', 'Removed a note from your memory']);
+  for (const action of ['helped', 'wrong']) assert.deepEqual(said({ action, id: 'k7m2q9x4bt' }), ['Rating a note in your memory', 'Rated a note in your memory'], action);
+  assert.deepEqual(said({ action: 'constructor' }), saving, 'an odd action does no harm');
+  const key = (action) => labels.describe(mcp('agen_remember'), { action }).key;
+  assert.notEqual(key('save'), key('forget'), 'saving and removing never merge into one line');
+});
+
+test('a memory step that did not work is shown as failed, never as saved', () => {
+  const { ChatSession } = require('../chat/session');
+  const steps = (results) => {
+    const items = [];
+    const chat = new ChatSession({ cwd }, (e) => { if (e.t === 'item' && !items.includes(e.item)) items.push(e.item); });
+    results.forEach((r, i) => {
+      chat.onAssistant([{ type: 'tool_use', id: 't' + i, name: mcp('agen_remember'), input: r.input }]);
+      chat.onResults([{ type: 'tool_result', tool_use_id: 't' + i, is_error: r.failed, content: r.text }]);
+    });
+    return items.filter((x) => x.kind === 'step').map((x) => [x.label, x.status]);
+  };
+  // The server marks the result as an error when nothing was saved; Unity then adds "(didn't work)" to the label.
+  assert.deepEqual(steps([{ input: { title: 'A note' }, failed: true, text: 'Similar notes exist: [k7m2q9x4bt] A note.' }]), [['Saved to your memory', 'fail']]);
+  assert.deepEqual(steps([{ input: { title: 'A note' }, failed: false, text: 'Saved [k7m2q9x4bt].' }]), [['Saved to your memory', 'ok']]);
+  assert.deepEqual(steps([
+    { input: { action: 'forget', id: 'k7m2q9x4bt' }, failed: true, text: 'Pinned notes are changed only by the user.' },
+    { input: { action: 'helped', id: 'p3n8w2c5vd' }, failed: false, text: 'Counted: [p3n8w2c5vd] helped.' },
+  ]), [['Removed a note from your memory', 'fail'], ['Rated a note in your memory', 'ok']]);
+});
+
 test('project notes keep their own wording beside the personal memory', () => {
   for (const t of ['agen_memory_search', 'agen_memory_list', 'agen_memory_append']) {
     assert.equal(labels.describe(mcp(t), {}).text(1, true), 'Checked project notes', t);

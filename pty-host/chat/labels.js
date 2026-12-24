@@ -10,7 +10,6 @@ const MINE = {
   agen_ping: fixed('Checking the connection', 'Checked the connection'),
   agen_get_project_info: fixed('Looking at your project', 'Looked at your project'),
   agen_recall: fixed('Checking your memory', 'Checked your memory'),
-  agen_remember: fixed('Saving to your memory', 'Saved to your memory'),
   agen_read_console: fixed('Reading the Console', 'Read the Console'),
   agen_get_compile_errors: fixed('Checking that it compiles', 'Checked that it compiles'),
   agen_refresh_assets: fixed('Loading the changes into Unity', 'Loaded the changes into Unity'),
@@ -48,6 +47,12 @@ const BY_ACTION = {
     create_material: ['Creating', 'Created', 'a material', 'materials'], create_prefab: ['Creating', 'Created', 'a prefab', 'prefabs'],
     move: ['Moving', 'Moved', 'a file', 'files'], copy: ['Copying', 'Copied', 'a file', 'files'],
     delete: ['Deleting', 'Deleted', 'a file', 'files'], other: ['Changing', 'Changed', 'a file', 'files'],
+  },
+  // The user's private memory. A step that did not work is marked by the server, so "Saved" is never shown for a note that was not kept.
+  agen_remember: {
+    forget: ['Removing a note from your memory', 'Removed a note from your memory'],
+    helped: ['Rating a note in your memory', 'Rated a note in your memory'], wrong: ['Rating a note in your memory', 'Rated a note in your memory'],
+    other: ['Saving to your memory', 'Saved to your memory'], // save (also when no action is named) and update
   },
 };
 const GROUPS = [

@@ -36745,6 +36745,8 @@ var memoryTools = [
 // src/agenLinkClient.ts
 var BridgeRefusal = class extends Error {
 };
+var BridgeSilence = class extends Error {
+};
 var CONNECT_BUDGET_MS = 1e4;
 var CONNECT_BACKOFFS_MS = [250, 500, 1e3, 2e3];
 function connectWithRetry(port, budgetMs = CONNECT_BUDGET_MS) {
@@ -36801,7 +36803,7 @@ function agenLinkRequest(port, command, params = {}, timeoutMs = 15e3, options =
       const timer = setTimeout(() => {
         finish(
           () => reject(
-            new Error(
+            new BridgeSilence(
               `Agen-Link timed out after ${timeoutMs}ms on 127.0.0.1:${port}. The Unity Editor most likely parked its main thread because its window is unfocused or has been idle \u2014 a backgrounded Editor stops processing until it regains focus. Click the Unity Editor window once to wake it, then retry. (If you just edited scripts it may instead be mid-recompile \u2014 retry shortly.)`
             )
           )
@@ -36825,7 +36827,7 @@ function agenLinkRequest(port, command, params = {}, timeoutMs = 15e3, options =
       socket.on("error", (err) => {
         finish(
           () => reject(
-            new Error(
+            new BridgeSilence(
               `Lost the Agen-Link connection on 127.0.0.1:${port} (${err.message}). Open your Unity project and the Agen-Link window, then try again.`
             )
           )
@@ -36834,7 +36836,7 @@ function agenLinkRequest(port, command, params = {}, timeoutMs = 15e3, options =
       socket.on("close", () => {
         finish(
           () => reject(
-            new Error(
+            new BridgeSilence(
               "Agen-Link closed the connection before responding \u2014 this usually means the Editor is doing a domain reload (a recompile after a script change). The bridge restarts within a few seconds; call the tool again \u2014 do not switch to another approach."
             )
           )
@@ -36854,9 +36856,13 @@ var MEMORY_INSTRUCTIONS = "This user has a private game-dev memory. Before you s
 var MEMORY_INSTRUCTIONS_USE = "This user has a private game-dev memory. Before you start a task, and when an error repeats, call agen_recall with a few words about it. Never copy memory notes into project files.";
 var NEEDS_EDITOR = "The memory needs the Unity Editor with Agen-Link open. Try again in a moment.";
 var NO_ANSWER = "The memory gave no answer. Try again in a moment.";
+var UNSURE = "The memory did not answer. The change may have been made anyway: check with agen_recall before you send it again.";
 var KEEP_OUT = "That text comes from the user's private memory. It stays out of project notes.";
+var MemorySays = class extends Error {
+};
 var TOOL_TIMEOUT_MS = 8e3;
 var QUICK_MS = 1500;
+var PAUSE_MS = 3e4;
 var MAX_HINTS_PER_RESULT = 2;
 var MAX_HINTS_PER_SESSION = 6;
 var MAX_HINT_CHARS = 300;
@@ -36865,8 +36871,9 @@ var MAX_ERROR_CHARS = 500;
 var MAX_PINNED = 5;
 var MAX_RULE_CHARS = 200;
 var MAX_BODIES = 50;
-var GUARD_MIN_CHARS = 40;
-var GUARD_OVERLAP = 0.8;
+var RUN_WORDS = 8;
+var WHOLE_WORDS = 5;
+var PER_WORD = 3;
 var isObject2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var localDir = () => process.env.AGEN_LINK_LOCAL_DIR || (process.env.LOCALAPPDATA ? (0, import_node_path2.join)(process.env.LOCALAPPDATA, "AgenLink") : (0, import_node_path2.join)((0, import_node_os.homedir)(), "AppData", "Local", "AgenLink"));
 var userDir = () => process.env.AGEN_LINK_USER_DIR || (process.env.APPDATA ? (0, import_node_path2.join)(process.env.APPDATA, "AgenLink") : (0, import_node_path2.join)((0, import_node_os.homedir)(), "AppData", "Roaming", "AgenLink"));
@@ -36905,17 +36912,28 @@ var session = {
   hinted: /* @__PURE__ */ new Set(),
   // ids of the notes already hinted at
   bodies: /* @__PURE__ */ new Map()
-  // the last full notes recalled, with their words, for the project-notes guard
+  // the last full notes recalled, as the project-notes guard needs them
 };
 var sessionId = () => session.id ||= (0, import_node_crypto3.randomBytes)(8).toString("hex");
 function readToken(port) {
   try {
-    const token = (0, import_node_fs2.readFileSync)((0, import_node_path2.join)(localDir(), "bridge", `port-${port}.token`), "utf8").trim();
+    const token = (0, import_node_fs2.readFileSync)((0, import_node_path2.join)(localDir(), "bridge", `port-${port}.token`), "utf8").split("\n")[0].trim();
     return token.length <= 512 ? token : "";
   } catch {
     return "";
   }
 }
+var turn = Promise.resolve();
+function inTurn(work) {
+  const mine = turn.then(work, work);
+  turn = mine.catch(() => void 0);
+  return mine;
+}
+function makePause(now = Date.now) {
+  let until = 0;
+  return { on: () => now() < until, start: () => void (until = now() + PAUSE_MS) };
+}
+var pause = makePause();
 function ask(port, token, command, params, quick = false) {
   return agenLinkRequest(port, command, params, quick ? QUICK_MS : TOOL_TIMEOUT_MS, {
     top: { token },
@@ -36930,9 +36948,13 @@ function quietly(port, command, params) {
       done(value);
     };
     try {
+      if (pause.on()) return finish(void 0);
       const token = readToken(port);
       if (!token) return finish(void 0);
-      timer = setTimeout(() => finish(void 0), QUICK_MS);
+      timer = setTimeout(() => {
+        pause.start();
+        finish(void 0);
+      }, QUICK_MS);
       ask(port, token, command, params, true).then(
         (data) => finish(data ?? null),
         () => finish(void 0)
@@ -36987,7 +37009,9 @@ function errorTexts(result) {
   for (const row of rows) {
     if (!isObject2(row) || typeof row.message !== "string" || !ERROR_TYPES.has(String(row.type))) continue;
     const text = row.message.slice(0, MAX_ERROR_CHARS);
-    if (text.trim() !== "") texts.add(text);
+    if (text.trim() === "") continue;
+    if (!fromCompiler) texts.delete(text);
+    texts.add(text);
   }
   return fromCompiler ? [...texts].slice(0, MAX_ERROR_TEXTS) : [...texts].slice(-MAX_ERROR_TEXTS);
 }
@@ -37017,30 +37041,53 @@ async function withHints(port, result) {
     return result;
   }
 }
-var wordsOf = (text) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+var UNSPACED = "\\p{scx=Han}\\p{scx=Hiragana}\\p{scx=Katakana}\\p{scx=Thai}\\p{scx=Lao}\\p{scx=Khmer}\\p{scx=Myanmar}";
+var UNIT = new RegExp(`(?=[\\p{L}\\p{N}])[${UNSPACED}]\\p{M}*|(?:(?![${UNSPACED}])[\\p{L}\\p{N}\\p{M}])+`, "gu");
+var IS_UNSPACED = new RegExp(`^[${UNSPACED}]`, "u");
+var RUN = RUN_WORDS * PER_WORD;
+function unitsOf(text) {
+  const list = text.normalize("NFKC").toLowerCase().match(UNIT) ?? [];
+  const cost = list.map((unit) => IS_UNSPACED.test(unit) ? 1 : PER_WORD);
+  return { list, cost, total: cost.reduce((sum, c) => sum + c, 0) };
+}
+function runsOf({ list, cost }) {
+  const runs = [];
+  let end = 0;
+  let sum = 0;
+  for (let start = 0; start < list.length; start++) {
+    while (end < list.length && sum < RUN) sum += cost[end++];
+    if (sum < RUN) break;
+    runs.push(list.slice(start, end).join(" "));
+    sum -= cost[start];
+  }
+  return runs;
+}
+var knownRuns;
 function keepBodies(bodies) {
   if (!Array.isArray(bodies)) return;
   for (const body of bodies) {
     if (typeof body !== "string" || body.trim() === "") continue;
+    const units = unitsOf(body);
+    const kept = units.total >= RUN ? { runs: runsOf(units) } : { runs: [], whole: units.total >= WHOLE_WORDS * PER_WORD ? ` ${units.list.join(" ")} ` : void 0 };
     session.bodies.delete(body);
-    session.bodies.set(body, wordsOf(body));
+    session.bodies.set(body, kept);
     if (session.bodies.size > MAX_BODIES) session.bodies.delete(session.bodies.keys().next().value);
+    knownRuns = void 0;
   }
 }
-function cameFromMemory(text) {
-  if (text.trim().length < GUARD_MIN_CHARS || session.bodies.size === 0) return false;
-  const words = wordsOf(text);
-  if (words.size === 0) return false;
-  for (const theirs of session.bodies.values()) {
-    let shared = 0;
-    for (const word of words) if (theirs.has(word)) shared++;
-    if (shared / words.size >= GUARD_OVERLAP) return true;
-  }
+function cameFromMemory(texts) {
+  if (session.bodies.size === 0) return false;
+  const units = unitsOf(texts.flat().filter((t) => typeof t === "string").join("\n"));
+  if (units.total < WHOLE_WORDS * PER_WORD) return false;
+  knownRuns ??= new Set([...session.bodies.values()].flatMap((kept) => kept.runs));
+  if (runsOf(units).some((run) => knownRuns?.has(run))) return true;
+  const all = ` ${units.list.join(" ")} `;
+  for (const kept of session.bodies.values()) if (kept.whole !== void 0 && all.includes(kept.whole)) return true;
   return false;
 }
 async function recall(port, a) {
   const token = readToken(port);
-  if (!token) return NEEDS_EDITOR;
+  if (!token) throw new MemorySays(NEEDS_EDITOR);
   const pinned = takePinned(port);
   let data;
   try {
@@ -37056,13 +37103,13 @@ async function recall(port, a) {
     });
   } catch (err) {
     void pinned.then((rules2) => settlePinned(rules2, false));
-    return err instanceof BridgeRefusal ? err.message : NEEDS_EDITOR;
+    throw new MemorySays(err instanceof BridgeRefusal ? err.message : err instanceof BridgeSilence ? NO_ANSWER : NEEDS_EDITOR);
   }
   const rules = await pinned;
   const reply = isObject2(data) ? data : {};
   if (typeof reply.text !== "string") {
     settlePinned(rules, false);
-    return NO_ANSWER;
+    throw new MemorySays(NO_ANSWER);
   }
   if (typeof reply.chars === "number" && Number.isFinite(reply.chars) && reply.chars > 0) session.chars += reply.chars;
   keepBodies(reply.bodies);
@@ -37072,13 +37119,16 @@ ${rules.map((r) => `- ${r}`).join("\n")}
 
 ${reply.text}` : reply.text;
 }
+var CHANGES_A_NOTE = /* @__PURE__ */ new Set(["save", "update", "forget"]);
 async function remember(port, a) {
   const token = readToken(port);
-  if (!token) return NEEDS_EDITOR;
+  if (!token) throw new MemorySays(NEEDS_EDITOR);
+  const action = a.action ?? "save";
+  const changes = CHANGES_A_NOTE.has(String(action));
   let data;
   try {
     data = await ask(port, token, "memory_remember", {
-      action: a.action ?? "save",
+      action,
       id: a.id,
       type: a.type,
       title: a.title,
@@ -37093,11 +37143,17 @@ async function remember(port, a) {
       sessionWrites: session.writes
     });
   } catch (err) {
-    return err instanceof BridgeRefusal ? err.message : NEEDS_EDITOR;
+    if (err instanceof BridgeRefusal) throw new MemorySays(err.message);
+    if (!(err instanceof BridgeSilence)) throw new MemorySays(NEEDS_EDITOR);
+    if (changes) session.writes++;
+    throw new MemorySays(UNSURE);
   }
   const reply = isObject2(data) ? data : {};
   if (reply.wrote === true) session.writes++;
-  return typeof reply.text === "string" ? reply.text : NO_ANSWER;
+  if (typeof reply.text !== "string") throw new MemorySays(NO_ANSWER);
+  const worked = typeof reply.ok === "boolean" ? reply.ok : !changes || reply.wrote === true;
+  if (!worked) throw new MemorySays(reply.text);
+  return reply.text;
 }
 var NOTE_TYPES = ["style", "workflow", "mistake", "technique", "note"];
 var recallTool = {
@@ -37109,7 +37165,7 @@ var recallTool = {
     type: external_exports.enum(NOTE_TYPES).optional(),
     limit: external_exports.number().int().min(1).max(8).optional()
   },
-  run: recall
+  run: (port, a) => inTurn(() => recall(port, a))
 };
 var rememberTool = {
   name: "agen_remember",
@@ -37127,7 +37183,7 @@ var rememberTool = {
     source: external_exports.enum(["user", "agent"]).optional().describe("user: they said it. agent: your conclusion."),
     force: external_exports.boolean().optional()
   },
-  run: remember
+  run: (port, a) => inTurn(() => remember(port, a))
 };
 function wrap(tools2, name, around) {
   const tool = tools2.find((t) => t.name === name);
@@ -37141,7 +37197,7 @@ function addUserMemory(tools2) {
   wrap(tools2, "agen_read_console", hinted);
   wrap(tools2, "agen_get_project_info", (run) => async (port, args) => withPinned(port, run(port, args)));
   wrap(tools2, "agen_memory_append", (run) => async (port, args) => {
-    if (cameFromMemory(String(args.text ?? ""))) throw new Error(KEEP_OUT);
+    if (cameFromMemory([args.text, args.tags, args.scope])) throw new Error(KEEP_OUT);
     return run(port, args);
   });
   tools2.push(recallTool);
@@ -37533,10 +37589,8 @@ for (const tool of tools) {
       const data = await tool.run(PORT, args ?? {});
       return { content: [{ type: "text", text: typeof data === "string" ? data : JSON.stringify(data, null, 2) }] };
     } catch (err) {
-      return {
-        content: [{ type: "text", text: `Error: ${err.message}` }],
-        isError: true
-      };
+      const text = err instanceof MemorySays ? err.message : `Error: ${err.message}`;
+      return { content: [{ type: "text", text }], isError: true };
     }
   });
 }

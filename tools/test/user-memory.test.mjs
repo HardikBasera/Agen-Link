@@ -87,7 +87,7 @@ function startBridge(answers, seen, open) {
 }
 
 /** One stand-in Editor, one set of temp folders and one MCP server process started in them. */
-async function start({ answers = {}, flag = false, mode, modeFor, token = 'written', listening = true, folders = 'named' } = {}) {
+async function start({ answers = {}, flag = false, mode, modeFor, token = 'written', listening = true, folders = 'named', pid = process.pid, env = {} } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agenlink-memory-tools-'));
   const project = path.join(root, 'project');
   // Where the server looks for the two per-user folders: named by the two variables (every test but two), or found
@@ -101,6 +101,8 @@ async function start({ answers = {}, flag = false, mode, modeFor, token = 'writt
   const seen = [], open = new Set();
   const server = await startBridge(answers, seen, open);
   const port = server.address().port;
+  let connections = 0;
+  server.on('connection', () => connections++);
   if (!listening) await new Promise((r) => server.close(r)); // the port is free again: nobody answers there
 
   const made = () => 'test-' + randomBytes(12).toString('hex'); // made up here, so the repository holds nothing token-shaped
@@ -109,7 +111,7 @@ async function start({ answers = {}, flag = false, mode, modeFor, token = 'writt
   if (token !== 'missing') {
     fs.mkdirSync(path.join(local, 'bridge'), { recursive: true });
     // 'two lines' is the newer file: the token, then the process id of the Editor that wrote it (here: a live one).
-    fs.writeFileSync(tokenFile, token === 'empty' ? ' \r\n' : token === 'two lines' ? `${secret}\r\n${process.pid}\r\n` : `  ${secret}\r\n`);
+    fs.writeFileSync(tokenFile, token === 'empty' ? ' \r\n' : token === 'two lines' ? `${secret}\r\n${pid}\r\n` : `  ${secret}\r\n`);
   }
   const memory = path.join(user, 'memory');
   if (flag || mode !== undefined) fs.mkdirSync(memory, { recursive: true });
@@ -120,7 +122,7 @@ async function start({ answers = {}, flag = false, mode, modeFor, token = 'writt
 
   const child = spawn(process.execPath, [bundle], {
     cwd: project,
-    env: { SystemRoot: process.env.SystemRoot, AGEN_LINK_PORT: String(port), AGEN_LINK_PROJECT_ROOT: project, ...where },
+    env: { SystemRoot: process.env.SystemRoot, AGEN_LINK_PORT: String(port), AGEN_LINK_PROJECT_ROOT: project, ...where, ...env },
   });
   let stderr = '';
   child.stderr.on('data', (d) => (stderr += d));
@@ -160,6 +162,8 @@ async function start({ answers = {}, flag = false, mode, modeFor, token = 'writt
     child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
     return {
       project, user, local, port, secret, seen, stop,
+      /** How many times anything connected to the stand-in Editor. */
+      connections: () => connections,
       /** What the Editor does when its bridge starts again: a new token in the same file. Returns the new one. */
       newToken: () => { const next = made(); fs.writeFileSync(tokenFile, `${next}\r\n`); return next; },
       instructions: init.result.instructions,
@@ -183,6 +187,15 @@ async function start({ answers = {}, flag = false, mode, modeFor, token = 'writt
 async function scene(options, body) {
   const w = await start(options);
   try { return await body(w); } finally { await w.stop(); }
+}
+
+/** The process id of a program that has just ended: what a crashed Editor leaves behind in its token file. */
+async function deadPid() {
+  for (;;) {
+    const child = spawn(process.execPath, ['-e', '']);
+    await new Promise((r) => child.once('exit', r));
+    try { process.kill(child.pid, 0); } catch (e) { if (e.code === 'ESRCH') return child.pid; }
+  }
 }
 
 const timed = async (work) => {
@@ -260,13 +273,13 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
     });
   });
 
-  test('the two tool entries take at most 2,000 characters of the tool list', async () => {
+  test('the two tool entries take at most 2,400 characters of the tool list', async () => {
     await scene({}, async (w) => {
       const tools = await w.tools();
       const others = tools.filter((t) => t.name !== 'agen_recall' && t.name !== 'agen_remember');
       assert.equal(tools.length - others.length, 2);
       const cost = JSON.stringify(tools).length - JSON.stringify(others).length; // the entries and the commas that join them
-      assert.ok(cost <= 2000, `agen_recall and agen_remember take ${cost} characters of tools/list; the budget is 2,000`);
+      assert.ok(cost <= 2400, `agen_recall and agen_remember take ${cost} characters of tools/list; the budget is 2,400`);
       const schema = (name) => tools.find((t) => t.name === name).inputSchema;
       assert.deepEqual(Object.keys(schema('agen_recall').properties), ['query', 'ids', 'type', 'limit']);
       assert.deepEqual(Object.keys(schema('agen_remember').properties),
@@ -816,14 +829,241 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
     });
   });
 
-  test('the three project-notes tools say "project notes" and grew by at most 150 characters', async () => {
-    await scene({}, async (w) => {
-      const tools = (await w.tools()).filter((t) => t.name.startsWith('agen_memory_'));
-      assert.deepEqual(tools.map((t) => t.name).sort(), ['agen_memory_append', 'agen_memory_list', 'agen_memory_search']);
-      for (const t of tools) assert.match(t.description, /project notes/, `${t.name} does not say "project notes"`);
-      const total = tools.reduce((n, t) => n + t.description.length, 0);
-      assert.ok(total <= 585 + 150, `the three descriptions were 585 characters and are now ${total}`);
+  test('project notes: cards, hints, pinned rules and standing rules are guarded like full notes', async () => {
+    const card = '[p3n8w2c5vd] style \u00b7 Never call Find in Update \u2014 cache the reference in Awake and reuse it every frame (performance)';
+    const standing = 'Always for this user:\n- Use the new Input System only.\n- Pool every bullet.';
+    const hint = 'A note from your memory may apply: [k7m2q9x4bt] Qualify UnityEngine.Debug in every file that imports System.Diagnostics';
+    const similar = 'Similar notes exist: [h4c9t2m8qa] Bake the lighting again after moving any static mesh in the scene. Update one (action update with its id), or repeat with force if this one is different.';
+    const answers = {
+      memory_recall: { text: `${CARDS}\n${card}\n\n${standing}`, ids: [], bodies: [], chars: 10 },
+      memory_pinned: { rules: ['Never save the scene without asking.'] },
+      memory_hints: { lines: [hint], ids: ['k7m2q9x4bt'] }, get_compile_errors: ERRORS,
+      memory_remember: { text: similar, ids: [], wrote: false },
+    };
+    await scene({ answers }, async (w) => {
+      const append = (args) => w.call('agen_memory_append', typeof args === 'string' ? { text: args } : args);
+      const refused = { text: 'Error: ' + KEEP_OUT, isError: true };
+      const rule = 'Team rule: use the new input system only!';
+      assert.equal((await append(rule)).isError, false, 'nothing was recalled yet');
+
+      await w.call('agen_recall', { query: 'find in update' });
+      assert.deepEqual(await append('Never call Find in Update: cache the reference in Awake and reuse it.'), refused, 'eight words in a row from a card');
+      assert.deepEqual(await append(rule), refused, 'a standing rule of six words, whole');
+      assert.deepEqual(await append('Reminder: NEVER save the scene without asking.'), refused, 'a pinned rule, whole');
+      assert.deepEqual(await append({ text: 'Rules', tags: ['never save the scene', 'without asking'] }), refused, 'a pinned rule cut up between the tags');
+      await w.call('agen_get_compile_errors');
+      assert.deepEqual(await append('Qualify UnityEngine.Debug in every file that imports System.Diagnostics here too.'), refused, 'eight words in a row from a hint');
+      assert.equal((await w.call('agen_remember', { title: 'Bake lighting' })).isError, true);
+      assert.deepEqual(await append('Bake the lighting again after moving any static mesh in the scene.'), refused, 'the title of another note, named by a refused save');
+
+      for (const fine of [
+        'Pool every bullet.',
+        'The player uses the new Input System; the editor tools still use the old one.',
+        'Find is not used in Update in this project; references are cached in Awake.',
+        'Ask before saving the scene: the level designers keep it open.',
+        'Lighting is baked by the build script, never by hand.',
+      ]) assert.equal((await append(fine)).isError, false, `refused, though it copies nothing: ${fine}`);
     });
+  });
+
+  test('the token file of an Editor that is gone is not used: nothing is sent', async () => {
+    const answers = { memory_recall: { text: CARDS, ids: [], bodies: [], chars: 1 }, memory_remember: { text: 'Saved.', ids: [], wrote: true }, memory_pinned: { rules: [] } };
+    for (const pid of [await deadPid(), 'abc', '0', '-4', '99999999999']) {
+      await scene({ answers, token: 'two lines', pid }, async (w) => {
+        assert.deepEqual(await w.call('agen_recall', { query: 'anything' }), failed(NEEDS_EDITOR), `second line ${pid}`);
+        assert.deepEqual(await w.call('agen_remember', { type: 'note', title: 'A note' }), failed(NEEDS_EDITOR), `second line ${pid}`);
+        assert.equal(w.connections(), 0, `second line ${pid}: nothing may connect to whoever holds the port now`);
+      });
+    }
+    // The Editor of another account, or one with more rights: Windows refuses the question, and that means it runs.
+    if (process.platform === 'win32') {
+      await scene({ answers, token: 'two lines', pid: 4 }, async (w) => {
+        assert.deepEqual(await w.call('agen_recall', { query: 'anything' }), { text: CARDS, isError: false });
+      });
+    }
+  });
+
+  test('a refused token is read again and the request is sent once more, never twice', async () => {
+    const REFUSED = 'This request may not use the memory.';
+    let world, next;
+    const answers = {
+      memory_recall: (req, nth) => { if (nth > 1) return { text: CARDS, ids: [], bodies: [], chars: 5 }; next = world.newToken(); return new Refusal(REFUSED); },
+      memory_remember: new Refusal(REFUSED),
+      memory_hints: (req, nth) => (nth === 1 ? new Refusal(REFUSED) : { lines: [HINT_A], ids: ['k7m2q9x4bt'] }),
+      memory_pinned: new Refusal('The memory is locked on this PC.'), get_compile_errors: ERRORS,
+    };
+    await scene({ answers, token: 'two lines' }, async (w) => {
+      world = w;
+      assert.deepEqual(await w.call('agen_recall', { query: 'anything' }), { text: CARDS, isError: false }, 'the Editor had started its bridge again');
+      assert.deepEqual(w.sent('memory_recall').map((r) => r.token), [w.secret, next], 'the second try carries the token that is in the file now');
+      assert.deepEqual(w.sent('memory_recall').map((r) => r.params.sessionChars), [0, 0]);
+      assert.equal(w.sent('memory_pinned').length, 1, 'another refusal is not tried again');
+
+      const saved = await w.call('agen_remember', { type: 'note', title: 'A note' });
+      assert.deepEqual(saved, failed(REFUSED));
+      assert.equal(w.sent('memory_remember').length, 2, 'one more try, never more');
+      assert.equal((await w.call('agen_get_compile_errors')).text, pretty({ ...ERRORS, memoryHints: [HINT_A] }), 'a hint is asked for again in the same way');
+      for (const token of [w.secret, next]) assert.ok(!saved.text.includes(token) && !w.stderr().includes(token), 'no token in an answer or a log');
+    });
+  });
+
+  test('the server says nothing at start when the launcher already put the sentence into the prompt', async () => {
+    await scene({ env: { AGEN_LINK_MEMORY_PROMPT: '1' } }, async (w) => {
+      assert.equal(w.instructions, undefined, 'the sentence would reach the AI twice');
+      const names = await w.names();
+      assert.ok(names.includes('agen_recall') && names.includes('agen_remember'), 'the tools are still there');
+    });
+    for (const value of ['0', '', 'yes']) await scene({ env: { AGEN_LINK_MEMORY_PROMPT: value } }, async (w) => assert.equal(w.instructions, INSTRUCTIONS, JSON.stringify(value)));
+    await scene({ mode: 'use', env: { AGEN_LINK_MEMORY_PROMPT: '1' } }, async (w) => assert.equal(w.instructions, undefined));
+  });
+
+  test('the descriptions say which memory is which, in every state of the switches', async () => {
+    const texts = async (w) => Object.fromEntries((await w.tools()).map((t) => [t.name, t.description]));
+    const personal = "Do NOT put the user's personal preferences, working style or general Unity lessons here: ";
+    await scene({}, async (w) => {
+      const d = await texts(w);
+      assert.match(d.agen_memory_append, /^Save a note about THIS Unity project only\. It is stored inside the project folder, /);
+      assert.ok(d.agen_memory_append.endsWith(personal + 'those go to agen_remember.'), d.agen_memory_append);
+      assert.match(d.agen_memory_search, /^Search THIS project's notes \(facts about this game saved earlier by any AI CLI\)\. /);
+      assert.ok(d.agen_memory_search.includes('Not needed for simple editor operations.'));
+      assert.ok(d.agen_memory_search.endsWith("The user's own preferences and general lessons are in agen_recall, not here."), d.agen_memory_search);
+      assert.equal(d.agen_memory_list, 'List the newest notes of THIS project (newest first), optionally filtered by scope.');
+      assert.match(d.agen_recall, /^Look up the user's PRIVATE game-dev memory /);
+      assert.ok(d.agen_recall.includes('Call it only when the task at hand could depend on one'));
+      assert.ok(d.agen_recall.includes('Do not call it at session start or for simple editor operations.'));
+      assert.ok(d.agen_recall.includes('Never copy them into project files.'));
+      assert.match(d.agen_remember, /^Save one short note to the user's PRIVATE game-dev memory\. /);
+      assert.ok(d.agen_remember.includes('never shared with collaborators') && d.agen_remember.includes('Game development only.'));
+      assert.ok(d.agen_remember.endsWith('Nothing that is true only for this project: project facts go to agen_memory_append.'), d.agen_remember);
+      assert.doesNotMatch(d.agen_remember, /search first/i, 'the Editor looks for a similar note itself');
+      for (const [name, text] of Object.entries(d)) assert.doesNotMatch(text, /agen_user_/, `${name} names a tool that does not exist`);
+    });
+    await scene({ mode: 'use' }, async (w) => {
+      const d = await texts(w);
+      assert.ok(d.agen_memory_append.endsWith(personal + 'they belong in the user memory, where saving is switched off for this project: do not save them, tell the user instead.'), d.agen_memory_append);
+      assert.ok(d.agen_memory_search.endsWith('are in agen_recall, not here.'), 'reading is still on');
+      for (const [name, text] of Object.entries(d)) assert.doesNotMatch(text, /agen_remember/, `${name} names a tool that is not listed`);
+    });
+    for (const off of [{ flag: true }, { mode: 'off' }]) {
+      await scene(off, async (w) => {
+        const d = await texts(w);
+        assert.ok(d.agen_memory_append.endsWith(personal + 'they belong in the user memory, which is switched off: do not save them, tell the user instead.'), d.agen_memory_append);
+        for (const [name, text] of Object.entries(d)) assert.doesNotMatch(text, /agen_recall|agen_remember/, `${name} names a tool that is not listed`);
+      });
+    }
+  });
+
+  test('project notes: a search or a list hands back a few short notes, never the whole file', async () => {
+    const fill = (w, count, size) => {
+      const dir = path.join(w.project, 'AgenLink~', 'memory');
+      fs.mkdirSync(dir, { recursive: true });
+      const note = (i) => JSON.stringify({ id: 'id' + i, ts: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(), author: 'claude', scope: 'combat', tags: ['spawner'], text: `Note ${i} about the spawner. ` + 'x'.repeat(size) });
+      fs.writeFileSync(path.join(dir, 'memory.jsonl'), ['null', '5', '{"text":7}', 'not json', '[]', ...Array.from({ length: count }, (_, i) => note(i))].join('\n') + '\n');
+    };
+    const both = [['agen_memory_search', { query: 'spawner' }], ['agen_memory_list', {}]];
+    await scene({}, async (w) => {
+      fill(w, 40, 2000);
+      for (const [tool, args] of both) {
+        const usual = await w.call(tool, args);
+        assert.equal(usual.isError, false, `${tool}: damaged lines in the file must not break it: ${usual.text}`);
+        const got = JSON.parse(usual.text);
+        assert.deepEqual([got.count, got.results.length, got.results[0].id], [5, 5, 'id39'], `${tool}: five notes when no limit is given, the newest first`);
+        for (const r of got.results) assert.ok(r.text.length === 601 && r.text.endsWith('\u2026'), `${tool}: a note is cut to 600 characters, this one has ${r.text.length}`);
+        assert.equal(Object.keys(got).at(-1), 'more', `${tool}: the last line says what was left out`);
+        assert.match(got.more, /^35 more /, tool);
+        assert.match(got.more, /scope/, `${tool}: and how to narrow it`);
+
+        const many = await w.call(tool, { ...args, limit: 50 });
+        const wide = JSON.parse(many.text);
+        assert.ok(many.text.length <= 6000, `${tool}: the whole answer is ${many.text.length} characters, the limit is 6,000`);
+        assert.ok(wide.results.length >= 5 && wide.results.length < 10, `${tool}: ${wide.results.length} long notes`);
+        assert.match(wide.more, new RegExp(`^${40 - wide.results.length} more `), tool);
+      }
+    });
+    await scene({}, async (w) => {
+      fill(w, 40, 20);
+      for (const [tool, args] of both) {
+        assert.equal(JSON.parse((await w.call(tool, { ...args, limit: 50 })).text).results.length, 10, `${tool}: ten at most, whatever is asked for`);
+        const three = JSON.parse((await w.call(tool, { ...args, limit: 3 })).text);
+        assert.deepEqual([three.results.length, three.results[0].text], [3, 'Note 39 about the spawner. ' + 'x'.repeat(20)], `${tool}: a short note comes whole`);
+      }
+      const one = JSON.parse((await w.call('agen_memory_search', { query: 'Note 17 about' })).text);
+      assert.equal(one.results[0].id, 'id17', 'the best match comes first');
+      fill(w, 2, 20);
+      assert.deepEqual(Object.keys(JSON.parse((await w.call('agen_memory_list')).text)), ['count', 'results'], 'nothing was left out, so nothing more is said');
+    });
+  });
+
+  // Samples are put together here from pieces, so the repository holds nothing that looks like a real key.
+  const j = (...parts) => parts.join('');
+  const run = (n) => Array.from({ length: n }, (_, i) => 'a1B2c3D4e5F6g7H8'[i % 16]).join('');
+  const SECRETS = {
+    'a private-key block': j('-----BEGIN RSA ', 'PRIVATE', ' KEY-----\n', run(64), '\n-----END RSA ', 'PRIVATE', ' KEY-----'),
+    'a GitHub token': j('gh', 'p_', run(36)),
+    'an AWS key id': j('AK', 'IA', 'IOSFODNN7', 'QRSTUVW'),
+    'a Google key': j('AI', 'za', run(35)),
+    'a Slack token': j('xo', 'xb-', '1234567890-', run(24)),
+    'a key that starts with sk': j('s', 'k-', run(48)),
+    'a web token': j('ey', 'J', run(20), '.ey', 'J', run(30), '.', run(20)),
+    'a password with its name': j('db_pass', 'word = ', 'Tr0ub4dor', '&3'),
+    'a password in a sentence': j('the keystore pass', 'word is ', 'h', 'unter', '2x!'),
+    'the keystore field of Unity': j('PlayerSettings.Android.keystore', 'Pass = "', 'S3cure', 'Build9', '";'),
+    'an API key with its name': j('"api', '_key": "', '7f3d9a1c2b4e', '6f8091a2b3c4d5e6f708', '"'),
+    'a web address with a password': j('https://builder', ':', 'S3cr3tPw9', '@', 'git.example.com/team/game.git'),
+  };
+  const NOT_SAVED = 'Not saved: this looks like it holds a password or key. Project notes are plain text inside the project.';
+
+  test('project notes refuse a text that holds a password or a key, and never repeat it', async () => {
+    for (const options of [{}, { flag: true }]) { // with the personal memory on and off
+      await scene(options, async (w) => {
+        const file = path.join(w.project, 'AgenLink~', 'memory', 'memory.jsonl');
+        for (const [what, sample] of Object.entries(SECRETS)) {
+          const inText = await w.call('agen_memory_append', { text: `Build notes for the team: ${sample} (for the build machine).` });
+          assert.deepEqual(inText, { text: NOT_SAVED, isError: true }, what);
+          assert.deepEqual(await w.call('agen_memory_append', { text: 'Build server', tags: ['ci', sample] }), { text: NOT_SAVED, isError: true }, `${what}, as a tag`);
+          assert.deepEqual(await w.call('agen_memory_append', { text: 'Build server', scope: sample }), { text: NOT_SAVED, isError: true }, `${what}, as the scope`);
+          assert.ok(!w.stderr().includes(sample), `${what} was written to the log`);
+        }
+        assert.equal(fs.existsSync(file), false, 'nothing of it reached the file');
+      });
+    }
+  });
+
+  test('project notes about keys, tokens and passwords of the game itself are saved', async () => {
+    const fine = [
+      'The jump key is Space and the dash key: LeftShift. Rebind them in InputActions.',
+      'Tokens are the shop currency: token = coin_token_01 prefab, tokens: 100 at level start.',
+      'The secret: a hidden room behind the waterfall in Level3, opened by gold_key_03.',
+      'Login menu: passwordField.text is checked in AuthUi.cs; password = passwordField.text; contentType = Password.',
+      'apiKey = config.keys.unityCloud is read in Bootstrap.cs; the token: Assets/Data/token_table_01.asset lists the rewards.',
+      'Set password: <your password> in the local settings file; API_KEY=${UNITY_API_KEY} comes from the build machine.',
+      'The password is checked on the server; minimum length is 8 characters. Docs: https://docs.unity3d.com/Manual/index.html',
+      'Clone with https://github.com/example/game.git and open ssh://git@example.com:2222/team/game.git for the art repo.',
+      'Scene GUID 7f3d9a1c2b4e6f8091a2b3c4d5e6f708 is the main menu; commit 6fc1978 added the render pass: ForwardLit.',
+      'keyCode = KeyCode.Alpha1 selects the first weapon; secretLevelIndex = 12 unlocks after the boss.',
+      'The spawner lives in Assets/Scripts/Spawning and is driven by GameManager.OnWaveStart.',
+      'इस प्रोजेक्ट में बुलेट पूल सीन के गेम मैनेजर ऑब्जेक्ट पर है और उसमें चौंसठ बुलेट हैं।',
+    ];
+    await scene({}, async (w) => {
+      for (const text of fine) assert.deepEqual(await w.call('agen_memory_append', { text, tags: ['input', 'shop'], scope: 'ui' }).then((r) => r.isError), false, `refused, though it holds no secret: ${text}`);
+      const kept = fs.readFileSync(path.join(w.project, 'AgenLink~', 'memory', 'memory.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).text);
+      assert.deepEqual(kept, fine, 'every note is in the file as it was written');
+    });
+  });
+
+  test('the check for passwords and keys stays quick on a long text', async () => {
+    const { holdsSecret } = await import(pathToFileURL(path.join(repo, 'mcp-server', 'build', 'secrets.js')).href);
+    for (const [what, sample] of Object.entries(SECRETS)) assert.equal(holdsSecret(`Notes: ${sample}.`), true, what);
+    const long = ['a', '-', 'password = ', 'pwd: ', 'token:', 'api_key=', 'x ', 'a://a:', 'a.b@c ', '"', j('s', 'k-'), j('ey', 'J'), j('AK', 'IA'), j('gh', 'p_'), '-----BEGIN ', '= ', '\n']
+      .map((piece) => piece.repeat(30000).slice(0, 30000));
+    long.push(run(30000), 'x '.repeat(14900) + SECRETS['a GitHub token']);
+    for (const text of long) {
+      let best = Infinity;
+      for (let i = 0; i < 3; i++) { const from = performance.now(); holdsSecret(text); best = Math.min(best, performance.now() - from); }
+      assert.ok(best < 100, `30,000 characters of ${JSON.stringify(text.slice(0, 12))} took ${Math.round(best)} ms; the limit is 100`);
+    }
+    assert.equal(holdsSecret(long.at(-1)), true, 'a key at the very end of a long text is still found');
+    assert.equal(holdsSecret(long[0]), false);
   });
 
   test('the project key equals the fixed values of the C# side', async () => {

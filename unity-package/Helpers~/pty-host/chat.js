@@ -50,6 +50,7 @@ var require_protocol = __commonJS({
 // chat/policy.js
 var require_policy = __commonJS({
   "chat/policy.js"(exports2, module2) {
+    var crypto = require("node:crypto");
     var fs = require("node:fs");
     var path = require("node:path");
     var SERVER = "agenlink";
@@ -80,9 +81,8 @@ var require_policy = __commonJS({
       "agen_memory_list",
       "agen_memory_search",
       "agen_memory_append",
-      // the user's own private memory: the Editor checks every note before it keeps one, and the user can remove any
+      // looking into the user's own private memory (agen_remember is judged by what it is asked to do: see plainRemember)
       "agen_recall",
-      "agen_remember",
       // scene edits that Unity can undo, and running the game
       "agen_create_gameobject",
       "agen_modify_gameobject",
@@ -97,6 +97,28 @@ var require_policy = __commonJS({
     var READERS = /* @__PURE__ */ new Set(["Read", "Glob", "Grep", "LS"]);
     var WRITERS = /* @__PURE__ */ new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
     var MAX_CODE = 2e4;
+    var ADDS_OR_RATES = /* @__PURE__ */ new Set(["save", "helped", "wrong"]);
+    function plainRemember(input) {
+      const action = input.action === void 0 ? "save" : input.action;
+      if (!ADDS_OR_RATES.has(action)) return false;
+      if (input.force !== void 0 && input.force !== false) return false;
+      return action !== "save" || input.id === void 0 || input.id === null || input.id === "";
+    }
+    var oneLine = (s, max) => String(s == null ? "" : s).replace(/[\p{Cc}\u2028\u2029\s]+/gu, " ").trim().slice(0, max);
+    function describeRemember(input) {
+      const id = oneLine(input.id, 40);
+      const forced = input.force !== void 0 && input.force !== false;
+      const [title, detail] = input.action === "forget" ? ["Remove a note from your memory?", "wants to remove this note from your memory."] : input.action === "update" ? ["Change a note in your memory?", "wants to change this note in your memory."] : forced && (input.action === void 0 || input.action === "save") ? ["Save a similar note to your memory?", "wants to save this note although a similar one is in your memory already."] : ["Change your memory?", "wants to change your memory."];
+      return {
+        // The key is a fingerprint of the whole request, so "allow for this chat" covers this one change only, and no
+        // text of the note is kept in it.
+        key: "memory:" + crypto.createHash("sha256").update(JSON.stringify(input)).digest("hex"),
+        title,
+        detail,
+        // The id and the title, never more of the note: cards are kept with the chat.
+        code: [id && `[${id}]`, oneLine(input.title, 100)].filter(Boolean).join(" ")
+      };
+    }
     function real(p) {
       let dir = path.resolve(p);
       const tail = [];
@@ -195,6 +217,7 @@ ${c.diff || ""}`).join("\n\n"))
         const verb = { move: "Move", copy: "Copy", delete: "Delete" }[input.action] || "Replace";
         return { key: `${mine}:${input.action}`, title: `${verb} ${path.posix.basename(String(input.path || "a file"))}?`, detail: "This changes files in your project. Ctrl+Z can't undo it.", code: clip([input.path, input.destination].filter(Boolean).join("\nto ")) };
       }
+      if (mine === "agen_remember") return describeRemember(input);
       if (mine === "agen_execute_code") return { key: "code:" + input.code, title: "Run code inside Unity?", detail: "wants to run this code in your Editor.", code: clip(input.code) };
       if (mine === "agen_execute_menu_item") return { key: "menu:" + input.menuPath, title: "Use a Unity menu?", detail: "wants to click this menu item.", code: clip(input.menuPath) };
       if (mine === "agen_apply_fixes") {
@@ -247,6 +270,7 @@ ${c.diff || ""}`).join("\n\n"))
       const mine = ours(tool);
       if (!mine) return false;
       if (GOES_AHEAD.has(mine)) return true;
+      if (mine === "agen_remember") return plainRemember(input);
       return mine === "agen_manage_asset" && /^create_(material|prefab)$/.test(input.action || "") && !!input.path && plain(input.path) && inside(path.join(cwd, "Assets"), path.resolve(cwd, input.path)) && !fs.existsSync(path.resolve(cwd, input.path));
     }
     function routine(tool, input, cwd) {
@@ -276,6 +300,8 @@ var require_labels = __commonJS({
       agen_ping: fixed("Checking the connection", "Checked the connection"),
       agen_get_project_info: fixed("Looking at your project", "Looked at your project"),
       agen_recall: fixed("Checking your memory", "Checked your memory"),
+      agen_memory_append: fixed("Saving a project note", "Saved a project note"),
+      // the other two project-notes tools only look: see GROUPS
       agen_read_console: fixed("Reading the Console", "Read the Console"),
       agen_get_compile_errors: fixed("Checking that it compiles", "Checked that it compiles"),
       agen_refresh_assets: fixed("Loading the changes into Unity", "Loaded the changes into Unity"),

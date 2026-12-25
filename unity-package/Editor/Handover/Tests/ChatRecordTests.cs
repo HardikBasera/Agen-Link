@@ -628,6 +628,22 @@ namespace AgenLink.Handover.Tests
             StringAssert.Contains("make a door", _record.Message.Text, "the user can still change their mind");
         }
 
+        /// <summary>The summary arrived, then the conversation was lost, and both while scripts recompiled: the new conversation doesn't know it.</summary>
+        [Test]
+        public void ASummaryThatWentWithALostConversation_IsToldAgain()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");
+            Send();
+            HandoverHost.Forget();   // what a recompile does to every static
+            Start("codex");
+            _model.Apply(("{'t':'snapshot','lost':true,'session':{'phase':'ready','cli':'codex'},'items':[" +
+                          User("i1", "next") + ",{'id':'i2','kind':'handover','from':'Claude','text':'x'}," + End("i3", "i1", "stopped") + "]}").Replace('\'', '"'));
+            StringAssert.Contains("make a door", _record.Message.Text);
+            Assert.IsFalse(_record.Failed);
+        }
+
         // ---- the switch and the menu ----
 
         [Test]

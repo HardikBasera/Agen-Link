@@ -86,6 +86,7 @@ namespace AgenLink.Chat
             psi.EnvironmentVariables["UBCHAT_TOKEN"] = token;
             psi.EnvironmentVariables["UBCHAT_PARENT_PID"] = Process.GetCurrentProcess().Id.ToString();
 
+            DeleteOldRestores();
             string restoreFile = restore == null ? null : WriteRestore(restore);
             if (restoreFile != null) config["restore"] = restoreFile;
             psi.EnvironmentVariables["UBCHAT_CONFIG"] = config.ToString(Newtonsoft.Json.Formatting.None);
@@ -133,6 +134,20 @@ namespace AgenLink.Chat
 
         /// <summary>Whether the program with the remembered number is still the one that was started. 0: not known, from before an update.</summary>
         internal static bool SameProgram(Process p, long started) { long now = StartedAt(p); return started == 0 || (now != 0 && Math.Abs(now - started) < TimeSpan.TicksPerSecond); }
+
+        /// <summary>
+        /// The helper deletes the file that it has read. One that stayed, because another program had it open too, goes at the next start and
+        /// together with the record. A file of the last minute may still be on its way to a helper.
+        /// </summary>
+        internal static void DeleteOldRestores()
+        {
+            try
+            {
+                foreach (string folder in Directory.GetDirectories(RestoreRoot()))
+                    if (DateTime.UtcNow - Directory.GetCreationTimeUtc(folder) > TimeSpan.FromMinutes(1)) DeleteRestore(Path.Combine(folder, "items.json"));
+            }
+            catch { /* there was none yet */ }
+        }
 
         /// <summary>A helper that never started can't delete its file, so Unity does.</summary>
         private static void DeleteRestore(string file)

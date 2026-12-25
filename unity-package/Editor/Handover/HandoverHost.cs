@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using AgenLink.Chat;
 using AgenLink.Cli;
 using AgenLink.UserMemory;
 using UnityEditor;
@@ -91,6 +92,7 @@ namespace AgenLink.Handover
                 SessionState.SetString(SwitchedKey, switched);
                 if (known.Length == 0) return true;   // Unity has just started
                 ChatRecord.ForgetWords(true);
+                ChatHostLauncher.DeleteOldRestores();
                 Forget();
                 Current(Work.Terminal);   // one that runs is on record again from here on
                 Raise();
@@ -108,6 +110,7 @@ namespace AgenLink.Handover
             DateTime now = NextTime();
             bool deleted = Try(() => Store()?.DeleteProject(now) ?? true, false);
             ChatRecord.ForgetWords(false);
+            ChatHostLauncher.DeleteOldRestores();
             // All of them, also the ones that are not kept on: a chat of another AI that comes back later must not bring its words back.
             foreach (Work work in Works())
             {

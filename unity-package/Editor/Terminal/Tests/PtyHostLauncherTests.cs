@@ -278,6 +278,9 @@ public class PtyHostLauncherTests
         string root = Path.Combine(_temp, "chat");
         Func<string> saved = ChatHostLauncher.RestoreRoot;
         ChatHostLauncher.RestoreRoot = () => root;
+        string left = Path.Combine(root, "left");   // by a helper that could not delete it
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(left).FullName, "items.json"), "[]");
+        Directory.SetCreationTimeUtc(left, DateTime.UtcNow.AddMinutes(-2));
         try
         {
             var items = JArray.Parse("[{\"id\":\"i1\",\"kind\":\"user\",\"text\":\"hi\"},{\"id\":\"i2\",\"kind\":\"changes\",\"turn\":\"i1\"}]");
@@ -286,6 +289,7 @@ public class PtyHostLauncherTests
 
             Assert.IsTrue(JToken.DeepEquals(items, JArray.Parse(File.ReadAllText(copy))));
             Assert.AreEqual(root, Path.GetDirectoryName(Path.GetDirectoryName(File.ReadAllText(where))));
+            Assert.IsFalse(Directory.Exists(left));
         }
         finally { ChatHostLauncher.RestoreRoot = saved; }
     }

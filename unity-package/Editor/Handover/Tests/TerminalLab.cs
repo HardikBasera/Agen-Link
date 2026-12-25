@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using AgenLink.Chat;
 using AgenLink.Cli;
 using AgenLink.Handover;
 using AgenLink.Setup;
@@ -21,6 +22,7 @@ internal sealed class TerminalLab : IDisposable, IAiSessions
 
     private readonly string[] _keys = Keys.Select(k => SessionState.GetString(k, "")).ToArray();
     private readonly Func<string> _root = HandoverHost.Root, _home = HandoverHost.Home, _source = HelperStore.Source, _helpers = HelperStore.Root, _nodeRoot = HelperStore.NodeRoot, _bridge = UserMemoryHost.BridgeFolder;
+    private readonly Func<string> _restore = ChatHostLauncher.RestoreRoot;
     private readonly Func<DateTime> _clock = HandoverHost.Clock;
     private readonly Func<IKeyProtector> _protector = HandoverHost.Protector;
     private readonly Func<string, IAiSessions> _sessions = HandoverHost.Sessions;
@@ -57,6 +59,7 @@ internal sealed class TerminalLab : IDisposable, IAiSessions
         UserMemoryHost.NoBackgroundWork = () => true;   // what the personal memory adds to a start is tested with the memory
         UserMemoryHost.BridgeFolder = () => Path.Combine(Temp, "bridge");
 
+        ChatHostLauncher.RestoreRoot = () => Path.Combine(Temp, "chat");
         HandoverHost.Root = () => Path.Combine(Temp, "handover");
         HandoverHost.Home = () => Home;
         HandoverHost.Clock = () => Now;
@@ -89,6 +92,7 @@ internal sealed class TerminalLab : IDisposable, IAiSessions
         UserMemoryHost.NoBackgroundWork = _noMemory;
         UserMemoryHost.Attach(_memory);
 
+        ChatHostLauncher.RestoreRoot = _restore;
         HandoverHost.Root = _root;
         HandoverHost.Home = _home;
         HandoverHost.Clock = _clock;

@@ -35,7 +35,7 @@ namespace AgenLink.Handover.Tests
         private readonly Dictionary<string, string> _before = new Dictionary<string, string>();
         private string _top, _real;
         private string[] _realFiles;
-        private Func<string> _root, _project;
+        private Func<string> _root, _project, _restore;
         private Func<DateTime> _clock;
         private Func<IKeyProtector> _protector;
         private Func<string, IAiSessions> _sessions;
@@ -57,6 +57,8 @@ namespace AgenLink.Handover.Tests
             _top = Path.Combine(Path.GetTempPath(), "agenlink-record-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Path.Combine(_top, "My Game", "Assets"));
             _now = new DateTime(2026, 12, 25, 9, 0, 0, DateTimeKind.Utc);
+            _restore = ChatHostLauncher.RestoreRoot;
+            ChatHostLauncher.RestoreRoot = () => Path.Combine(_top, "chat");
             HandoverHost.Root = () => Path.Combine(_top, "handover");
             HandoverHost.ProjectFolder = () => Path.Combine(_top, "My Game");
             HandoverHost.Clock = () => _now;
@@ -71,6 +73,7 @@ namespace AgenLink.Handover.Tests
         public void TearDown()
         {
             HandoverHost.Changed -= _changed;
+            ChatHostLauncher.RestoreRoot = _restore;
             HandoverHost.Root = _root; HandoverHost.ProjectFolder = _project; HandoverHost.Clock = _clock; HandoverHost.Protector = _protector; HandoverHost.Sessions = _sessions;
             HandoverHost.Forget();
             foreach (KeyValuePair<string, string> k in _before) if (k.Value.Length > 0) SessionState.SetString(k.Key, k.Value); else SessionState.EraseString(k.Key);

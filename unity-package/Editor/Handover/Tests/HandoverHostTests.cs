@@ -114,6 +114,26 @@ public class HandoverHostTests
         StringAssert.DoesNotContain("purple", Kept(chat));
     }
 
+    /// <summary>
+    /// A chat that comes back goes to its helper in a plain file, which the helper deletes. Another program that was reading it can keep it there.
+    /// </summary>
+    [TestCase(true)]
+    [TestCase(false)]
+    public void AChatLeftInAPlainFile_GoesWithTheRecord(bool off)
+    {
+        string left = Path.Combine(_lab.Temp, "chat", "left", "items.json"), now = Path.Combine(_lab.Temp, "chat", "now", "items.json");
+        foreach (string file in new[] { left, now })
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(file));
+            File.WriteAllText(file, "[]");
+        }
+        Directory.SetCreationTimeUtc(Path.GetDirectoryName(left), DateTime.UtcNow.AddMinutes(-2));
+        if (off) HandoverHost.On = false;
+        else HandoverHost.DeleteRecord();
+        Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(left)));
+        Assert.IsTrue(File.Exists(now), "its helper may just be reading it");
+    }
+
     // ---- private notes whose words may be in the record ----
 
     private const string Note = "abcdefgh23";

@@ -57,8 +57,8 @@ namespace AgenLink.Handover
             List<Work> works = plan.Works.Where(w => newest - HandoverRules.LastOf(w) <= OldAfter).ToList();
             List<Said> turns = InOrder(works);
             Said last = turns.LastOrDefault();
-            // "continue", "thanks" and "option 2" need the request before them. In other languages that is a message that is short, was answered and changed nothing.
-            bool alone = last == null || (SaysSomething(last) && (Clean(last.Turn.Asked).Length > 25 || last.Turn.Changes.Count > 0 || last.Turn.End != TurnEnd.Answered));
+            // "continue", "thanks" and "option 2" need the request before them. In other languages that is a message that is short and has not led to a finished change.
+            bool alone = last == null || (SaysSomething(last) && (Clean(last.Turn.Asked).Length > 25 || (last.Turn.Changes.Count > 0 && last.Turn.End == TurnEnd.Answered)));
             Said before = alone ? null : turns.LastOrDefault(s => s != last && SaysSomething(s));
             Said spoke = turns.LastOrDefault(s => Clean(s.Turn.Said).Length > 0);
 
@@ -76,7 +76,7 @@ namespace AgenLink.Handover
             if (before != null) order = room.Take(say.Before(before, Math.Min(2400, room.Free(order))));   // now it may take what the others left
             Func<int, string> changes = most => room.Take(say.Changed("Changed by earlier requests: ", turns.Where(t => t != last).Reverse(), Math.Min(most, room.Left), true));
             string otherChanges = changes(Math.Min(600, room.Left - 1000));   // the requests come first
-            string others = room.Take(say.OtherRequests(turns.Where(t => t != last && t != before).ToList(), spoke, room.Left));
+            string others = room.Take(say.OtherRequests(turns.Where(t => t != last && t != before).ToList(), spoke, before == null ? null : turns[turns.Count - 2], room.Left));
             room.Free(otherChanges);
             return frame + request + state + order + words + changed + steps + refused + others + changes(room.Left) + now + more + End;
         }
@@ -488,7 +488,8 @@ namespace AgenLink.Handover
             /// those that sound like rules, and the rest. What is left goes to those that were cut, then to what was answered.
             /// </summary>
             /// <param name="spoke">The one whose answer is told already.</param>
-            public string OtherRequests(List<Said> others, Said spoke, int most)
+            /// <param name="question">The one right before a last request such as "yes": its answer is what that request refers to, so it takes its space before the rest.</param>
+            public string OtherRequests(List<Said> others, Said spoke, Said question, int most)
             {
                 if (others.Count == 0) return "";
                 List<Said> newest = others.AsEnumerable().Reverse().ToList(), first = newest.GroupBy(s => s.Work).Select(g => g.Last()).ToList();
@@ -496,6 +497,12 @@ namespace AgenLink.Handover
                 Func<Said, int, string> ask = (s, longest) => Quote("user, " + Time(s.Turn.At) + (to.Length > 0 ? "" : ", to " + Who(s.Work)) + ": ", Asked(s.Turn).Replace('\n', ' '), longest);
                 Dictionary<Said, string> asked = new Dictionary<Said, string>(), answered = new Dictionary<Said, string>();
                 int left = most - 130, longest = Math.Max(150, Math.Min(330, left / 4));
+                Action<Said> answer = s =>
+                {
+                    string said = Clean(s.Turn.Said).Replace('\n', ' ');
+                    if (said.Length > 0) left -= (answered[s] = Quote(Who(s.Work) + ": ", said, Math.Min(330, left))).Length;
+                };
+                if (question != null && question != spoke && others.Contains(question)) answer(question);
                 foreach (Said s in newest.Take(2).Concat(first.Take(6)).Concat(newest.Where(s => Rule.IsMatch(Start(s.Turn.Asked, 500))).Take(6)).Concat(newest).Distinct())
                 {
                     string line = ask(s, longest);
@@ -511,11 +518,10 @@ namespace AgenLink.Handover
                     left -= line.Length - asked[s].Length;
                     asked[s] = line;
                 }
-                foreach (Said s in newest.Where(s => s != spoke && asked.ContainsKey(s)))
+                foreach (Said s in newest.Where(s => s != spoke && asked.ContainsKey(s) && !answered.ContainsKey(s)))
                 {
                     if (left < 60) break;
-                    string said = Clean(s.Turn.Said).Replace('\n', ' ');
-                    if (said.Length > 0) left -= (answered[s] = Quote(Who(s.Work) + ": ", said, Math.Min(330, left))).Length;
+                    answer(s);
                 }
                 int hidden = others.Count - asked.Count;
                 return "Earlier requests" + to + ", oldest first" + (hidden > 0 ? " (" + hidden + " more " + (hidden == 1 ? "is" : "are") + " left out)" : "") + (answered.Count > 0 ? ", with answers that nobody checked" : "") + ":\n"

@@ -56,7 +56,7 @@ namespace AgenLink.Handover
                 if (old != null && old.End != TurnEnd.Running && old.End != TurnEnd.Unknown)
                 {
                     if (facts.Undone(id)) old.Undone = true;
-                    if (old.Refused.Count > 0 && all.Skip(to).Any(i => Kind(i) == "ask" && Text(i, "status") == "allowed")) old.Refused = Refused(all, n, to, facts.Clean);   // a yes after a no
+                    if (old.Refused.Count > 0 && all.Skip(to).Any(i => Kind(i) == "changes" || (Kind(i) == "ask" && Text(i, "status") == "allowed"))) old.Refused = Refused(all, n, to, facts);   // a yes after a no
                     turns.Add(old);
                     continue;
                 }
@@ -88,7 +88,7 @@ namespace AgenLink.Handover
                     case "turn": if (Text(i, "turn") == id) ended = i; break;
                 }
             }
-            turn.Refused = Refused(all, from, to, facts.Clean);
+            turn.Refused = Refused(all, from, to, facts);
             turn.Asked = Asked(all[from], answers, facts.Clean);
             if (ended != null)
             {
@@ -113,18 +113,34 @@ namespace AgenLink.Handover
         }
 
         /// <summary>Titles of what the user refused between two items and did not allow later in this chat.</summary>
-        private static List<string> Refused(JObject[] all, int from, int to, Func<string, string> clean)
+        private static List<string> Refused(JObject[] all, int from, int to, ChatFacts facts)
         {
             var titles = new List<string>();
             foreach (int n in Enumerable.Range(from + 1, to - from - 1).Where(n => Kind(all[n]) == "ask" && Text(all[n], "status") == "denied"))
             {
                 JObject no = all[n];
+                string title = Text(no, "title").Trim().TrimEnd('?');
                 // The same title is not enough: two commands or two pieces of code can have the same one.
                 if (all.Skip(n + 1).Any(i => Kind(i) == "ask" && Text(i, "status") == "allowed" && Text(i, "title") == Text(no, "title") && Text(i, "act") == Text(no, "act"))) continue;
-                string title = clean(Text(no, "title").Trim().TrimEnd('?'));
-                if (title != "Run a command") Add(titles, title);   // that one doesn't say what was refused
+                // "Allow for this chat" and full access change a file without a card. A no to deleting it ends only when it was deleted.
+                bool delete = title.StartsWith("Delete ", StringComparison.Ordinal);
+                if (all.Skip(to).Where(i => Kind(i) == "changes").SelectMany(i => Objects(i, "files")).Any(f => Text(f, "verb") == "Removed" == delete && Regex.IsMatch(title, @"(?<!\w)" + Regex.Escape(Text(f, "path").Split('/', '\\').Last())))) continue;
+                if (title != "Run a command") Add(titles, facts.Clean(WithNames(title, Text(no, "code"), facts)));   // that one doesn't say what was refused
             }
             return titles;
+        }
+
+        /// <summary>AIs give objects by number, and the card can only count them. After a no they are still there, so Unity knows their names.</summary>
+        private static string WithNames(string title, string numbers, ChatFacts facts)
+        {
+            Match unnamed = Regex.Match(title, @"^Delete (?:an object|(\d{1,6}) objects)$", RegexOptions.CultureInvariant);
+            if (!unnamed.Success) return title;
+            List<string> names = numbers.Split('\n').Select(i => facts.ObjectName(new JObject { ["name"] = "#" + i.Trim() }))
+                .Where(n => !string.IsNullOrEmpty(n) && !n.StartsWith("#", StringComparison.Ordinal)).Select(n => OneName(n, facts.Clean)).Take(3).ToList();
+            if (names.Count == 0) return title;
+            int more = (unnamed.Groups[1].Success ? int.Parse(unnamed.Groups[1].Value) : 1) - names.Count;
+            if (more > 0) names.Add(more + " more");
+            return "Delete " + (names.Count == 1 ? names[0] : string.Join(", ", names.Take(names.Count - 1)) + " and " + names.Last());
         }
 
         // What a command, code, a web page or another program's tool answers can be anything, also private. The errors of these tools are known.

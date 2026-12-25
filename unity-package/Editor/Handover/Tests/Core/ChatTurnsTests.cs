@@ -191,6 +191,31 @@ public class ChatTurnsTests
         Assert.AreEqual("Run a command: Delete the old scripts|Delete Wall / Delete Tree", string.Join("|", _work.Turns[0].Refused) + " / " + string.Join("|", _work.Turns[1].Refused));
     }
 
+    /// <summary>"Allow for this chat" changes a file without a card, so only the change says that the no is over. A no to deleting a file stays when it was only changed.</summary>
+    [TestCase("Change Player.cs?", "Changed", "")]
+    [TestCase("Create Player.cs?", "Created", "")]
+    [TestCase("Delete Player.cs?", "Removed", "")]
+    [TestCase("Delete Player.cs?", "Changed", "Delete Player.cs")]
+    [TestCase("Change BigPlayer.cs?", "Changed", "Change BigPlayer.cs")]
+    public void ANoToAFile_EndsWhenItWasDoneLaterWithoutACard(string card, string verb, string left)
+    {
+        string first = "{'id':'i1','kind':'user','text':'go'}|{'id':'i2','kind':'ask','status':'denied','title':'" + card + "'}|{'id':'i3','kind':'turn','turn':'i1','status':'ok'}";
+        ChatTurns.Update(_work, Chat(first.Split('|')), Facts());
+        Assert.AreEqual(card.TrimEnd('?'), _work.Turns[0].Refused.Single());
+        ChatTurns.Update(_work, Chat((first + "|{'id':'i4','kind':'user','text':'ok then do it'}|{'id':'i5','kind':'changes','files':[{'path':'Assets/Player.cs','verb':'" + verb + "'}]}|{'id':'i6','kind':'turn','turn':'i4','status':'ok'}").Split('|')), Facts());
+        Assert.AreEqual(left, string.Join("|", _work.Turns[0].Refused));
+    }
+
+    /// <summary>AIs give objects by number. After a no they are still there, so Unity knows their names.</summary>
+    [TestCase("Delete an object?", "12", "Delete Door")]
+    [TestCase("Delete 3 objects?", "12\\n13\\n14", "Delete Door and 2 more")]
+    [TestCase("Delete 2 objects?", "13\\n14", "Delete 2 objects")]
+    public void RefusedObjectsGivenByNumber_GetTheirNames(string card, string code, string told)
+    {
+        ChatTurns.Update(_work, Chat("{'id':'i1','kind':'user','text':'go'}", "{'id':'i2','kind':'ask','status':'denied','title':'" + card + "','code':'" + code + "'}"), Facts());
+        Assert.AreEqual(told, _work.Turns[0].Refused.Single());
+    }
+
     /// <summary>A yes to one command is no yes to another one that only has the same title.</summary>
     [Test]
     public void ARefusal_StaysWhenOnlyTheTitleIsTheSame()

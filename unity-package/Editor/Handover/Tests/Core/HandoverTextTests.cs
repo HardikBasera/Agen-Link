@@ -194,13 +194,33 @@ public class HandoverTextTests
     }
 
     [TestCase("too fast", true, true)]
-    [TestCase("add coins", false, false)]
     [TestCase("make the bridge wider and add lamps", true, false)]
+    [TestCase("make the bridge wider and add lamps", false, false)]
     public void AShortRequest_StandsForItself(string asked, bool answered, bool changed)
     {
         WorkTurn turn = Turn(1, asked, "ok", answered ? TurnEnd.Answered : TurnEnd.Limit);
         if (changed) turn.Changes.Add(new WorkChange { Name = "Assets/Coin.cs" });
         StringAssert.DoesNotContain("had asked before that", Build("codex", null, Made("claude", Work.Chat, Turn(2, "make a door that opens when the player comes near"), turn)));
+    }
+
+    /// <summary>"Go on" in a language that we don't know, and then the limit, the usual reason to switch.</summary>
+    [TestCase("weiter")]
+    [TestCase("\u7d9a\u3051\u3066")]
+    public void AShortMessageThatWasCutOff_BringsTheRequestBeforeIt(string asked) =>
+        StringAssert.Contains("had asked before that", Build("codex", null, Made("claude", Work.Chat, Turn(2, "make a door that opens when the player comes near"), Turn(1, asked, "ok", TurnEnd.Limit))));
+
+    /// <summary>"Yes" belongs to the question right before it, also when that came after another short answer, and on a long day.</summary>
+    [Test]
+    public void TheQuestionThatAYesAnswers_IsTold()
+    {
+        string many = string.Join(" ", Enumerable.Range(0, 60).Select(i => "w" + i).ToArray());
+        List<WorkTurn> turns = Enumerable.Range(0, 40).Select(i => Turn(60 - i, "request " + i + " " + many, "answer " + i + " " + many)).ToList();
+        turns.Add(Turn(3, "the cave is boring, make it nicer for the player", "Torches, crystals or water. Which one do you want?"));
+        turns.Add(Turn(2, "the second one", "The crystals are in. Shall I also add sparks?"));
+        turns.Add(Turn(1, "yes", "Sure, let me look at the crystals first.", TurnEnd.Limit));
+        string text = Build("codex", null, Made("claude", Work.Chat, turns.ToArray()));
+        StringAssert.Contains("Shall I also add sparks?", text);
+        Assert.LessOrEqual(text.Length, HandoverText.MaxLength);
     }
 
     /// <summary>Without the answers the next AI would try the same again.</summary>

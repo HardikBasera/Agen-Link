@@ -193,7 +193,7 @@ Change the AI whenever you like: in the Chat, in the Terminal, or from one to th
 - **It works when the old AI can't.** Agen-Link puts the summary together itself, without asking an AI. So it also works when the old one has reached its limit or is signed out.
 - **Your chats stay apart.** Go back to the first AI, and its chat is there again, until you click **New chat** or close Unity. It is told only what you did in the meantime.
 - **After a restart of Unity** the AI gets the summary with your first message in the Chat, also when it is the same AI.
-- **In the Terminal** the new AI looks the summary up itself when it answers you for the first time. Gemini may ask you first. A Terminal that is still open isn't told what you did in the Chat meanwhile: restart it, or write "look up what I did before".
+- **In the Terminal** the new AI looks the summary up itself when it answers you for the first time. Gemini may ask you first. A Terminal that is still open isn't told what you did in the Chat meanwhile: write "look up what I did before" there.
 - **Of work in the Terminal** less is passed on: your messages, the AI's answers and the files it edited. Objects in the scene, what you did not allow and steps that failed are not.
 - **New chat means new,** for every AI. No AI is told what you did before it, and the chats kept with the other AIs are closed too.
 

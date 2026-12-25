@@ -142,6 +142,17 @@ public class CleanWordsTests
         foreach (string text in new[] { "la clave es roja", "clave: ${DB_PASSWORD}", "make a parola door", "mot de passe oubli\u00e9 screen" }) Assert.AreEqual(text, SecretScrubber.CleanWords(text));
     }
 
+    /// <summary>Chinese, Japanese and Thai write a whole message without a space. A number in it does not make it a password.</summary>
+    [TestCase("\u628a\u73a9\u5bb6\u901f\u5ea6\u6539\u62108")]
+    [TestCase("\u6575\u30923\u4f53\u8ffd\u52a0\u3057\u3066")]
+    [TestCase("\u0e17\u0e33\u0e43\u0e2b\u0e49\u0e40\u0e23\u0e47\u0e27\u0e02\u0e36\u0e49\u0e192\u0e40\u0e17\u0e48\u0e32")]
+    public void SentencesWithoutSpaces_AreNoPasswords(string text) => Assert.AreEqual(text, SecretScrubber.CleanWords(text));
+
+    /// <summary>One word of Latin letters alone may be one, also with Vietnamese accents.</summary>
+    [TestCase("Sommer2026")]
+    [TestCase("m\u1eadtkh\u1ea9u2026")]
+    public void ALoneWordWithANumber_MayBeAPassword(string text) => StringAssert.DoesNotContain("2026", SecretScrubber.CleanWords(text));
+
     [Test]
     public void PersonalNames_GoAsInTheMemory()
     {

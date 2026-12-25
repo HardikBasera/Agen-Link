@@ -253,7 +253,8 @@ SWITCHING AI
   says so: "See it" shows the text, "Start without it" leaves it out. "New
   chat" starts without it. It also works when the old AI has reached its
   limit. A Terminal that is still open isn't told what you did in the Chat
-  meanwhile: restart it. The record stays on this PC, encrypted, in
+  meanwhile: write "look up what I did before" there. The record stays on
+  this PC, encrypted, in
   %LOCALAPPDATA%\AgenLink\handover, for 30 days after a chat's last message.
   The switch in Settings turns it off and deletes what was kept.
 

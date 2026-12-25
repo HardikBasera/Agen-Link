@@ -54,7 +54,7 @@ Last reviewed: 2026-12-25.
 - **In the Terminal the new AI has to look the summary up itself.** It is told to do that before its first answer. Claude and
   Gemini did so in all of our tests (10 starts each). Gemini may ask you first. If an AI doesn't do it, write "look up what I did before".
 - **A Terminal that is still open isn't told what you did in the Chat meanwhile.** An AI in the Terminal is told when it
-  starts. Restart it, or write "look up what I did before".
+  starts. Write "look up what I did before" there.
 - **The same AI started again in the Terminal isn't told anything,** because a restart there usually means a fresh start.
   In the Chat it is told.
 - **When your message to Gemini is only `/usage` or `/compact`,** the summary waits and goes with the message after it.

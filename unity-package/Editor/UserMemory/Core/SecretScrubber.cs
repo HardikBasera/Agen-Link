@@ -862,7 +862,8 @@ namespace AgenLink.UserMemory
         private static bool MayBeAPassword(string word)
         {
             if (word.Length < 4 || word.Length > 200 || Digits(word) == 0 || IsPath(word) || word.IndexOf("://", StringComparison.Ordinal) > 0) return false;
-            foreach (char c in word) if (char.IsWhiteSpace(c) || c == '[') return false;
+            // Japanese, Chinese and Thai write whole sentences without a space.
+            foreach (char c in word) if (char.IsWhiteSpace(c) || c == '[' || (((c >= '\u0e00' && c < '\u1000') || c >= '\u2e80') && char.IsLetter(c))) return false;
             int dot = word.LastIndexOf('.');
             return dot < 1 || !FileEndings.Contains(word.Substring(dot + 1));
         }

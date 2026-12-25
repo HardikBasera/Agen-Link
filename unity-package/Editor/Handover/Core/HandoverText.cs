@@ -44,7 +44,7 @@ namespace AgenLink.Handover
         {
             if (!plan.Waiting) return "";
             var say = new Teller { ToAi = toAi, NameOf = nameOf, Now = nowUtc, Zone = zone, Live = live };
-            DateTime newest = HandoverRules.LastOf(plan.Works[0]);
+            DateTime newest = plan.Works.Max(w => HandoverRules.LastOf(w));
             List<Work> works = plan.Works.Where(w => newest - HandoverRules.LastOf(w) <= OldAfter).ToList();
             List<Said> turns = works.SelectMany(w => w.Turns.Select(t => new Said(w, t))).OrderBy(s => s.Turn.At).ToList();
             Said last = turns.LastOrDefault();
@@ -137,8 +137,8 @@ namespace AgenLink.Handover
         }
 
         /// <summary>
-        /// Old words as they may stand in a text of ours: no marks of ours, one kind of line end, no empty lines, no control characters, nothing that
-        /// turns the direction of the text around, no half characters.
+        /// Old words as they may stand in a text of ours: no marks of ours, one kind of line end, no empty lines, no control characters, no half
+        /// characters, and nothing that nobody can see: it could hide an order from the user, or a mark of ours from us.
         /// </summary>
         internal static string Clean(string text)
         {
@@ -150,13 +150,19 @@ namespace AgenLink.Handover
                 if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') continue;
                 if (c == '\r' || c == '\n' || c == '\v' || c == '\f' || c == '\u0085' || c == '\u2028' || c == '\u2029') clean.Append('\n');
                 else if (c == '\t') clean.Append(' ');
-                else if (char.IsControl(c) || (c >= '\u202a' && c <= '\u202e') || (c >= '\u2066' && c <= '\u2069')) continue;
+                else if (char.IsControl(c) || IsHidden(c, i > 0 ? text[i - 1] : ' ')) continue;
+                else if (c == '\udb40' && i + 1 < text.Length) i++;   // the plane of tags, a second alphabet that nobody sees
                 else if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1])) clean.Append(c).Append(text[++i]);
                 else clean.Append(char.IsSurrogate(c) ? '\ufffd' : c);
             }
             string rest = WithoutOurs(clean.ToString());
             return string.Join("\n", rest.Split('\n').Select(line => line.TrimEnd()).Where(line => line.Length > 0)).Trim();
         }
+
+        /// <summary>Emoji and some scripts need joiners and selectors; behind a plain letter they have no use.</summary>
+        private static bool IsHidden(char c, char before) =>
+            c == '\u00ad' || c == '\u200b' || c == '\u200e' || c == '\u200f' || (c >= '\u202a' && c <= '\u202e') || (c >= '\u2060' && c <= '\u206f') || c == '\ufeff'
+            || (before < 0x80 && (c == '\u200c' || c == '\u200d' || (c >= '\ufe00' && c <= '\ufe0f')));
 
         /// <summary>At most <paramref name="most"/> characters: the start and, when there is room, the end, cut at word borders, " ... " between.</summary>
         internal static string Shorten(string text, int most)
@@ -193,7 +199,7 @@ namespace AgenLink.Handover
             if (before >= '\u0900' && before <= '\u0dff' && (before & 0x7f) == 0x4d) return false;
             if (!char.IsHighSurrogate(after) || at + 1 >= text.Length || !char.IsLowSurrogate(text[at + 1])) return true;
             int code = char.ConvertToUtf32(after, text[at + 1]);
-            if ((code >= 0x1f3fb && code <= 0x1f3ff) || (code >= 0xe0000 && code <= 0xe007f)) return false;   // skin colours, flags of regions
+            if ((code >= 0x1f3fb && code <= 0x1f3ff) || code >= 0xe0000) return false;   // skin colours, flags of regions
             if (code < 0x1f1e6 || code > 0x1f1ff) return true;
             int letters = 0;   // two of these letters make a flag
             for (int i = at - 2; i >= 0 && text[i] == '\ud83c' && text[i + 1] >= '\udde6' && text[i + 1] <= '\uddff'; i -= 2) letters++;
@@ -281,7 +287,9 @@ namespace AgenLink.Handover
             /// <summary>The user's words. The new AI can't see a picture that was sent with them.</summary>
             private static string Asked(WorkTurn turn)
             {
-                string text = Regex.Replace(Clean(turn.Asked), @"\(with (?=[^()\n]{0,300}\.(?:png|jpe?g|gif|webp|bmp|tga|psd|tiff?)\)$)", "(with a picture you don't have: ", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                string text = Clean(turn.Asked);
+                if (text == "(with a picture)") return "(with a picture you don't have)";
+                text = Regex.Replace(text, @"\(with (?!a picture)(?=[^()\n]{0,300}\.(?:png|jpe?g|gif|webp|bmp|tga|psd|tiff?)\)$)", "(with a picture you don't have: ", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
                 return text.Length > 0 ? text : "(no words)";
             }
 
@@ -296,8 +304,8 @@ namespace AgenLink.Handover
                 foreach (string name in all.Where(w => w.Running).Select(Who).Distinct()) text.Append(Cap(name)).Append(name.StartsWith("you", StringComparison.Ordinal) ? " are" : " is").Append(" still running in the Terminal and may still change files.\n");
                 List<Work> old = all.Where(w => !recent.Contains(w)).ToList();
                 if (old.Count > 0)
-                    text.Append("Older work, more than 7 days before that, is only counted here: ").Append(Count(old.Sum(w => w.Turns.Count), "message")).Append(" to ").Append(string.Join(" and ", old.Select(Who).Distinct()))
-                        .Append(", the newest ").Append(Time(old.Max(w => HandoverRules.LastOf(w)))).Append(".\n");
+                    text.Append("Older work, more than 7 days before this, is not shown here: ").Append(Count(old.Count, "conversation")).Append(" with ").Append(string.Join(" and ", old.Select(Who).Distinct()))
+                        .Append(", the last one ").Append(Time(old.Max(w => HandoverRules.LastOf(w)))).Append(".\n");
                 return text.ToString();
             }
 

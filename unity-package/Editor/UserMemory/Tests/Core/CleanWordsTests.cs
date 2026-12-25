@@ -95,7 +95,8 @@ public class CleanWordsTests
             "add a password door: the player types 4 digits and the door opens. the code is 7341", "the key item is under the rug, make it glow", "show the token count top right",
             "token shop: sword costs 250 tokens, secret skin 9999", "battle pass: 50 tiers, premium pass costs 950 gems", "string password = passwordInput.text;", "public KeyCode jumpKey = KeyCode.Space;",
             "guid: " + Hex, "  m_Script: {fileID: 11500000, guid: " + Hex + ", type: 3}", "const string newGUID = \"" + Hex + "\";", "https://example.com/game/commit/" + Hex,
-            "Level01Room02Door03Key04 is missing", "Assets/Level01/Room02/Door03/Key04.prefab", "PlayerPrefs.SetString(\"unlock_code\", \"WINTER-2026-FOX\");", "", "\n",
+            "Assets/Scripts/Door2.cs(12,5): error CS0103: The name 'password' does not exist in the current context", "Assets/Login.cs(7,9): error CS1061: 'Token' does not contain a definition for 'Secret' and no accessible extension method",
+            "Assets/Key.cs(3,1): error CS0029: Cannot implicitly convert type 'string' to 'UnityEngine.KeyCode'", "the name Door_2b", "Level01Room02Door03Key04 is missing", "Assets/Level01/Room02/Door03/Key04.prefab", "PlayerPrefs.SetString(\"unlock_code\", \"WINTER-2026-FOX\");", "", "\n",
         }) Assert.AreEqual(text, SecretScrubber.CleanWords(text));
         Assert.AreEqual("", SecretScrubber.CleanWords(null));
     }
@@ -124,5 +125,24 @@ public class CleanWordsTests
         Console.WriteLine(text.Length + " characters: " + watch.ElapsedMilliseconds + " ms");
         Assert.IsTrue(clean.EndsWith("pw is [removed: password]\n(a very long line left out)\nthe end"), clean.Substring(clean.Length - 120));
         Assert.Less(watch.ElapsedMilliseconds, 3000);
+    }
+
+    /// <summary>Shapes without a place to end a piece, and shapes that make rules look twice. A chat must not wait for them.</summary>
+    [Test]
+    public void LongTextsOfAnyShape_TakeLittleTime()
+    {
+        double slowest = 0;
+        string shape = "";
+        foreach (string line in new[] { "- item: value 12\n", "    indented = 5;\n", "next:\n", "a password ", "password: ", "key = \"a\", ", "1234-5678 ", "clave mot de passe ", "\"client_secret\": \"", "[x](y) ", "Ab1/", "a@b.", "\n", "\u5bc6\u7801 " })
+        {
+            string text = string.Concat(Enumerable.Repeat(line, 100000 / line.Length));
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            string clean = SecretScrubber.CleanWords(text);
+            double took = watch.Elapsed.TotalMilliseconds;
+            if (took > slowest) { slowest = took; shape = line.Trim(); }
+            Assert.IsNotEmpty(clean);
+        }
+        Console.WriteLine("slowest shape of 100,000 characters: '" + shape + "' " + slowest.ToString("0") + " ms");
+        Assert.Less(slowest, 1500);
     }
 }

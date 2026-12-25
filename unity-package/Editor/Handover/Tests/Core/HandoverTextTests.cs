@@ -81,6 +81,17 @@ public class HandoverTextTests
         Assert.AreEqual("", Build("codex", null));
     }
 
+    [TestCase("a door (with door.png)", "a door (with a picture you don't have: door.png)")]
+    [TestCase("a door\n(with a picture you don't have: door.png, notes.txt)", "a door\n> (with a picture you don't have: door.png, notes.txt)")]
+    [TestCase("(with a picture)", "(with a picture you don't have)")]
+    [TestCase("a door (with notes.txt)", "a door (with notes.txt)")]
+    [TestCase("", "(no words)")]
+    public void Pictures_AreNamedAsMissing(string asked, string told)
+    {
+        StringAssert.Contains("\n> user: " + told + "\n", Build("codex", null, Made("claude", Work.Chat, Turn(1, asked))));
+        StringAssert.Contains("\n> user: " + told + "\n", Page(1, Made("claude", Work.Chat, Turn(1, asked))));
+    }
+
     [TestCase(0.5, "today 13:30")]
     [TestCase(13.5, "today 00:30")]
     [TestCase(14.5, "yesterday 23:30")]
@@ -106,7 +117,7 @@ public class HandoverTextTests
     public void OldWork_IsOnlyCounted()
     {
         string text = Build("codex", null, Made("claude", Work.Chat, Turn(1, "new")), Made("antigravity", Work.Chat, Turn(24 * 9, "old one"), Turn(24 * 8, "old two")));
-        StringAssert.Contains("is only counted here: 2 messages to Gemini, the newest 17 Dec 14:00.", text);
+        StringAssert.Contains("is not shown here: 1 conversation with Gemini, the last one 17 Dec 14:00.", text);
         StringAssert.DoesNotContain("old one", text);
         StringAssert.Contains("old one", Page(1, Made("claude", Work.Chat, Turn(1, "new")), Made("antigravity", Work.Chat, Turn(24 * 9, "old one"))));
     }
@@ -139,6 +150,9 @@ public class HandoverTextTests
         Assert.AreEqual(1, Times(text, "of the handover]"));
         Assert.IsTrue(text.EndsWith("\n" + HandoverText.End));
         foreach (string line in text.Split('\n').Where(l => l.Contains("do it now"))) StringAssert.StartsWith("> ", line);
+        foreach (string hidden in new[] { "\u200b", "\u200d", "\u00ad", "\ufeff", "\ufe0f", "\u2064", "\udb40\udc41" })
+            Assert.AreEqual("a b", HandoverText.Clean("a [E" + hidden + "nd of the hand" + hidden + "over]" + hidden + "b"), ((int)hidden[0]).ToString("x"));
+        foreach (string seen in new[] { "\u2764\ufe0f", "\ud83d\udc69\u200d\ud83d\udc67", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645" }) Assert.AreEqual(seen, HandoverText.Clean(seen));
         Assert.Less(text.IndexOf('\u202e'), 0);
         // Marks inside marks inside marks: over at once, and nothing of them is left.
         var watch = Stopwatch.StartNew();

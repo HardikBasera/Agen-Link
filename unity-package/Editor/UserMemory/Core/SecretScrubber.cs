@@ -283,6 +283,12 @@ namespace AgenLink.UserMemory
         }
 
         /// <summary>
+        /// Cleans words of an old conversation: cuts out what looks secret and keeps the rest, however much that is. Unlike
+        /// <see cref="Scrub"/> it never refuses a text; when it could not be checked, the answer is empty. Any length.
+        /// </summary>
+        public static string CleanWords(string text) => throw new NotImplementedException();
+
+        /// <summary>
         /// Cleans every text field of a note in place and sets <see cref="Note.Scrub"/>. A tag, trigger or scope item with a
         /// finding is dropped, not rewritten; a link that is not the id of a note is dropped; text in fields of a newer
         /// version is cleaned too. The limits count for the note as a whole. A refused note is left as it was.

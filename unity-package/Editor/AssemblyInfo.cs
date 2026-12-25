@@ -12,3 +12,4 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("AgenLink.Editor.Chat.Tests")]
 [assembly: InternalsVisibleTo("AgenLink.Editor.Setup.Tests")]
 [assembly: InternalsVisibleTo("AgenLink.Editor.UserMemory.Tests")]
+[assembly: InternalsVisibleTo("AgenLink.Editor.Handover.Tests")]

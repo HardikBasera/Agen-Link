@@ -195,6 +195,21 @@ public class HandoverRulesTests
         Assert.AreEqual("antigravity 12", MayRead(chatgpt));
     }
 
+    /// <summary>Told at 10, a "no" at 12, then ChatGPT lost the chat. The new one has the "no", and what the lost one knew waits again.</summary>
+    [Test]
+    public void LeftOut_AgainAfterALostChat_CoversWhatTheLostOneKnew()
+    {
+        Say(Start("claude"), 9, 11);
+        Work chatgpt = Start("codex");
+        chatgpt.LeftOutFrom = At(10);
+        chatgpt.LeftOutTo = At(12);
+        Assert.AreEqual("claude 9", Told(chatgpt));
+        HandoverRules.LeaveOut(chatgpt, _line, At(13));
+        Assert.AreEqual("", Told(chatgpt));
+        Assert.AreEqual("declined", MayRead(chatgpt));
+        Assert.AreEqual("claude 9, claude 11", Told(chatgpt, true));
+    }
+
     [Test]
     public void TellItAfterAll_TellsWhatWasLeftOut()
     {

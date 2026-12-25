@@ -55,7 +55,9 @@ namespace AgenLink.Handover
         /// <summary>"Start without it", "Leave it out": the conversation is not told what is waiting, and the tool does not show it.</summary>
         public static void LeaveOut(Work self, DateTime line, DateTime readAt)
         {
-            if (!LeftOut(self)) self.LeftOutFrom = Later(line, self.Told);
+            // A conversation that takes the place of a lost one has its "no", but was told nothing: then this one reaches further back.
+            DateTime from = Later(line, self.Told);
+            self.LeftOutFrom = LeftOut(self) ? Earlier(self.LeftOutFrom, from) : from;
             self.LeftOutTo = Later(self.LeftOutTo, readAt);
             self.Told = Later(self.Told, readAt);
         }

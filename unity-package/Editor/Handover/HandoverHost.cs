@@ -102,11 +102,12 @@ namespace AgenLink.Handover
         public static bool Usable() => !string.IsNullOrEmpty(Root()) && Protector().Available && !MemoryFiles.IsInside(Root(), ProjectFolder());
 
         /// <summary>"Delete the record": forgets what was done in this project. The conversations on screen go on and are recorded again.</summary>
-        public static void DeleteRecord()
+        /// <returns>False when a file is in use, so that it must be tried again. What is on screen then stays as it is, with its button.</returns>
+        public static bool DeleteRecord()
         {
-            Try(() => { Store()?.DeleteProject(); return true; }, false);
-            ChatRecord.ForgetWords(false);
             DateTime now = NextTime();
+            bool deleted = Try(() => Store()?.DeleteProject(now) ?? true, false);
+            ChatRecord.ForgetWords(false);
             // All of them, also the ones that are not kept on: a chat of another AI that comes back later must not bring its words back.
             foreach (Work work in Works())
             {
@@ -120,7 +121,8 @@ namespace AgenLink.Handover
             foreach (Work work in Works()) Record(work);
             _readAt.Clear();
             _files.Clear();
-            Raise();
+            if (deleted) Raise();
+            return deleted;
         }
 
         /// <summary>Reads everything again at the next question. For tests and after the switch.</summary>
@@ -210,9 +212,10 @@ namespace AgenLink.Handover
         public static DateTime NextTime() => Try(() => HandoverRules.NextTime(Clock(), Line(), Works()), Clock());
 
         /// <summary>Keeps a conversation as it is now. Every text in it must already be clean.</summary>
-        public static void Save(Work work)
+        /// <returns>False when nothing was written.</returns>
+        public static bool Save(Work work)
         {
-            Try(() =>
+            return Try(() =>
             {
                 if (!On || !Works().Contains(work)) return false;   // a work from before the switch was used
                 // Only next to words that may hold those of a note. A Terminal's words are not in the work.
@@ -233,6 +236,16 @@ namespace AgenLink.Handover
 
         /// <summary>The terminal host keeps this file's time current while the Terminal runs. It is there only while a record is kept.</summary>
         public static string LiveFile(Work work) => Try(() => Store()?.LiveFile(work.Id) ?? "", "");
+
+        /// <summary>
+        /// An AI just got words of private notes. A Terminal's work learns it at once: its own words come from the AI's file, also after a
+        /// crash of Unity, and then nothing else says which notes may be in them.
+        /// </summary>
+        internal static void KeepNotes()
+        {
+            Work work = Current(Work.Terminal);
+            if (work != null) Save(work);
+        }
 
         // ---- telling ----
 
@@ -278,7 +291,7 @@ namespace AgenLink.Handover
         public static void LeaveOut(Work self, HandoverMessage message)
         {
             HandoverRules.LeaveOut(self, Try(Line, default), message.ReadAt, message.Unfinished);
-            Save(self);
+            if (!Save(self)) DrawLine();   // else the user's no would be forgotten at the next recompile
             Raise();
         }
 
@@ -294,9 +307,12 @@ namespace AgenLink.Handover
                 bool declined;
                 List<Work> works = HandoverRules.MayRead(Works(), Line(), self, out declined);
                 if (works.Count == 0) return !declined ? NothingSentence : view == Work.Terminal ? DeclinedInTerminal : DeclinedSentence;
-                if (page > 0) return HandoverText.Page(works, page, NameOf, Clock(), TimeZoneInfo.Local);
-                string text = HandoverText.Build(new HandoverPlan { Works = works }, self.Ai, NameOf, Live(), Clock(), TimeZoneInfo.Local);
-                Given(self, new HandoverMessage { Text = text, ReadAt = NextTime(), Unfinished = HandoverRules.Unfinished(Works(), Line(), self), Notes = works.SelectMany(w => w.Notes).Distinct().ToList() });
+                string text = page > 0 ? HandoverText.Page(works, page, NameOf, Clock(), TimeZoneInfo.Local)
+                    : HandoverText.Build(new HandoverPlan { Works = works }, self.Ai, NameOf, Live(), Clock(), TimeZoneInfo.Local);
+                var message = new HandoverMessage { Text = text, ReadAt = NextTime(), Unfinished = HandoverRules.Unfinished(Works(), Line(), self), Notes = works.SelectMany(w => w.Notes).Distinct().ToList() };
+                // Some AIs ask for page 1 straight away: then that is what it was given. Else a page is only more of it.
+                if (page == 0 || (page == 1 && self.Given.Length == 0)) Given(self, message);
+                else Guard(message);
                 return text;
             }, NothingSentence);
         }

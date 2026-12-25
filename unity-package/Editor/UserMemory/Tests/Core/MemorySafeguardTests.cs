@@ -202,9 +202,14 @@ public class MemorySafeguardTests
     {
         Note first = Seed(NoteTypes.Technique, "Pool the enemies", "Use one pool for all enemies of a wave and warm it before the wave starts");
         Note second = Seed(NoteTypes.Technique, "Pool size for enemies", "Measure the largest wave first");
+        int told = 0;
+        _service.NewlyHanded = () => told++;
         ServiceReply reply = _service.Recall(new RecallRequest { Query = "enemies pool", Session = "s1" });
         StringAssert.Contains("warm it before the wave starts", reply.Text);
         CollectionAssert.AreEquivalent(new[] { first.Id, second.Id }, _service.RecalledIds);
+        Assert.AreEqual(1, told, "whoever keeps the ids learns it at once");
+        _service.Recall(new RecallRequest { Query = "enemies pool", Session = "s2" });
+        Assert.AreEqual(1, told, "nothing new");
         Assert.AreEqual(0, _store.Usage(first.Id).Uses, "a card is not a use of the note");
     }
 

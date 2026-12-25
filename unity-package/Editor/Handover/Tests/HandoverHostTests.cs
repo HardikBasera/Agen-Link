@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using AgenLink.Handover;
+using AgenLink.UserMemory;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -111,6 +112,100 @@ public class HandoverHostTests
         StringAssert.Contains("purple", message.Text);
         HandoverHost.Given(chat, message);
         StringAssert.DoesNotContain("purple", Kept(chat));
+    }
+
+    // ---- private notes whose words may be in the record ----
+
+    private const string Note = "abcdefgh23";
+
+    /// <summary>Some AIs ask for page 1 straight away.</summary>
+    [Test]
+    public void APageAskedForFirst_CountsAsGiven()
+    {
+        Work old = _lab.Chat("claude", "make a door");
+        old.Notes.Add(Note);
+        HandoverHost.Save(old);
+        TerminalHandover.Begin("codex", false);
+        string page = HandoverHost.Read(Work.Terminal, 1);
+        StringAssert.Contains("make a door", page);
+        CollectionAssert.Contains(UserMemoryHost.RecalledIds, Note, "the commit guard knows it");
+        Assert.AreEqual("ChatGPT has read what you did with Claude.", TerminalHandover.Line().Text);
+        Assert.AreEqual(page, TerminalHandover.Line().Given);
+        string text = HandoverHost.Read(Work.Terminal, 0);
+        HandoverHost.Read(Work.Terminal, 1);
+        Assert.AreEqual(text, TerminalHandover.Line().Given, "after the short record a page is only more of it");
+    }
+
+    /// <summary>The words come from the AI's own file, also after a crash of Unity: then the work must know the note already.</summary>
+    [Test]
+    public void ANoteLookedUpInTheTerminal_IsWrittenDownAtOnce()
+    {
+        TerminalHandover.Begin("claude", false);
+        UserMemoryHost.AddRecalledIds(new[] { Note });
+        HandoverHost.KeepNotes();
+        StringAssert.Contains(Note, Kept(HandoverHost.Current(Work.Terminal)));
+    }
+
+    // ---- files in use while something is deleted or left out ----
+
+    /// <summary>A backup or a virus scanner is reading this file: nobody can delete or replace it now.</summary>
+    private static FileStream Reading(string file) => new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void DeletedWhileAFileIsInUse_ItsWordsNeverComeBack(bool thenNewChat)
+    {
+        string file = Files(_lab.Chat("claude", "make a door").Id + ".bin").Single();
+        _lab.Later();
+        using (Reading(file)) HandoverHost.DeleteRecord();
+        Assert.IsTrue(File.Exists(file));
+        _lab.Later();
+        if (thenNewChat) HandoverHost.DrawLine();
+        _lab.Recompile();
+        Assert.AreEqual("", Told("codex"));
+        Assert.IsFalse(File.Exists(file), "it goes as soon as it is free");
+    }
+
+    /// <summary>Not even the line can be drawn: then the window must not say that the record is deleted.</summary>
+    [Test]
+    public void DeletedWhileNothingCanBeWritten_ItSaysSo()
+    {
+        HandoverHost.DrawLine();
+        string file = Files(_lab.Chat("claude", "make a door").Id + ".bin").Single();
+        using (Reading(file))
+        using (Reading(Files("line.bin").Single())) Assert.IsFalse(HandoverHost.DeleteRecord());
+        Assert.IsTrue(HandoverHost.DeleteRecord(), "tried again");
+        _lab.Recompile();
+        Assert.AreEqual("", Told("codex"));
+    }
+
+    [Test]
+    public void SwitchedOffAndOnWhileAFileIsInUse_ItsWordsNeverComeBack()
+    {
+        string file = Files(_lab.Chat("claude", "make a door").Id + ".bin").Single();
+        using (Reading(file))
+        {
+            Switch(false, true);
+            Switch(true, true);
+            Assert.AreEqual("", Told("codex"));
+        }
+        _lab.Recompile();
+        Assert.AreEqual("", Told("codex"));
+        Assert.IsFalse(File.Exists(file), "it goes as soon as it is free");
+    }
+
+    [Test]
+    public void LeftOutWhileItsFileIsInUse_ItStaysLeftOut()
+    {
+        _lab.Chat("claude", "make a door");
+        Work chat = _lab.Chat("codex", "hello");
+        chat.Told = default;
+        HandoverMessage message = HandoverHost.For(chat);
+        StringAssert.Contains("make a door", message.Text);
+        using (Reading(Files(chat.Id + ".bin").Single())) HandoverHost.LeaveOut(chat, message);
+        _lab.Recompile();
+        Assert.AreEqual("", HandoverHost.For(HandoverHost.Current(Work.Chat)).Text);
+        StringAssert.DoesNotContain("make a door", HandoverHost.Read(Work.Chat, 1));
     }
 
     // ---- files that cannot be read, and files that need not be ----

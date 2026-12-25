@@ -211,6 +211,33 @@ public class HandoverStoreTests
         Assert.IsFalse(Directory.Exists(folder));
     }
 
+    /// <summary>A backup or a virus scanner is reading it: nobody can delete it now.</summary>
+    private static FileStream Reading(string file) => new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+    [Test]
+    public void AnOldFileInUse_KeepsTheLineAboveIt()
+    {
+        DateTime now = DateTime.UtcNow;
+        Store().Save(Example());
+        Store().DrawLine(now.AddDays(-40));
+        string file = Path.Combine(Directory.GetDirectories(_root).Single(), "abcdefgh1234.bin");
+        File.SetLastWriteTimeUtc(file, now.AddDays(-41));
+        using (Reading(file)) HandoverStore.DeleteOld(_root, now);
+        Assert.IsTrue(File.Exists(file));
+        Assert.AreEqual(now.AddDays(-40), Store().Line(now), "else its words from before New chat would be told");
+    }
+
+    [Test]
+    public void SwitchedOffWhileAFileIsInUse_ItGoesAtTheNextStart()
+    {
+        Store().Save(Example());
+        string file = Path.Combine(Directory.GetDirectories(_root).Single(), "abcdefgh1234.bin");
+        using (Reading(file)) HandoverStore.SetOff(_root, true, DateTime.UtcNow);
+        Assert.IsTrue(File.Exists(file));
+        HandoverStore.DeleteOld(_root, DateTime.UtcNow);
+        Assert.IsFalse(File.Exists(file));
+    }
+
     [Test]
     public void TooManyWorks_TheNewestStay()
     {
@@ -243,7 +270,9 @@ public class HandoverStoreTests
         HandoverStore.SetOff(_root, false, at.AddHours(1));
         Assert.IsFalse(HandoverStore.IsOff(_root));
         Assert.AreEqual(at.AddHours(1), HandoverStore.SwitchedAt(_root), "the other open projects may look only now");
-        Store().Save(Example());
+        Work later = Example();
+        later.Started = at.AddHours(1);
+        Store().Save(later);
         HandoverStore.SetOff(_root, false, at.AddHours(2));
         Assert.AreEqual(1, Store().Load().Count, "it was on: nothing goes");
     }
@@ -253,7 +282,7 @@ public class HandoverStoreTests
     {
         Store().Save(Example());
         Store().DrawLine(DateTime.UtcNow);
-        Store().DeleteProject();
+        Assert.IsTrue(Store().DeleteProject(DateTime.UtcNow));
         Assert.AreEqual(0, Store().Load().Count);
         Assert.AreNotEqual(default(DateTime), Store().Line(DateTime.UtcNow));
     }

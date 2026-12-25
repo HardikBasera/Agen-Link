@@ -77,8 +77,9 @@ namespace AgenLink.Handover
             bool sure = false;
             delete = Button(null, HandoverSays.Delete, "btn quiet", () =>
             {
-                if (sure) { HandoverHost.DeleteRecord(); delete.SetEnabled(false); }
-                delete.Q<Label>().text = sure ? HandoverSays.Deleted : HandoverSays.DeleteSure;
+                bool deleted = sure && HandoverHost.DeleteRecord();
+                delete.SetEnabled(!deleted);
+                delete.Q<Label>().text = deleted ? HandoverSays.Deleted : sure ? HandoverSays.NotDeleted : HandoverSays.DeleteSure;
                 sure = true;   // the first click asks, the second one deletes
             });
             box.Add(Box("buttons", delete));

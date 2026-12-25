@@ -235,6 +235,7 @@ namespace AgenLink
                 case "modify_gameobject": return Ops.GameObjectOps.Modify(line);
                 case "set_component_properties": return Ops.PropertyEngine.Set(line);
                 case "manage_asset": return Ops.AssetOps.Handle(line);
+                case "handover_read": return Handover.HandoverCommands.Read(line);
                 default: return Handle(command, p);
             }
         }

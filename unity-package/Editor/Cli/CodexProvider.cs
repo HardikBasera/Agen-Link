@@ -113,7 +113,7 @@ namespace AgenLink.Cli
         /// default_tools_approval_mode="auto" auto-approves OUR tools only — Codex's own sandbox and
         /// --ask-for-approval defaults are deliberately left untouched.
         /// </summary>
-        public override List<string> BuildArgs()
+        public override List<string> BuildArgs(string view, string handover)
         {
             var args = new List<string>();
             try
@@ -128,23 +128,14 @@ namespace AgenLink.Cli
                 }
 
                 // AGENTS.md already carries the hard rules; this is the extra steering Claude gets via
-                // --append-system-prompt. It also carries the personal-memory sentence while the memory is on.
-                string instructions = SystemPromptNow(out bool memory);
+                // --append-system-prompt. It also carries the personal-memory sentence while the memory is on. The tool
+                // server is told, so that it does not send that one a second time.
+                string instructions = SystemPromptNow(handover, out bool memory);
 
                 string prefix = "mcp_servers." + ServerId + ".";
                 Add(args, prefix + "command", Toml.Str(node));
                 Add(args, prefix + "args", Toml.StrArray(mcpPath.Replace("\\", "/")));
-                var env = new List<KeyValuePair<string, string>>
-                {
-                    // AGEN_LINK_PROJECT_ROOT + AGEN_LINK_CLI let the MCP server's memory tools locate
-                    // the shared store and tag who wrote each note.
-                    new KeyValuePair<string, string>("AGEN_LINK_PORT", BridgeSettings.SessionPort.ToString()),
-                    new KeyValuePair<string, string>("AGEN_LINK_PROJECT_ROOT", ConfigBuilder.ProjectRoot().Replace("\\", "/")),
-                    new KeyValuePair<string, string>("AGEN_LINK_CLI", Id),
-                };
-                // The sentence is in developer_instructions, so the tool server must not send it a second time.
-                if (memory) env.Add(new KeyValuePair<string, string>(MemoryPromptEnv, "1"));
-                Add(args, prefix + "env", Toml.InlineTable(env.ToArray()));
+                Add(args, prefix + "env", Toml.InlineTable(ConfigBuilder.ServerEnv(Id, view, handover, memory).ToArray()));
                 Add(args, prefix + "default_tools_approval_mode", Toml.Str("auto"));
                 Add(args, prefix + "startup_timeout_sec", "30");
 

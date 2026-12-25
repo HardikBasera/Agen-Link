@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { agenLinkRequest } from "./agenLinkClient.js";
+import { addHandover } from "./handover.js";
 import { memoryTools } from "./memory.js";
 import { addUserMemory } from "./userMemory.js";
 
@@ -9,6 +10,8 @@ export interface ToolDef {
   schema: z.ZodRawShape;
   /** MCP hints for the program that runs the AI. ChatGPT (codex) asks the user before a tool that does not say it only reads. */
   annotations?: { readOnlyHint: boolean };
+  /** Marks for one AI's program, sent as the tool's `_meta`. */
+  meta?: Record<string, unknown>;
   run: (port: number, args: Record<string, unknown>) => Promise<unknown>;
 }
 
@@ -569,3 +572,6 @@ tools.push(...memoryTools);
 // The user's personal memory (kept by the Editor, private to this Windows account): its two tools, and its hooks
 // into the tools above. Adds nothing when the user switched the memory off.
 addUserMemory(tools);
+
+// What the user did in this project in other conversations. Adds nothing when the user switched the handover off.
+addHandover(tools);

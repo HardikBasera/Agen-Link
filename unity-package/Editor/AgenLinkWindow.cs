@@ -47,6 +47,11 @@ namespace AgenLink
         private string _termStatus = "idle";
         private bool _termExited;
 
+        // the line over the terminal: what its AI is told about work with other AIs. Made when something changed, not while drawing
+        private Handover.TerminalLine _handover;
+        private bool _handoverChanged = true, _handoverOpen, _handoverSure;
+        private Vector2 _handoverScroll;
+
         // history tab
         private ConversationHistoryView _historyView;
 
@@ -112,6 +117,7 @@ namespace AgenLink
         {
             _tab = MigrateTab(_tab, ref _tabsVersion);
             Setup.HelperStore.CheckNodeSoon();   // so starting a session doesn't wait for it
+            Handover.HandoverHost.Changed += OnHandoverChanged;
             TryReconnectTerminal();
             SyncChat();
             SyncMemory();
@@ -119,6 +125,7 @@ namespace AgenLink
 
         private void OnDisable()
         {
+            Handover.HandoverHost.Changed -= OnHandoverChanged;
             _memory?.KeepDraft(); // a half-typed note survives a recompile
             _chat?.Detach(); // its helper keeps running too, so a recompile can't interrupt a reply
             // Drop the terminal socket but DO NOT stop the host — it must survive reloads/closes.
@@ -292,6 +299,8 @@ namespace AgenLink
                 if (GUILayout.Button("Open Agen-Link Setup", GUILayout.Width(170))) Setup.SetupWindow.Open();
             }
 
+            if (alive && DrawHandover()) return;
+
             if (Setup.HelperStore.TerminalHost == null)
             {
                 EditorGUILayout.HelpBox(Setup.HelperStore.Problem, MessageType.Warning);
@@ -318,6 +327,47 @@ namespace AgenLink
             KeepKeyboardCaptured();
         }
 
+        private void OnHandoverChanged() { _handoverChanged = true; Repaint(); }
+
+        /// <summary>
+        /// The line about the handover. True while "See it" is open: the text then takes the terminal's place, because the terminal keeps the
+        /// keyboard to itself and nothing could be selected beside it.
+        /// </summary>
+        private bool DrawHandover()
+        {
+            // Only at the start of a round of drawing: every later step of it expects the same controls.
+            if (_handoverChanged && Event.current.type == EventType.Layout)
+            {
+                _handoverChanged = false;
+                _handover = Handover.TerminalHandover.Line();
+                if (_handover == null || _handover.Given.Length == 0) _handoverOpen = _handoverSure = false;
+            }
+            if (_handover == null) return false;
+
+            bool open = _handoverOpen, given = _handover.Given.Length > 0, delete = false;
+            EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
+            GUILayout.Label(_handover.Text, EditorStyles.wordWrappedLabel);
+            bool act = GUILayout.Button(!given ? "Restart without it" : open ? "Hide" : "See it", GUILayout.ExpandWidth(false));
+            bool close = GUILayout.Button(new GUIContent("✕", "Close this line"), GUILayout.ExpandWidth(false));
+            EditorGUILayout.EndHorizontal();
+            if (open)
+            {
+                GUILayout.Label(_handover.Details, EditorStyles.wordWrappedLabel);
+                _handoverScroll = EditorGUILayout.BeginScrollView(_handoverScroll);
+                float height = EditorStyles.wordWrappedLabel.CalcHeight(new GUIContent(_handover.Given), position.width - 30);
+                EditorGUILayout.SelectableLabel(_handover.Given, EditorStyles.wordWrappedLabel, GUILayout.MinHeight(height));
+                EditorGUILayout.EndScrollView();
+                delete = GUILayout.Button(_handoverSure ? "Click again to delete it" : "Delete the record", GUILayout.ExpandWidth(false));
+            }
+
+            if (close) { Handover.TerminalHandover.Close(); OnHandoverChanged(); }
+            else if (act && given) { _handoverOpen = !open; _handoverSure = false; }
+            else if (act) RestartTerminal(withoutHandover: true);
+            else if (delete && _handoverSure) Handover.HandoverHost.DeleteRecord();
+            else if (delete) _handoverSure = true;   // the first click asks, the second one deletes
+            return open;
+        }
+
         // The Terminal tab owns the keyboard. Unity only yields its editor shortcuts to a window when
         // a real text field owns focus and is being edited (EditorGUIUtility.editingTextField alone
         // does not gate the modern ShortcutManager), so we park a 1x1 text field off-screen and keep
@@ -334,7 +384,7 @@ namespace AgenLink
 
         private bool _termWaitingForNode; // right after Unity starts, Node's version may still be being checked
 
-        private void StartTerminal()
+        private void StartTerminal(bool withoutHandover = false)
         {
             EnsureTerminalObjects();
             _termExited = false; _termStatus = "starting…"; Repaint();
@@ -344,11 +394,12 @@ namespace AgenLink
             {
                 _termWaitingForNode = false;
                 if (this != null) TerminalStarted(error);
-            });
+            }, withoutHandover);
         }
 
         private void TerminalStarted(string err)
         {
+            OnHandoverChanged();
             if (err != null)
             {
                 _termStatus = "failed";
@@ -362,7 +413,7 @@ namespace AgenLink
             }
         }
 
-        private void RestartTerminal() { StopTerminal(); StartTerminal(); }
+        private void RestartTerminal(bool withoutHandover = false) { StopTerminal(); StartTerminal(withoutHandover); }
 
         private void StopTerminal()
         {

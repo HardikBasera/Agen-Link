@@ -764,12 +764,8 @@ namespace AgenLink.UserMemory
             return action.Length == 0 || action == "save" || action == "update";
         }
 
-        private static bool TokenMatches(JToken sent)
-        {
-            string expected = _token;
-            if (string.IsNullOrEmpty(expected) || sent == null || sent.Type != JTokenType.String) return false;
-            return MemoryCrypto.FixedTimeEquals(Encoding.UTF8.GetBytes((string)sent), Encoding.UTF8.GetBytes(expected));
-        }
+        /// <summary>Whether a request carries this Editor session's token. Also for the other command that hands out the user's own words.</summary>
+        internal static bool TokenMatches(JToken sent) => MemoryCommands.TokenFits(sent, _token);
 
         /// <summary>One response line in the bridge's error shape, with the request's id as it was sent.</summary>
         private static string Answer(JToken id, string sentence)

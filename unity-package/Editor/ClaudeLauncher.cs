@@ -1,10 +1,13 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Rendering;
+using AgenLink.Handover;
 using AgenLink.Setup;
 
 namespace AgenLink
@@ -33,29 +36,51 @@ namespace AgenLink
             return node != null;
         }
 
+        /// <summary>
+        /// What an AI's tool server is told at its start, for the config of every AI. AGEN_LINK_PROJECT_ROOT + AGEN_LINK_CLI let its
+        /// memory tools locate the shared store and tag who wrote each note.
+        /// </summary>
+        /// <param name="view">Where the AI runs, <see cref="Work.Chat"/> or <see cref="Work.Terminal"/>. A server that is told nothing takes itself for the Terminal's.</param>
+        /// <param name="handover">The AIs whose work waits for this start, or empty. Only names: other programs can read a config.</param>
         /// <param name="memoryPrompt">
-        /// True when Claude's start prompt already carries the personal-memory sentence: the tool server is then told
+        /// True when the AI's start prompt already carries the personal-memory sentence: the tool server is then told
         /// (<see cref="Cli.CliProvider.MemoryPromptEnv"/>) not to send the sentence a second time.
         /// </param>
-        public static string WriteMcpConfigTemp(bool memoryPrompt = false)
+        internal static List<KeyValuePair<string, string>> ServerEnv(string cli, string view, string handover, bool memoryPrompt)
+        {
+            var env = new List<KeyValuePair<string, string>>();
+            void Add(string name, string value) => env.Add(new KeyValuePair<string, string>(name, value));
+            Add("AGEN_LINK_PORT", BridgeSettings.SessionPort.ToString());
+            Add("AGEN_LINK_PROJECT_ROOT", ProjectRoot().Replace("\\", "/"));
+            Add("AGEN_LINK_CLI", cli);
+            if (memoryPrompt) Add(Cli.CliProvider.MemoryPromptEnv, "1");
+            if (view == Work.Chat || handover.Length > 0) Add("AGEN_LINK_VIEW", view);
+            if (handover.Length > 0) Add("AGEN_LINK_HANDOVER", handover);
+            return env;
+        }
+
+        /// <summary>The tool server as an entry of a JSON config.</summary>
+        internal static JObject ServerEntry(string node, string server, List<KeyValuePair<string, string>> env) => new JObject
+        {
+            ["command"] = node,
+            ["args"] = new JArray(server.Replace("\\", "/")),
+            ["env"] = new JObject(env.Select(e => new JProperty(e.Key, e.Value))),
+        };
+
+        /// <summary>Claude's config file. See <see cref="ServerEnv"/> for the parameters.</summary>
+        public static string WriteMcpConfigTemp(bool memoryPrompt = false, string view = Work.Terminal, string handover = "")
         {
             if (!FindMcpServer(out string node, out string mcpPath)) throw new Exception(HelperStore.Problem);
 
-            string jsonPath = mcpPath.Replace("\\", "/");
-            int port = BridgeSettings.SessionPort;
-            string root = ProjectRoot().Replace("\\", "/");
-            // AGEN_LINK_PROJECT_ROOT + AGEN_LINK_CLI let the MCP server's memory tools locate the
-            // shared store and tag who wrote each note. Same env goes to the Antigravity config below.
-            string json = "{\"mcpServers\":{\"agenlink\":{\"command\":" + Json.Str(node) + ",\"args\":[" + Json.Str(jsonPath) +
-                          "],\"env\":{\"AGEN_LINK_PORT\":" + Json.Str(port.ToString()) +
-                          ",\"AGEN_LINK_PROJECT_ROOT\":" + Json.Str(root) +
-                          ",\"AGEN_LINK_CLI\":" + Json.Str("claude") +
-                          (memoryPrompt ? "," + Json.Str(Cli.CliProvider.MemoryPromptEnv) + ":" + Json.Str("1") : "") + "}}}}";
+            var config = new JObject
+            {
+                ["mcpServers"] = new JObject { ["agenlink"] = ServerEntry(node, mcpPath, ServerEnv("claude", view, handover, memoryPrompt)) },
+            };
 
-            // Per-project filename: two Editors open on different projects must not overwrite each
-            // other's config between write and claude launch.
-            string file = Path.Combine(Path.GetTempPath(), "agenlink-mcp-" + ProjectHash() + ".json");
-            File.WriteAllText(file, json, new UTF8Encoding(false));
+            // A name per project and view: two Editors open on different projects, or the Chat and the Terminal, must not
+            // overwrite each other's config between write and claude launch.
+            string file = Path.Combine(Path.GetTempPath(), "agenlink-mcp-" + ProjectHash() + (view == Work.Chat ? "-chat" : "") + ".json");
+            File.WriteAllText(file, config.ToString(Newtonsoft.Json.Formatting.None), new UTF8Encoding(false));
             return file;
         }
 
@@ -83,7 +108,8 @@ namespace AgenLink
         public static bool WriteAntigravityMcpConfig() => WriteAntigravityMcpConfig(out _);
 
         /// <summary>As above; <paramref name="problem"/> says in plain words why nothing was wired when it returns false.</summary>
-        public static bool WriteAntigravityMcpConfig(out string problem)
+        /// <param name="handover">The AIs whose work waits for this start of the Terminal, or empty.</param>
+        public static bool WriteAntigravityMcpConfig(out string problem, string handover = "")
         {
             string home = Cli.CliProvider.SpecialFolder(Environment.SpecialFolder.UserProfile);
             // agy kept its Gemini-CLI predecessor's ".gemini" directory — this path is correct, don't "fix" it.
@@ -109,17 +135,7 @@ namespace AgenLink
             else if ((servers = cfg["mcpServers"] as JObject) == null) { problem = unreadable; return false; }
 
             if (!FindMcpServer(out string node, out string mcpPath)) { problem = HelperStore.Problem; return false; }
-            servers["agenlink"] = new JObject
-            {
-                ["command"] = node,
-                ["args"] = new JArray(mcpPath.Replace("\\", "/")),
-                ["env"] = new JObject
-                {
-                    ["AGEN_LINK_PORT"] = BridgeSettings.SessionPort.ToString(),
-                    ["AGEN_LINK_PROJECT_ROOT"] = ProjectRoot().Replace("\\", "/"),
-                    ["AGEN_LINK_CLI"] = "antigravity",
-                },
-            };
+            servers["agenlink"] = ServerEntry(node, mcpPath, ServerEnv("antigravity", Work.Terminal, handover, false));
 
             File.WriteAllText(cfgPath, cfg.ToString(Newtonsoft.Json.Formatting.Indented), new UTF8Encoding(false));
             problem = null;

@@ -20,19 +20,17 @@ namespace AgenLink.Handover
     internal sealed class ChatRecord
     {
         // SessionState, because a reply that writes a script recompiles this class away. Memory of the Editor, never a file.
-        private const string SeenKey = "AgenLink.Handover.Seen", SentKey = "AgenLink.Handover.Sent", NewKey = "AgenLink.Handover.NewChat", KeptKey = "AgenLink.Chat.Kept.";
+        private const string SeenKey = "AgenLink.Handover.Seen", SentKey = "AgenLink.Handover.Sent", NewKey = "AgenLink.Handover.NewChat", AfterAllKey = "AgenLink.Handover.AfterAll", StoppedKey = "AgenLink.Handover.Stopped", KeptKey = "AgenLink.Chat.Kept.";
         private const int MostKept = 8 * 1024 * 1024;
 
         private readonly ChatModel _model;
         private Dictionary<string, DateTime> _seen; // user item id -> when it was seen first, so that a deleted record isn't written again
-        private double _stoppedAt = -1000;
-        private string _afterAll;   // the conversation in which the user said "Tell it after all"
 
         /// <summary>What the next message will carry; empty when nothing waits.</summary>
         public HandoverMessage Message { get; private set; } = HandoverMessage.Nothing;
         /// <summary>What the user left out, while nothing new waits.</summary>
         public HandoverMessage Left { get; private set; } = HandoverMessage.Nothing;
-        /// <summary>The last message was accepted, but the summary didn't arrive with it.</summary>
+        /// <summary>The last message was accepted, but the summary didn't arrive with it. It waits for the next one.</summary>
         public bool Failed { get; private set; }
         /// <summary>Called after every <see cref="Look"/>.</summary>
         public Action Redraw;
@@ -65,7 +63,7 @@ namespace AgenLink.Handover
                 if (!messages) Seen = new Dictionary<string, DateTime>();
                 Work next = HandoverHost.Begin(_model.CliId, Work.Chat);
                 // The same chat is still on screen, so what the user left out of it stays left out.
-                if (_model.Lost && work != null && work.Id != _afterAll) { next.LeftOutFrom = work.LeftOutFrom; next.LeftOutTo = work.LeftOutTo; }
+                if (_model.Lost && work != null && work.Id != AfterAll) { next.LeftOutFrom = work.LeftOutFrom; next.LeftOutTo = work.LeftOutTo; }
                 Failed = false;
             }
             if (messages) Save();
@@ -86,7 +84,7 @@ namespace AgenLink.Handover
             else if (item.Kind == "handover") Delivered();
             else if (item.Kind == "turn" && item.Str("turn").Length > 0)
             {
-                if (item.Str("status") == "stopped") _stoppedAt = EditorApplication.timeSinceStartup;
+                if (item.Str("status") == "stopped") SessionState.SetInt(StoppedKey, (int)EditorApplication.timeSinceStartup);
                 Save();
                 LookForDelivery();
                 Look();
@@ -125,7 +123,8 @@ namespace AgenLink.Handover
         public void Look()
         {
             Work work = Now;
-            Message = work == null ? HandoverMessage.Nothing : HandoverHost.For(work, work.Id == _afterAll);
+            Message = work == null ? HandoverMessage.Nothing : HandoverHost.For(work, work.Id == AfterAll);
+            if (!Message.Waiting) Failed = false;
             Left = work == null || Message.Waiting || !HandoverRules.LeftOut(work) ? HandoverMessage.Nothing : HandoverHost.For(work, true);
             Redraw?.Invoke();
         }
@@ -134,7 +133,7 @@ namespace AgenLink.Handover
         public void Sending(JObject command)
         {
             Work work = Now;
-            HandoverMessage message = work == null ? HandoverMessage.Nothing : HandoverHost.For(work, work.Id == _afterAll);
+            HandoverMessage message = work == null ? HandoverMessage.Nothing : HandoverHost.For(work, work.Id == AfterAll);
             Sent = message.Waiting ? message : null;
             Failed = false;
             SessionState.EraseString(NewKey);   // the helper refused New chat, and the user goes on
@@ -152,22 +151,22 @@ namespace AgenLink.Handover
 
         public void LeaveOut()
         {
-            _afterAll = null;
+            AfterAll = "";
             Failed = false;
             if (Now != null) HandoverHost.LeaveOut(Now, Message);
         }
 
         public void TellAfterAll()
         {
-            _afterAll = Now?.Id;
+            AfterAll = Now?.Id ?? "";
             Look();
         }
 
-        /// <summary>"Try again": the next message carries the summary again. The line says so.</summary>
-        public void TryAgain()
+        /// <summary>The conversation in which the user said "Tell it after all", until a message has carried it.</summary>
+        private static string AfterAll
         {
-            Failed = false;
-            Look();
+            get => SessionState.GetString(AfterAllKey, "");
+            set => SessionState.SetString(AfterAllKey, value);
         }
 
         private void Delivered()
@@ -176,7 +175,7 @@ namespace AgenLink.Handover
             HandoverMessage sent = Sent;
             if (work == null || sent == null) return;   // a second window was faster
             Sent = null;
-            _afterAll = null;
+            AfterAll = "";
             Failed = false;
             HandoverHost.Given(work, sent);   // looks again through Changed
         }
@@ -204,14 +203,14 @@ namespace AgenLink.Handover
             Save();
             Work work = Now;
             WorkTurn last = work?.Turns.LastOrDefault();
-            if (last != null && last.End == TurnEnd.Stopped && EditorApplication.timeSinceStartup - _stoppedAt < 60)
+            if (last != null && last.End == TurnEnd.Stopped && EditorApplication.timeSinceStartup - SessionState.GetInt(StoppedKey, -1000) < 60)
             {
                 // The menu asks to stop the reply before switching, so this stop was the switch.
                 last.End = TurnEnd.CutOff;
                 last.EndNote = "the user switched AI";
                 HandoverHost.Save(work);
             }
-            _stoppedAt = -1000;
+            SessionState.EraseInt(StoppedKey);
             Sent = null;
             if (!HasMessages(_model)) return;   // also a kept chat whose helper never started: it stays kept
             SessionState.EraseString(KeptKey + _model.CliId);
@@ -246,6 +245,10 @@ namespace AgenLink.Handover
             }
         }
 
+        /// <summary>The other AIs whose chat comes back when the user goes to them, by name.</summary>
+        internal static List<string> Kept(string ai) =>
+            CliRegistry.All.Where(p => p.Id != ai && HandoverHost.On && SessionState.GetString(KeptKey + p.Id, "").Length > 0).Select(p => p.ChatName).ToList();
+
         /// <summary>The switch in Settings, a deleted record, a text that arrived, or work done in the Terminal.</summary>
         public void Changed()
         {
@@ -260,6 +263,7 @@ namespace AgenLink.Handover
         internal static void ForgetWords(bool chats)
         {
             SessionState.EraseString(SentKey);
+            SessionState.EraseString(AfterAllKey);
             if (chats) foreach (CliProvider p in CliRegistry.All) SessionState.EraseString(KeptKey + p.Id);
         }
 

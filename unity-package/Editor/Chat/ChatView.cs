@@ -69,7 +69,7 @@ namespace AgenLink.Chat
             _pop.RegisterCallback<PointerDownEvent>(e => { if (e.target == _pop) Close(); });
             RegisterCallback<KeyDownEvent>(e => { if (e.keyCode == KeyCode.Escape && _pop.style.display == DisplayStyle.Flex) { Close(); e.StopPropagation(); } }, TrickleDown.TrickleDown);
 
-            _record.Redraw = () => { _line.Draw(); if (_model.Items.Count == 0) _thread.Rebuild(); };
+            _record.Redraw = () => { _line.Draw(); _thread.RefreshEmpty(); };
             _model.Reset = () => { KeepOrClearUndo(_model); _record.Opened(); _thread.Rebuild(); Refresh(); };
             _model.ItemChanged = (item, isNew) =>
             {

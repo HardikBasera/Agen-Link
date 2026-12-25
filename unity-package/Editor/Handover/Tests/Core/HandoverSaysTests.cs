@@ -10,9 +10,14 @@ public class HandoverSaysTests
         Assert.AreEqual("ChatGPT will know what you did with Claude. OpenAI gets a short summary with your next message.", HandoverSays.Waiting("ChatGPT", "OpenAI", "Claude", false));
         Assert.AreEqual("Claude will know what you did here last. Anthropic gets a short summary with your next message.", HandoverSays.Waiting("Claude", "Anthropic", "Claude", true));
         Assert.AreEqual("ChatGPT doesn't know about your work with Claude and Gemini.", HandoverSays.LeftOut("ChatGPT", "Claude and Gemini", false));
+        Assert.AreEqual("ChatGPT didn't get the summary. OpenAI gets it with your next message.", HandoverSays.Failed("ChatGPT", "OpenAI"));
         Assert.AreEqual("Start without it", HandoverSays.LeaveOut(false));
         Assert.AreEqual("Leave it out", HandoverSays.LeaveOut(true));
     }
+
+    /// <summary>New chat also closes the chats that were kept for the way back.</summary>
+    [Test]
+    public void NewChat_SaysThatItCountsForEveryAi() => Assert.AreEqual("Starts fresh with every AI. No AI is told what you did before.", HandoverSays.NewChat);
 
     [Test]
     public void InTheChat_ItSaysWhatTheAiGot()

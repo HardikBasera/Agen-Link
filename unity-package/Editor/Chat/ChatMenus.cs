@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using AgenLink.Handover;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine.UIElements;
@@ -69,7 +71,7 @@ namespace AgenLink.Chat
                 }, m.Id == "full" ? "full" : ""));
         }
 
-        /// <summary>The three AIs. A conversation can't move between them; what was done does (<see cref="Handover.ChatRecord"/>).</summary>
+        /// <summary>The three AIs. A conversation can't move between them; what was done does (<see cref="ChatRecord"/>).</summary>
         public static void FillAi(VisualElement menu, ChatModel model, Action<string> pick)
         {
             VisualElement row = Box("ai-row");
@@ -81,8 +83,10 @@ namespace AgenLink.Chat
                 row.Add(b);
             }
             menu.Add(row);
+            List<string> kept = ChatRecord.Kept(model.CliId);
             menu.Add(Text(model.Busy ? "Stop the reply to switch AI"
-                : model.Items.Any(i => i.Kind == "user") && Handover.HandoverHost.On ? Handover.HandoverSays.MenuHint(model.Ai) : "Switching AI starts a new chat", "hint ai-hint"));
+                : model.Items.Any(i => i.Kind == "user") && HandoverHost.On ? HandoverSays.MenuHint(model.Ai)
+                : kept.Count > 0 ? HandoverSays.ComesBack(HandoverHost.Join(kept), kept.Count > 1) : "Switching AI starts a new chat", "hint wrap ai-hint"));
         }
 
         public static void FillModel(VisualElement menu, ChatModel model, Action<JObject> send, Action refill)

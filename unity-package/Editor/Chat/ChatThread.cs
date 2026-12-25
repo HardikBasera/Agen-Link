@@ -23,6 +23,7 @@ namespace AgenLink.Chat
         private readonly VisualElement _col;
         private bool _details;
         private ChatItem _late;
+        private string _lastAsked = "";   // what the empty page says about it now
 
         /// <param name="waiting">What the next message tells the AI about earlier work.</param>
         /// <param name="switchAi">Goes on with another AI, as its button in the menu does.</param>
@@ -43,6 +44,21 @@ namespace AgenLink.Chat
             foreach (ChatItem i in _model.Items) Place(i);
             foreach (ChatItem i in _model.Items) if (i.Kind == "turn") FinishTurn();
             ToEnd();
+        }
+
+        /// <summary>
+        /// Something else may wait for the next message now. The empty page is drawn again only then: a button that is replaced under the
+        /// mouse loses its click.
+        /// </summary>
+        public void RefreshEmpty()
+        {
+            if (_model.Items.Count == 0 && LastAsked() != _lastAsked) Rebuild();
+        }
+
+        private string LastAsked()
+        {
+            HandoverMessage waiting = _waiting();
+            return waiting.Waiting && waiting.LastAsked.Length > 0 ? HandoverSays.LastAsked(waiting.LastAi, waiting.LastAsked) : "";
         }
 
         public void Changed(ChatItem item, bool isNew)
@@ -389,10 +405,10 @@ namespace AgenLink.Chat
             Label title = Text("What do you want to make?", "empty-title wrap");
             _col.Add(title);
             _col.Add(Text("Describe it in your own words. " + _model.Ai + " can see your open scene.", "empty-sub wrap"));
-            HandoverMessage waiting = _waiting();
-            if (waiting.Waiting && waiting.LastAsked.Length > 0)
+            _lastAsked = LastAsked();
+            if (_lastAsked.Length > 0)
             {
-                _col.Add(Text(HandoverSays.LastAsked(waiting.LastAi, waiting.LastAsked), "last-asked wrap"));
+                _col.Add(Text(_lastAsked, "last-asked wrap"));
                 _col.Add(Button("right", HandoverSays.GoOn, "suggest", () => _suggest(HandoverSays.GoOnWords)));
                 return;
             }

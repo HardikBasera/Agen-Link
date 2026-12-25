@@ -29,7 +29,7 @@ namespace AgenLink.Handover.Tests
         private static readonly string[] Keys =
         {
             "AgenLink.Handover.chat", "AgenLink.Handover.terminal", "AgenLink.Handover.Seen", "AgenLink.Handover.Sent", "AgenLink.Chat.Kept.claude", "AgenLink.Chat.Kept.codex",
-            "AgenLink.Chat.Kept.antigravity", "AgenLink.Chat.Cli", "AgenLink.Handover.NewChat",
+            "AgenLink.Chat.Kept.antigravity", "AgenLink.Chat.Cli", "AgenLink.Handover.NewChat", "AgenLink.Handover.AfterAll",
         };
 
         private readonly Dictionary<string, string> _before = new Dictionary<string, string>();
@@ -50,6 +50,7 @@ namespace AgenLink.Handover.Tests
         public void SetUp()
         {
             foreach (string key in Keys) { _before[key] = SessionState.GetString(key, ""); SessionState.EraseString(key); }
+            SessionState.EraseInt("AgenLink.Handover.Stopped");
             _root = HandoverHost.Root; _project = HandoverHost.ProjectFolder; _clock = HandoverHost.Clock; _protector = HandoverHost.Protector; _sessions = HandoverHost.Sessions;
             _real = _root();
             _realFiles = Files(_real);
@@ -284,9 +285,42 @@ namespace AgenLink.Handover.Tests
             Say("i1", "next", "i2");
             Assert.IsTrue(_record.Failed);
             Assert.IsTrue(_record.Message.Waiting);
-            _record.TryAgain();
-            Assert.IsFalse(_record.Failed);
             Assert.IsNotNull(Send()["handover"]);
+            Assert.IsFalse(_record.Failed);
+        }
+
+        [Test]
+        public void WhenItDidNotArrive_ItCanBeSeenAndLeftOut()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");
+            Send();
+            var line = new HandoverLine(_model, _record);
+            _record.Redraw = line.Draw;
+            Say("i1", "next", "i2");
+            Assert.AreEqual("ChatGPT didn't get the summary. OpenAI gets it with your next message.", line.Line.text);
+            Assert.IsTrue(ChatUpdate.Shown(line.SeeButton) && ChatUpdate.Shown(line.LeaveButton) && !ChatUpdate.Shown(line.TellButton));
+            line.Toggle();
+            StringAssert.Contains("make a door", TextOf(line.Details));
+
+            _record.LeaveOut();
+            Assert.IsNull(Send()["handover"]);
+            Assert.AreEqual("ChatGPT doesn't know about your work with Claude.", line.Line.text);
+        }
+
+        /// <summary>What didn't arrive was deleted. Something new that waits later has not failed.</summary>
+        [Test]
+        public void WhenItDidNotArrive_AndWasDeleted_TheNextSummaryIsAnOrdinaryOne()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");
+            Send();
+            Say("i1", "next", "i2");
+            Assert.IsTrue(_record.Failed);
+            HandoverHost.DeleteRecord();
+            Assert.IsFalse(_record.Failed);
         }
 
         [Test]
@@ -325,6 +359,31 @@ namespace AgenLink.Handover.Tests
             StringAssert.DoesNotContain("make a door", _record.Message.Text);
             JObject command = Send();
             StringAssert.DoesNotContain("make a door", command["handover"] == null ? "" : (string)command["handover"]["text"]);
+        }
+
+        /// <summary>The yes counts until a message has carried it, as everything else about the chat does.</summary>
+        [Test]
+        public void TellingItAfterAll_SurvivesARecompileAndALostConversation()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");
+            _record.LeaveOut();
+            Say("i1", "hello", "i2");
+            _record.TellAfterAll();
+            string[] onScreen = { User("i1", "hello"), End("i2", "i1") };
+
+            HandoverHost.Forget();   // what a recompile does to every static
+            Start("codex");
+            Snapshot("codex", onScreen);
+            Assert.IsTrue(_record.Message.Waiting && _record.Message.AfterAll);
+            StringAssert.Contains("make a door", _record.Message.Text);
+
+            _model.Apply(("{'t':'snapshot','lost':true,'session':{'phase':'ready','cli':'codex'},'items':[" + string.Join(",", onScreen) + "]}").Replace('\'', '"'));
+            StringAssert.Contains("make a door", (string)Send()["handover"]["text"]);
+            Item(User("i3", "next"));
+            Item("{'id':'i4','kind':'handover','from':'Claude','text':'x'}");
+            Assert.IsFalse(_record.Message.Waiting || _record.Left.Waiting);
         }
 
         /// <summary>Deleted, or switched off, while a summary was on its way: it was told, but nothing of it is kept again.</summary>
@@ -403,6 +462,19 @@ namespace AgenLink.Handover.Tests
             _record.Leave();
             Assert.AreEqual(TurnEnd.CutOff, Chat.Turns.Single().End);
             Assert.AreEqual("the user switched AI", Chat.Turns.Single().EndNote);
+        }
+
+        /// <summary>The reply had written a script, so Unity recompiles between Stop and the switch.</summary>
+        [Test]
+        public void AStopForTheSwitch_IsStillKnownAfterARecompile()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2", "stopped");
+            HandoverHost.Forget();   // what a recompile does to every static
+            Start("claude");
+            Snapshot("claude", User("i1", "make a door"), End("i2", "i1", "stopped"));
+            _record.Leave();
+            Assert.AreEqual(TurnEnd.CutOff, Chat.Turns.Single().End);
         }
 
         [Test]
@@ -557,6 +629,29 @@ namespace AgenLink.Handover.Tests
             Say("i1", "make a door", "i2");
             ChatMenus.FillAi(menu = new VisualElement(), _model, id => { });
             StringAssert.Contains("Your chat with Claude is kept. The new AI gets a short summary of it.", TextOf(menu));
+            Assert.IsTrue(menu.Q<Label>(className: "ai-hint").ClassListContains("wrap"), "the sentence is wider than the menu");
+        }
+
+        [Test]
+        public void TheMenu_SaysThatAnEarlierChatComesBack()
+        {
+            string Hint()
+            {
+                var menu = new VisualElement();
+                ChatMenus.FillAi(menu, _model, id => { });
+                return menu.Q<Label>(className: "ai-hint").text;
+            }
+
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");   // by mistake, say
+            Assert.AreEqual("Your chat with Claude comes back when you switch to it.", Hint());
+            Say("i1", "make a wall", "i2");
+            Assert.AreEqual("Your chat with ChatGPT is kept. The new AI gets a short summary of it.", Hint());
+            Switch("antigravity");
+            StringAssert.IsMatch("^Your chats with (Claude and ChatGPT|ChatGPT and Claude) come back when you switch to them\\.$", Hint());
+            _model.Apply("{\"t\":\"clear\",\"why\":\"new\"}");
+            Assert.AreEqual("Switching AI starts a new chat", Hint(), "New chat closes them all");
         }
 
         [Test]
@@ -596,13 +691,41 @@ namespace AgenLink.Handover.Tests
             _record.TellAfterAll();
             Send();
             Say("i1", "next", "i2");
-            Assert.AreEqual("ChatGPT didn't get the summary.", line.Line.text);
-            Assert.IsTrue(ChatUpdate.Shown(line.AgainButton));
-            _record.TryAgain();
+            Assert.AreEqual("ChatGPT didn't get the summary. OpenAI gets it with your next message.", line.Line.text);
             Assert.AreEqual("Leave it out", line.LeaveButton.Q<Label>().text, "the chat has messages now");
             Send();
             Item("{'id':'i3','kind':'handover','from':'Claude','text':'x'}");
             Assert.IsFalse(ChatUpdate.Shown(line));
+        }
+
+        /// <summary>Coming back to the window looks again. A button that is replaced under the mouse loses its click.</summary>
+        [Test]
+        public void ComingBack_ChangesNothingOnScreen_UnlessSomethingIsNew()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Work claude = Chat;
+            Switch("codex");
+            var thread = new ChatThread(_model, c => { }, t => { }, () => _record.Message);
+            var line = new HandoverLine(_model, _record);
+            _record.Redraw = () => { line.Draw(); thread.RefreshEmpty(); };
+            thread.Rebuild();
+            line.Toggle();
+            Button goOn = thread.Q<Button>(className: "suggest");
+            VisualElement details = line.Details[0];
+
+            _record.Look();
+            Assert.AreSame(goOn, thread.Q<Button>(className: "suggest"));
+            Assert.AreSame(details, line.Details[0], "filled again it would scroll back to the top");
+
+            claude.Turns.Add(new WorkTurn { At = _now.AddMinutes(1), Asked = "make a roof", End = TurnEnd.Answered });
+            _record.Look();
+            StringAssert.Contains("Last you asked Claude: \"make a roof\"", TextOf(thread));
+            StringAssert.Contains("make a roof", TextOf(line.Details));
+
+            _record.LeaveOut();
+            StringAssert.Contains("Build a cannon", TextOf(thread));
+            Assert.AreEqual(0, line.Details.childCount);
         }
 
         [Test]

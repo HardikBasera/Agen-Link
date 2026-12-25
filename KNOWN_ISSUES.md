@@ -53,11 +53,18 @@ Last reviewed: 2026-12-25.
 
 - **In the Terminal the new AI has to look the summary up itself.** It is told to do that before its first answer. Claude and
   Gemini did so in all of our tests (10 starts each). Gemini may ask you first. If an AI doesn't do it, write "look up what I did before".
+- **A Terminal that is still open isn't told what you did in the Chat meanwhile.** An AI in the Terminal is told when it
+  starts. Restart it, or write "look up what I did before".
 - **The same AI started again in the Terminal isn't told anything,** because a restart there usually means a fresh start.
   In the Chat it is told.
 - **An AI that you start yourself in the project's folder counts too,** while Agen-Link's Terminal runs the same AI: both write
   into the same history.
-- **Not passed on:** pictures, documents, code blocks, and files that were changed by a command and not by the AI's own editing.
+- **Not passed on:** pictures, documents, code blocks, what a command printed or that it failed, and files that were changed
+  by a command and not by the AI's own editing.
+- **From the Terminal only your messages, the AI's answers and the files it edited are passed on.** Objects changed in the
+  scene, what you did not allow, what you undid and steps that failed are not.
+- **A program that the old AI left running in the background can go on after the switch,** when the command that started it had
+  already ended. A game server is an example. Close it yourself.
 - **Some Terminal work can't be read.** Then the new AI is told only when the other one worked here. This happens with
   packed old ChatGPT files, when the AI was started in a sub-folder or through a linked folder, and with Claude when
   the project's path is very long.

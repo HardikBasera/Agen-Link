@@ -9,13 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Switch the AI and go on working.** When you change from Claude to ChatGPT or Gemini, or back, the new AI is told
-  what you were doing: your last request and how far it got, what was changed or undone, what you did not allow, what
-  was left to do, and how the scene looks now. It works in the Chat and in the Terminal, from one to the other, after
-  a restart of Unity, and when the old AI has reached its limit. Agen-Link writes the summary itself, without asking
-  an AI. A line above the message box shows what is passed on and lets you leave it out; **New chat** starts without
-  it; **Settings** has a switch. The record stays on your PC, encrypted; a chat is deleted 30 days after its last
-  message.
-- **Your chat is kept when you switch.** Go back to the first AI in the same Unity session, and its chat is there again.
+  what you were doing: your last request and how far it got, what was changed or undone, what you did not allow, the
+  steps left if the AI had made a plan, which scene is open, and whether there are compile errors. It works in the Chat
+  and in the Terminal, from one to the other, after a restart of Unity, and when the old AI has reached its limit. Of
+  work in the Terminal it passes on your messages, the AI's answers and the files it edited. Agen-Link writes the
+  summary itself, without asking an AI. A line above the message box shows what is passed on and lets you leave it out;
+  **New chat** starts without it; **Settings** has a switch. The record stays on your PC, encrypted; a chat is deleted
+  30 days after its last message.
+- **Your chat is kept when you switch.** Go back to the first AI in the same Unity session, and its chat is there again,
+  unless you clicked **New chat** in between.
 - **A reached limit says so and offers the other AIs**, also for Gemini, whose used-up allowance used to look like a
   normal answer.
 - **Your memory.** A private notebook the AI keeps about how you make games: your style, your way of working, and
@@ -34,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   files.
 
 ### Fixed
-- **A command of the old AI could go on after you switched the AI.** Everything the old AI had started is now stopped.
+- **A command of the old AI could go on after you switched the AI.** The old AI's running commands are now stopped with it.
 - After **Undo scene changes**, files named with `@` and commands with `/` in your next message to Claude work again.
 - If an AI has lost the chat after **Restart**, the chat says so instead of going on as if nothing had happened.
 - While the History tab read a chat, Claude could not write to it.

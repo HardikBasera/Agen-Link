@@ -185,20 +185,21 @@ Switch the first tab between Chat and Terminal, choose the CLI (Claude / Antigra
 
 ## Switching AI
 
-Change the AI whenever you like: in the Chat, in the Terminal, or from one to the other. The new AI is told what you were doing: your last request and how far it got, what was changed or undone, what you did not allow, which steps were left, and how your scene looks now.
+Change the AI whenever you like: in the Chat, in the Terminal, or from one to the other. The new AI is told what you were doing: your last request and how far it got, what was changed or undone, what you did not allow, the steps left if the AI had made a plan, which scene is open, and whether there are compile errors.
 
 - **It happens by itself.** A line above the message box says so. **See it** shows the text. **Start without it** keeps it away, and then the AI can't look it up either.
 - **It works when the old AI can't.** Agen-Link puts the summary together itself, without asking an AI. So it also works when the old one has reached its limit or is signed out.
-- **Your chats stay apart.** Go back to the first AI, and its chat is there again. It is told only what you did in the meantime.
+- **Your chats stay apart.** Go back to the first AI, and its chat is there again, until you click **New chat** or close Unity. It is told only what you did in the meantime.
 - **After a restart of Unity** the AI gets the summary with your first message in the Chat, also when it is the same AI.
-- **In the Terminal** the new AI looks the summary up itself when it answers you for the first time. Gemini may ask you first.
-- **New chat means new.** No AI is told what you did before it.
+- **In the Terminal** the new AI looks the summary up itself when it answers you for the first time. Gemini may ask you first. A Terminal that is still open isn't told what you did in the Chat meanwhile: restart it, or write "look up what I did before".
+- **Of work in the Terminal** less is passed on: your messages, the AI's answers and the files it edited. Objects in the scene, what you did not allow and steps that failed are not.
+- **New chat means new,** for every AI. No AI is told what you did before it, and the chats kept with the other AIs are closed too.
 
 What you should know:
 
 - **It goes to the company of the new AI:** Anthropic (Claude), OpenAI (ChatGPT) or Google (Gemini). The summary is about one page. The AI can look up more of your earlier chat if it needs to.
 - **Passwords and keys that Agen-Link recognises are taken out.** Names, addresses and card numbers are not. Pictures and documents are only named, so add them again if the new AI needs them.
-- **It is kept on this PC only,** encrypted, in `%LOCALAPPDATA%\AgenLink\handover`, never in your project. It holds your messages, the AI's last words and the names of what was changed. A chat is deleted 30 days after its last message. What was said in the Terminal is read from the AI program's own history on your PC.
+- **It is kept on this PC only,** encrypted, in `%LOCALAPPDATA%\AgenLink\handover`, never in your project. It holds your messages, the AI's answers, the names of what was changed, what you did not allow and which steps failed. It holds no pictures, file contents or commands, and not what a command printed. A chat is deleted 30 days after its last message. What was said in the Terminal is read from the AI program's own history on your PC.
 - **You can switch it off** in **Settings ▸ Tell the next AI what you were doing**. That also deletes what was kept, for all projects.
 
 ## Your memory

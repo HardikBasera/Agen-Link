@@ -152,7 +152,7 @@ test('project notes keep their own wording beside the personal memory', () => {
 
 test('the MCP server name matches the one Unity registers', () => {
   const cs = fs.readFileSync(path.join(repo, 'unity-package', 'Editor', 'ClaudeLauncher.cs'), 'utf8');
-  assert.ok(cs.includes(`{\\"mcpServers\\":{\\"${SERVER}\\":`));
+  assert.ok(cs.includes(`["mcpServers"] = new JObject { ["${SERVER}"] = `));
 });
 
 test('unknown tools and look-alike names from other servers ask', () => {

@@ -261,6 +261,7 @@ namespace AgenLink.Handover.Tests
             Say("i1", "make a door", "i2");
             Switch("codex");
             JObject command = Send();
+            Item(User("i1", "next"));
             string id = Chat.Id;
 
             HandoverHost.Forget();   // what a recompile does to every static

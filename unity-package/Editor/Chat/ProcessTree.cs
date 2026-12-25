@@ -75,6 +75,7 @@ namespace AgenLink.Chat
         internal static Dictionary<int, int> Parents()
         {
             var parents = new Dictionary<int, int>();
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT) return parents;   // then only the program itself is ended
             IntPtr snapshot = CreateToolhelp32Snapshot(SnapProcesses, 0);
             if (snapshot == new IntPtr(-1)) return parents;
             try

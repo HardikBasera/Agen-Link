@@ -80,6 +80,7 @@ class ChatSession {
    * Called before anyone connects, so the first snapshot already holds them. Without them the chat goes on, with a note.
    */
   restore(file) {
+    this.unseen = !!this.cfg.resume; // what was said before is only known once the items are here
     if (!file) return;
     let items = null;
     try { if (fs.statSync(file).size <= MAX_RESTORE) items = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { /* missing or damaged */ }
@@ -95,13 +96,14 @@ class ChatSession {
       if (n) this.nextId = Math.max(this.nextId, Number(n[1]) + 1);
     }
     this.items = items;
+    this.unseen = false;
   }
 
   // ---- telling Unity ----
   snapshot() { return { t: 'snapshot', session: this.session, items: this.items, ...(this.lost ? { lost: true } : {}) }; }
   /** The AI's own conversation is gone (deleted, or cleaned up). Unity is told once, so that it counts what follows as a new one. */
   lose() {
-    if (!this.items.some((i) => i.kind === 'user')) return; // nothing was said, so nothing is lost: ChatGPT keeps no file of an empty chat
+    if (!this.unseen && !this.items.some((i) => i.kind === 'user')) return; // nothing was said, so nothing is lost: ChatGPT keeps no file of an empty chat
     this.put({ kind: 'turn', status: 'note', message: `${this.ai} lost this chat and starts without the earlier messages.` });
     this.lost = true;
     if (this.out(this.snapshot()) !== false) this.lost = false; // false: nobody is connected, so the next snapshot says it
@@ -442,7 +444,7 @@ class ChatSession {
   }
   refusePaused() { this.set({ error: `${this.ai} is paused for an update. Try again when it's back.` }); }
   /** @param why 'new' for New chat, 'account' when the account changes: Unity keeps the two apart */
-  clear(why = 'new') { clearTimeout(this.stopTimer); this.kill(); this.resetRun(); this.items = []; this.allowed.clear(); this.sid = null; this.session.title = ''; this.out({ t: 'clear', why }); }
+  clear(why = 'new') { clearTimeout(this.stopTimer); this.kill(); this.resetRun(); this.items = []; this.unseen = false; this.allowed.clear(); this.sid = null; this.session.title = ''; this.out({ t: 'clear', why }); }
   fresh(why) { this.clear(why); return this.start(); }
   signIn(c) {
     if (this.turn || this.session.phase === 'starting') return; // the menu is off then too

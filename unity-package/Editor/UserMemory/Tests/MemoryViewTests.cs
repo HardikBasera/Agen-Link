@@ -464,7 +464,7 @@ public class MemoryViewTests
 
         view.Do(MemoryActions.LooksRight);
         Note read = _store.Read(note.Id);
-        Assert.AreEqual(NoteStatus.Active, read.Status, "Looks right makes the note a confirmed one");
+        Assert.AreEqual(NoteStatus.Active, read.Status, "Approve makes the note a confirmed one");
         Assert.IsNotNull(read.Confirmed, "the day it was confirmed is kept");
 
         view.Do(MemoryActions.Pin);
@@ -744,7 +744,7 @@ public class MemoryViewTests
         Assert.AreEqual(NoteStatus.Candidate, read.Status, "putting a note away and taking it back does not approve it");
         Assert.IsNull(read.Confirmed, "no day of approval is written");
         Assert.AreEqual(MemoryTexts.RestoredUnconfirmedDone, view.StatusText, "the tab says that it still waits");
-        CollectionAssert.Contains(Texts(view), MemoryTexts.UnconfirmedNote, "the note shows that it waits for the user");
+        CollectionAssert.Contains(Texts(view), MemoryTexts.UnconfirmedFromAgent, "the note shows that it waits for the user");
 
         view.Do(MemoryActions.LooksRight);
         view.Do(MemoryActions.Archive);

@@ -1639,7 +1639,7 @@ public partial class MemoryServiceTests
         Note typed = Seed(NoteTypes.Workflow, "Show a plan before a change over three files", "", "", n => n.Source = NoteSource.Manual);
         Note pinnedGuess = SeedUnconfirmed(NoteTypes.Workflow, "Never save the scene without asking", "", "", n => n.Pinned = true);
         string approved = _service.Remember(NewNote("Pool bullets with ObjectPool", "Many bullets per second make garbage.", "agent")).Ids[0];
-        Assert.IsTrue(_store.SetStatus(approved, NoteStatus.Active, "user"), "the Memory tab's 'Looks right'");
+        Assert.IsTrue(_store.SetStatus(approved, NoteStatus.Active, "user"), "the Memory tab's 'Approve'");
 
         foreach (string id in new[] { said.Id, typed.Id, pinnedGuess.Id, approved })
         {

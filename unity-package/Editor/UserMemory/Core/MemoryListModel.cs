@@ -245,7 +245,7 @@ namespace AgenLink.UserMemory
                 case Edit: return "Edit";
                 case Pin: return "Pin";
                 case Unpin: return "Unpin";
-                case LooksRight: return "Looks right";
+                case LooksRight: return "Approve";
                 case Archive: return "Archive";
                 case Restore: return "Restore";
                 case Delete: return "Delete";
@@ -276,7 +276,7 @@ namespace AgenLink.UserMemory
                 case Edit: return "Change the words of this note.";
                 case Pin: return MemoryTexts.PinnedMeans + " You can pin at most " + MemoryListModel.Number(limits.MaxPinned) + " notes.";
                 case Unpin: return "Stop telling this to the AI in every session.";
-                case LooksRight: return "Confirm this note. The AI then treats it like a note of your own.";
+                case LooksRight: return "Confirm this note. The AI then treats it like a note of your own, in every project.";
                 case Archive: return "Put the note away. The AI no longer finds it, and you can bring it back.";
                 case Restore: return "Bring the note back, so the AI finds it again.";
                 case Delete: return "Moves the note to the trash. It stays there for " + MemoryListModel.Number(limits.TrashDays) + " days.";
@@ -309,8 +309,8 @@ namespace AgenLink.UserMemory
         // The list.
         internal const string NoMatch = "Nothing found in titles, summaries and tags.";
         internal const string NothingHere = "No notes here yet.";
-        internal const string NothingToReview = "Nothing to review. Notes that an AI saves on its own show up here.";
-        internal const string ReviewTip = "Notes you have not approved yet. Check them, then press Looks right or delete them.";
+        internal const string NothingToReview = "Nothing to review. Notes that an AI saves show up here.";
+        internal const string ReviewTip = "Notes you have not approved yet. Check them, then press Approve or delete them.";
         internal const string NothingArchived = "No archived notes.";
         internal const string TrashEmpty = "The trash is empty.";
         internal const string PickANote = "Choose a note to read it.";
@@ -333,9 +333,26 @@ namespace AgenLink.UserMemory
         internal const string EmptyThree = "The notes stay on this PC, encrypted, and you can read, change or delete each one here.";
 
         // The note pane.
-        internal const string UnconfirmedNote = "Unconfirmed. You have not approved this note yet. Press Looks right if it is correct, or delete it.";
+        // Why a note waits for the user, by its source (see Unconfirmed). "Because you said so" is what the AI says.
+        private const string PressApprove = " Press Approve if it is right, or delete it.";
+        internal const string UnconfirmedNote = "Unconfirmed. You have not approved this note yet." + PressApprove;
+        internal const string UnconfirmedFromUser = "Unconfirmed. An AI saved this because you said so." + PressApprove;
+        internal const string UnconfirmedFromAgent = "Unconfirmed. An AI saved this on its own." + PressApprove;
+        internal const string UnconfirmedFromBackup = "Unconfirmed. It came from a backup." + PressApprove;
+
+        internal static string Unconfirmed(string source)
+        {
+            switch (source)
+            {
+                case NoteSource.User: return UnconfirmedFromUser;
+                case NoteSource.Agent: return UnconfirmedFromAgent;
+                case NoteSource.Import: return UnconfirmedFromBackup;
+                default: return UnconfirmedNote;
+            }
+        }
+
         internal const string ArchivedNote = "Archived. The AI does not find this note. Restore it to use it again.";
-        internal const string UnconfirmedArchivedNote = "Unconfirmed. You have not approved this note yet. Restore it first, then press Looks right if it is correct.";
+        internal const string UnconfirmedArchivedNote = "Unconfirmed. You have not approved this note yet. Restore it first, then press Approve if it is right.";
         /// <summary>What pinning does, in the words that are true: the rules go out once, with the AI's first look, not with every message.</summary>
         internal const string PinnedMeans = "Told to the AI once per session, the first time it looks at the project or at your memory.";
         internal const string PinnedNote = "Pinned. " + PinnedMeans;
@@ -374,11 +391,11 @@ namespace AgenLink.UserMemory
         internal const string VersionNotOpened = "This earlier version could not be opened. Try again in a moment.";
         internal const string ReadTrouble = "The memory could not be read just now. Agen-Link tries again in a moment.";
         internal const string ChangedWhileReading = "This note changed while you were reading it. Please read it again.";
-        internal const string ConfirmedDone = "Marked as right. It now counts like a note of your own.";
+        internal const string ConfirmedDone = "Approved. It now counts like a note of your own.";
         internal const string ArchivedDone = "Archived. The AI no longer finds it.";
         internal const string RestoredDone = "Restored. The AI finds it again.";
         internal const string CorrectFirst = "Edit the note first, then restore it.";
-        internal const string RestoredUnconfirmedDone = "Restored. It is still unconfirmed. Press Looks right if it is correct.";
+        internal const string RestoredUnconfirmedDone = "Restored. It is still unconfirmed. Press Approve if it is right.";
         internal const string DeletedDone = "Moved to the trash.";
         internal const string TrashRestoredDone = "Taken out of the trash.";
         internal const string DeletedForeverDone = "Deleted for good.";
@@ -820,7 +837,7 @@ namespace AgenLink.UserMemory
             }
             else
             {
-                if (note.Status == NoteStatus.Candidate) detail.Notices.Add(MemoryTexts.UnconfirmedNote);
+                if (note.Status == NoteStatus.Candidate) detail.Notices.Add(MemoryTexts.Unconfirmed(note.Source));
                 // Putting a note away must not look like approving it: it comes back as it was (see RestoredStatus).
                 if (archived && !note.Confirmed.HasValue) detail.Notices.Add(MemoryTexts.UnconfirmedArchivedNote);
                 if (archived) detail.Notices.Add(MemoryTexts.ArchivedNote);
@@ -1008,7 +1025,7 @@ namespace AgenLink.UserMemory
         // ---- approving ----------------------------------------------------------------------------------------------
 
         /// <summary>
-        /// "Looks right": the note on screen, made the user's own. The approval belongs to the words the user read, so
+        /// "Approve": the note on screen, made the user's own. The approval belongs to the words the user read, so
         /// it is refused when the note in the memory has another revision by now; the tab then opens the note again.
         /// What is handed to the store is a copy of the shown note, never the newer one.
         /// </summary>

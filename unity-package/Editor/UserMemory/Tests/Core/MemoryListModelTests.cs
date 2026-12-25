@@ -661,7 +661,7 @@ public class MemoryListModelTests
         Note candidate = N("cd", "Unconfirmed", status: NoteStatus.Candidate, source: NoteSource.Agent);
         string unconfirmed = MemoryListModel.Detail(candidate, store, Now).Notices.Single();
         StringAssert.StartsWith("Unconfirmed.", unconfirmed);
-        StringAssert.Contains("Looks right", unconfirmed);
+        StringAssert.Contains("Press Approve", unconfirmed);
 
         Note pinned = N("pn", "Pinned");
         pinned.Pinned = true;
@@ -675,6 +675,18 @@ public class MemoryListModelTests
         Note newer = N("nw", "From a newer version");
         newer.Schema = Note.CurrentSchema + 1;
         StringAssert.Contains("newer Agen-Link", MemoryListModel.Detail(newer, store, Now).Notices.Single());
+    }
+
+    [TestCase(NoteSource.User, "An AI saved this because you said so.")]
+    [TestCase(NoteSource.Agent, "An AI saved this on its own.")]
+    [TestCase(NoteSource.Import, "It came from a backup.")]
+    [TestCase(NoteSource.Manual, "You have not approved this note yet.")]
+    [TestCase("", "You have not approved this note yet.")]
+    [TestCase(null, "You have not approved this note yet.")]
+    public void Detail_AnUnconfirmedNoteSaysWhereItCameFrom(string source, string why)
+    {
+        Note note = N("cd", "Waiting", status: NoteStatus.Candidate, source: source);
+        Assert.AreEqual("Unconfirmed. " + why + " Press Approve if it is right, or delete it.", MemoryListModel.Detail(note, Snap(), Now).Notices.Single());
     }
 
     [Test]
@@ -744,7 +756,7 @@ public class MemoryListModelTests
 
         Assert.IsTrue(result.Ok, result.Problem);
         Assert.IsFalse(result.Changed);
-        Assert.AreEqual(NoteStatus.Active, result.Note.Status, "Looks right makes the note count like one of the user's own");
+        Assert.AreEqual(NoteStatus.Active, result.Note.Status, "Approve makes the note count like one of the user's own");
         Assert.AreEqual(Now, result.Note.Confirmed, "the moment of approval is kept");
         Assert.AreEqual(shown.Rev, result.Note.Rev, "the store sets the next revision");
         Assert.AreNotSame(shown, result.Note, "the note on screen is not changed until the save went through");
@@ -1557,7 +1569,8 @@ public class MemoryListModelTests
     [Test]
     public void Actions_EveryButtonHasALabel()
     {
-        Assert.AreEqual("Looks right", MemoryActions.Label(MemoryActions.LooksRight));
+        Assert.AreEqual("Approve", MemoryActions.Label(MemoryActions.LooksRight));
+        foreach (string text in EverythingSaid()) StringAssert.DoesNotContain("looks right", text.ToLowerInvariant(), "the button had that name once");
         Assert.AreEqual("Restore this version", MemoryActions.Label(MemoryActions.RestoreVersion));
         Assert.AreEqual("Delete forever", MemoryActions.Label(MemoryActions.DeleteForever));
         Assert.AreEqual("Start a new memory", MemoryActions.Label(MemoryActions.StartNew));

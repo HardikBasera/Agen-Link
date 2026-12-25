@@ -37879,7 +37879,7 @@ noteEditor(PORT);
 var server = new McpServer(
   {
     name: "agen-link",
-    version: "0.5.2"
+    version: "0.6.0"
   },
   instructions ? { instructions } : void 0
 );

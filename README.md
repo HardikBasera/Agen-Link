@@ -91,7 +91,7 @@ Once a day, in the background, Agen-Link reads public version files: from Anthro
 
 Open **Window ▸ Package Manager**, select **Agen-Link** and click **Update**. An open terminal keeps running until you restart it; the Terminal tab says "Restart to finish updating". The chat restarts its helper by itself when no reply is running, and keeps your conversation.
 
-- A link that ends in a version, such as `…/Agen-Link.git#v0.5.2`, stays on that version. To get the newest, add the plain link again.
+- A link that ends in a version, such as `…/Agen-Link.git#v0.6.0`, stays on that version. To get the newest, add the plain link again.
 - Installed from a folder? Agen-Link's page in Package Manager shows the link to switch to.
 - On 0.5.0 from the link? Update: that version could not find its own files there, so its setup window had no styling and said the helper files were missing.
 

@@ -13,7 +13,7 @@ const instructions = [handoverInstructions(), memoryInstructions()].filter(Boole
 noteEditor(PORT);
 const server = new McpServer({
     name: "agen-link",
-    version: "0.5.2",
+    version: "0.6.0",
 }, instructions ? { instructions } : undefined);
 for (const tool of tools) {
     const { description, schema: inputSchema, annotations, meta: _meta } = tool;

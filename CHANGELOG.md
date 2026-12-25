@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-25
+
 ### Added
 - **Switch the AI and go on working.** When you change from Claude to ChatGPT or Gemini, or back, the new AI is told
   what you were doing: your last request and how far it got, what was changed or undone, what you did not allow, the
@@ -425,7 +427,8 @@ Initial public release.
 ### Security
 - All listeners bind to localhost only; terminal host uses per-session token authentication.
 
-[Unreleased]: https://github.com/HardikBasera/Agen-Link/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/HardikBasera/Agen-Link/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/HardikBasera/Agen-Link/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/HardikBasera/Agen-Link/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/HardikBasera/Agen-Link/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/HardikBasera/Agen-Link/compare/v0.4.5...v0.5.0

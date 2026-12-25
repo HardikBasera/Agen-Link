@@ -348,7 +348,7 @@ namespace AgenLink
             bool open = _handoverOpen, given = _handover.Given.Length > 0, delete = false;
             EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
             GUILayout.Label(_handover.Text, EditorStyles.wordWrappedLabel);
-            bool act = GUILayout.Button(!given ? "Restart without it" : open ? "Hide" : "See it", GUILayout.ExpandWidth(false));
+            bool act = GUILayout.Button(!given ? "Restart without it" : open ? Handover.HandoverSays.Hide : Handover.HandoverSays.SeeIt, GUILayout.ExpandWidth(false));
             bool close = GUILayout.Button(new GUIContent("×", "Close this line"), GUILayout.ExpandWidth(false));
             EditorGUILayout.EndHorizontal();
             if (open)
@@ -358,7 +358,7 @@ namespace AgenLink
                 float height = EditorStyles.wordWrappedLabel.CalcHeight(new GUIContent(_handover.Given), position.width - 30);
                 EditorGUILayout.SelectableLabel(_handover.Given, EditorStyles.wordWrappedLabel, GUILayout.MinHeight(height));
                 EditorGUILayout.EndScrollView();
-                delete = GUILayout.Button(_handoverSure ? "Click again to delete it" : "Delete the record", GUILayout.ExpandWidth(false));
+                delete = GUILayout.Button(_handoverSure ? Handover.HandoverSays.DeleteSure : Handover.HandoverSays.Delete, GUILayout.ExpandWidth(false));
             }
 
             if (close) { Handover.TerminalHandover.Close(); OnHandoverChanged(); }

@@ -1,6 +1,6 @@
 namespace AgenLink.Handover
 {
-    /// <summary>The words the user reads about the handover in the Chat, its menu and Settings. The company is named, because it gets the text.</summary>
+    /// <summary>The words the user reads about the handover in the Chat, its menu, the Terminal and Settings. The company is named, because it gets the text.</summary>
     internal static class HandoverSays
     {
         public const string SeeIt = "See it", Hide = "Hide", TellAfterAll = "Tell it after all", Delete = "Delete the record", DeleteSure = "Click again to delete it", Deleted = "The record is deleted";

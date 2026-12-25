@@ -9,7 +9,7 @@ Each part belongs to its own authors and is used under its own licence, given he
 Third-party software included in this folder.
 
 ==============================================================================
-@modelcontextprotocol/sdk 1.32.2 (MIT)
+@modelcontextprotocol/sdk 1.32.3 (MIT)
 ==============================================================================
 MIT License
 

@@ -348,6 +348,8 @@ class ChatSession {
       if (d.allow) return yes(input);
       key = d.key;
       item = { kind: 'ask', title: d.title, detail: d.detail, code: d.code, status: 'open' };
+      // By this Unity knows a yes that comes after a no. A better version of a change to the same file is the same question; anything else only when all of it is the same.
+      if (!/^(Write|Edit|MultiEdit|NotebookEdit|Patch)$/.test(tool)) item.act = crypto.createHash('sha256').update(d.key + '\n' + d.code).digest('hex').slice(0, 16);
     }
     this.put(item);
     this.open.set(item.id, { item, yes, no, key, input, request });

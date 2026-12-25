@@ -189,6 +189,29 @@ public class ChatTurnsTests
         Assert.AreEqual("Run a command: Delete the old scripts|Delete Wall / Delete Tree", string.Join("|", _work.Turns[0].Refused) + " / " + string.Join("|", _work.Turns[1].Refused));
     }
 
+    /// <summary>A yes to one command is no yes to another one that only has the same title.</summary>
+    [Test]
+    public void ARefusal_StaysWhenOnlyTheTitleIsTheSame()
+    {
+        const string cards = "{'id':'i1','kind':'user','text':'go'}|{'id':'i2','kind':'ask','status':'denied','title':'Run code inside Unity?','act':'a1'}|{'id':'i3','kind':'ask','status':'allowed','title':'Run code inside Unity?','act':'b2'}|{'id':'i4','kind':'turn','turn':'i1','status':'ok'}";
+        ChatTurns.Update(_work, Chat(cards.Split('|')), Facts());
+        Assert.AreEqual("Run code inside Unity", _work.Turns[0].Refused.Single());
+        ChatTurns.Update(_work, Chat((cards + "|{'id':'i5','kind':'user','text':'now you may'}|{'id':'i6','kind':'ask','status':'allowed','title':'Run code inside Unity?','act':'a1'}").Split('|')), Facts());
+        Assert.IsEmpty(_work.Turns[0].Refused);
+    }
+
+    [TestCase("mcp__agenlink__agen_create_gameobject", true)]
+    [TestCase("Write", true)]
+    [TestCase("mcp__agenlink__agen_execute_code", false)]
+    [TestCase("mcp__github__get_issue", false)]
+    [TestCase("WebFetch", false)]
+    [TestCase("Task", false)]
+    public void TheReasonOfAFailedStep_IsKeptOnlyForToolsOfTheProject(string tool, bool kept)
+    {
+        ChatTurns.Update(_work, Chat("{'id':'i1','kind':'user','text':'go'}", "{'id':'i2','kind':'step','status':'fail','tool':'" + tool + "','label':'Did it','why':'No parent Room'}", "{'id':'i3','kind':'turn','turn':'i1','status':'ok'}"), Facts());
+        Assert.AreEqual(kept ? "Did it: No parent Room" : "", string.Join("|", _work.Turns[0].Failed));
+    }
+
     [Test]
     public void MessagesFromBeforeTheRecordWasDeleted_AreNotRecordedAgain()
     {

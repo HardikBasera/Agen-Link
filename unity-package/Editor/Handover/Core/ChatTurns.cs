@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Newtonsoft.Json.Linq;
 
 namespace AgenLink.Handover
@@ -55,10 +56,11 @@ namespace AgenLink.Handover
                 if (old != null && old.End != TurnEnd.Running && old.End != TurnEnd.Unknown)
                 {
                     if (facts.Undone(id)) old.Undone = true;
+                    if (old.Refused.Count > 0 && all.Skip(to).Any(i => Kind(i) == "ask" && Text(i, "status") == "allowed")) old.Refused = Refused(all, n, to, facts.Clean);   // a yes after a no
                     turns.Add(old);
                     continue;
                 }
-                WorkTurn turn = Read(all, n, to, id, at, facts.Busy && to == all.Length, turns, facts);
+                WorkTurn turn = Read(all, n, to, id, at, facts.Busy && to == all.Length, facts);
                 turns.Add(turn);
                 fresh.Add(turn);
             }
@@ -66,7 +68,7 @@ namespace AgenLink.Handover
             return fresh;
         }
 
-        private static WorkTurn Read(JObject[] all, int from, int to, string id, DateTime at, bool running, List<WorkTurn> earlier, ChatFacts facts)
+        private static WorkTurn Read(JObject[] all, int from, int to, string id, DateTime at, bool running, ChatFacts facts)
         {
             var turn = new WorkTurn { Key = id, At = at, End = running ? TurnEnd.Running : TurnEnd.CutOff, Undone = facts.Undone(id) };
             List<string> said = new List<string>(), answers = new List<string>();
@@ -78,11 +80,6 @@ namespace AgenLink.Handover
                 {
                     case "text": if (Text(i, "text").Trim().Length > 0) said.Add(Text(i, "text")); break;
                     case "step": if (Text(i, "status") == "fail") Add(turn.Failed, facts.Clean(Failure(i))); break;
-                    case "ask":
-                        string title = facts.Clean(Text(i, "title").Trim().TrimEnd('?'));
-                        if (Text(i, "status") == "allowed") foreach (WorkTurn t in earlier.Concat(new[] { turn })) t.Refused.RemoveAll(r => r == title);   // a yes after a no
-                        else if (Text(i, "status") == "denied" && title != "Run a command") Add(turn.Refused, title);   // that one doesn't say what was refused
-                        break;
                     case "question":
                         if (i["answers"] == null) said.Add(string.Join("\n", Objects(i, "questions").Select(Unanswered)));
                         answers.AddRange(Answers(i));
@@ -91,6 +88,7 @@ namespace AgenLink.Handover
                     case "turn": if (Text(i, "turn") == id) ended = i; break;
                 }
             }
+            turn.Refused = Refused(all, from, to, facts.Clean);
             turn.Asked = Asked(all[from], answers, facts.Clean);
             if (ended != null)
             {
@@ -114,10 +112,31 @@ namespace AgenLink.Handover
             return string.Join("\n", parts.Where(p => p.Trim().Length > 0));
         }
 
-        /// <summary>A failed step with its reason. Empty when it was refused or stopped, and for commands: the first line of what they print can be anything.</summary>
+        /// <summary>Titles of what the user refused between two items and did not allow later in this chat.</summary>
+        private static List<string> Refused(JObject[] all, int from, int to, Func<string, string> clean)
+        {
+            var titles = new List<string>();
+            foreach (int n in Enumerable.Range(from + 1, to - from - 1).Where(n => Kind(all[n]) == "ask" && Text(all[n], "status") == "denied"))
+            {
+                JObject no = all[n];
+                // The same title is not enough: two commands or two pieces of code can have the same one.
+                if (all.Skip(n + 1).Any(i => Kind(i) == "ask" && Text(i, "status") == "allowed" && Text(i, "title") == Text(no, "title") && Text(i, "act") == Text(no, "act"))) continue;
+                string title = clean(Text(no, "title").Trim().TrimEnd('?'));
+                if (title != "Run a command") Add(titles, title);   // that one doesn't say what was refused
+            }
+            return titles;
+        }
+
+        /// <summary>The tools whose errors are about the project's files and scene.</summary>
+        private static readonly Regex KnownErrors = new Regex("^(Read|Edit|MultiEdit|Write|NotebookEdit|Patch|mcp__agenlink__agen_(?!execute_code$).+)$", RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// A failed step with its reason. Empty when it was refused or stopped, and for every other tool: what a command, a web page, the user's
+        /// own code or another program printed can be anything.
+        /// </summary>
         private static string Failure(JObject step)
         {
-            string tool = Text(step, "tool"), why = tool == "Bash" || tool == "PowerShell" || tool == "AskUserQuestion" ? "" : Text(step, "why");
+            string why = KnownErrors.IsMatch(Text(step, "tool")) ? Text(step, "why") : "";
             return why.Length == 0 ? "" : Text(step, "label") + ": " + why;
         }
 

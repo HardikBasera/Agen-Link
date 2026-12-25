@@ -191,6 +191,14 @@ test('what Gemini says about its own settings while a chat comes back does not r
   assert.equal(c.session.effort, 'high'); assert.equal(h.state().thought_level, 'high');
   c.close();
 });
+test('a card for anything but a file names what exactly it was about', async () => {
+  for (const [text, extra, act] of [['write', {}, /^undefined$/], ['cube then delete', { cli: 'codex', ...rpcConfig() }, /^[0-9a-f]{16}$/]]) {
+    const { c } = await ready({ config: extra });
+    c.say(text); await c.phase('waiting');
+    assert.match(String(c.find('ask')[0].act), act);
+    c.close();
+  }
+});
 test('signing out ends the reply that is running before the chat is cleared', async () => {
   for (const [cli, extra] of [['claude', {}], ['codex', rpcConfig()], ['antigravity', rpcConfig()]]) {
     const { c } = await ready({ config: { cli, ...extra } });

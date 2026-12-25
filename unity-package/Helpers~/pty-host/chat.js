@@ -650,7 +650,8 @@ var require_session = __commonJS({
     var number = (version) => (/(\d+)\.(\d+)\.(\d+)/.exec(version || "") || []).slice(1).reduce((n, part) => n * 1e4 + Number(part), 0);
     function firstLine(text) {
       const line = String(text || "").replace(/<\/?tool_use_error>/g, "").split("\n").map((l) => l.trim()).find(Boolean) || "";
-      return /^(the user did not allow|user rejected|user denied|permission check failed)/i.test(line) ? "" : line.slice(0, 200);
+      if (/^(the user did not allow|user rejected|user denied|permission check failed)/i.test(line)) return "";
+      return line.length > 200 ? line.slice(0, 201).replace(/\S*$/, "").trim() : line;
     }
     var left = (steps, key) => (Array.isArray(steps) ? steps : []).filter((s) => s && s.status !== "completed" && s[key]).map((s) => String(s[key]));
     function killTree(child) {

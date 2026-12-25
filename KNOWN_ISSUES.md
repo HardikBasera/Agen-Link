@@ -57,6 +57,7 @@ Last reviewed: 2026-12-25.
   starts. Restart it, or write "look up what I did before".
 - **The same AI started again in the Terminal isn't told anything,** because a restart there usually means a fresh start.
   In the Chat it is told.
+- **When your message to Gemini is only `/usage` or `/compact`,** the summary waits and goes with the message after it.
 - **An AI that you start yourself in the project's folder counts too,** while Agen-Link's Terminal runs the same AI: both write
   into the same history.
 - **Not passed on:** pictures, documents, code blocks, what a command printed or that it failed, and files that were changed

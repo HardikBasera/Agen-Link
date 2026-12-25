@@ -37,8 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **A command of the old AI could go on after you switched the AI.** The old AI's running commands are now stopped with it.
-- After **Undo scene changes**, files named with `@` and commands with `/` in your next message to Claude work again.
-- If an AI has lost the chat after **Restart**, the chat says so instead of going on as if nothing had happened.
+- After **Undo scene changes**, files named with `@` and commands with `/` in your next message to Claude work again, and so do
+  `/usage` and `/compact` to Gemini. The AI also learns of the undo when your next message couldn't be sent at first.
+- If an AI has lost the chat after **Restart** or **Stop**, the chat says so instead of going on as if nothing had happened.
+- A chat that comes back is no longer lost when the AI's program fails to start at that moment, and it keeps its title.
 - While the History tab read a chat, Claude could not write to it.
 
 ### Changed

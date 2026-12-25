@@ -284,19 +284,16 @@ namespace AgenLink.UserMemory
 
         /// <summary>
         /// Cleans words of an old conversation: cuts out what looks secret and keeps the rest, however much that is. Unlike
-        /// <see cref="Scrub"/> it never refuses a text, looks for more (code blocks, codes without a word about them, password
-        /// words of other languages) and takes any length. A part that could not be checked is left out. Never throws.
+        /// <see cref="Scrub"/> it never refuses a text and looks for more (code blocks, codes without a word about them, password
+        /// words of other languages). Of a text over <see cref="MaxLength"/> the start stays: read in parts, a label could lose its value. Never throws.
         /// </summary>
         public static string CleanWords(string text)
         {
             if (string.IsNullOrEmpty(text)) return "";
             try
             {
-                text = WithoutBlocks(WithoutKeys(WithoutControls(text)));
-                if (MayBeAPassword(text.Trim())) return OneWordLeftOut;
-                var clean = new StringBuilder(text.Length);
-                foreach (string piece in Pieces(text)) clean.Append(CleanPiece(piece));
-                return clean.ToString();
+                text = Shortened(WithoutBlocks(WithoutKeys(NoteRules.WithoutHidden(text, true))));
+                return MayBeAPassword(text.Trim()) ? OneWordLeftOut : Run(text, true).Text;
             }
             catch (Exception)
             {
@@ -486,7 +483,7 @@ namespace AgenLink.UserMemory
             Pass pass = value.Type == JTokenType.String ? Run(was) : new Pass { Text = was };
             if (pass.Refuse != null || pass.Text.Length == 0) return pass;
             // The name decides about the value as it came in, whatever another rule found inside it.
-            string clean = WithoutControls(was), text = Hide(clean);
+            string clean = NoteRules.WithoutHidden(was, true), text = Hide(clean);
             var toks = new List<Tok> { new Tok { Start = 0, End = text.Length } };
             Name name;
             for (JToken up = value.Parent; up != null; up = up.Parent)
@@ -599,7 +596,8 @@ namespace AgenLink.UserMemory
         /// </summary>
         private static Pass Run(string text, bool words = false)
         {
-            Pass pass = Once(WithoutControls(text), words);
+            // What nobody sees could split a secret in two, and one of the control characters marks hidden places in this class.
+            Pass pass = Once(NoteRules.WithoutHidden(text, true), words);
             for (int round = 0; pass.Refuse == null && pass.Last > 0; round++)
             {
                 if (round == 5) throw new InvalidOperationException("The text did not settle.");
@@ -613,25 +611,6 @@ namespace AgenLink.UserMemory
                 pass.Last = again.Cuts.Count;
             }
             return pass;
-        }
-
-        /// <summary>
-        /// The text without control characters (tabs and line ends stay). They show nothing, they could split a secret in two,
-        /// and one of them marks hidden places inside this class.
-        /// </summary>
-        private static string WithoutControls(string text)
-        {
-            int i = 0;
-            while (i < text.Length && !IsStrayControl(text[i])) i++;
-            if (i == text.Length) return text;
-            var clean = new StringBuilder(text, 0, i, text.Length);
-            for (; i < text.Length; i++) if (!IsStrayControl(text[i])) clean.Append(text[i]);
-            return clean.ToString();
-        }
-
-        private static bool IsStrayControl(char c)
-        {
-            return char.IsControl(c) && !char.IsWhiteSpace(c);
         }
 
         /// <summary>Finds everything in one text and cuts it out. Sets Refuse for a text that must not be stored at all.</summary>
@@ -651,8 +630,16 @@ namespace AgenLink.UserMemory
             // Every rule reads this copy, in which the marks of an earlier cleaning are hidden. The places are the same.
             string text = Hide(original);
             var found = new List<Cut>();
+            List<int[]> settings = SettingsLines(text, words);
+            if (words && settings.Count >= 3)
+                foreach (int[] line in settings)
+                {
+                    int from = line[4] + 1, to = line[1];
+                    Kind kind = SecretSetting(text, line, ref from, ref to);
+                    if (kind != Kind.None) found.Add(Removed(from, to - from, "settings-dump", kind == Kind.Password ? "password" : "token"));   // first, so that the whole value goes
+                }
             FindFormats(text, found);
-            FindInLines(text, found);
+            FindInLines(text, found, words);
             FindNameThenValue(text, found);
             FindPersonal(text, found);
             if (words) FindInWords(text, found);
@@ -689,15 +676,14 @@ namespace AgenLink.UserMemory
                 if (free) pass.Cuts.Add(c);
             }
 
-            List<int[]> settings = SettingsLines(text);
             bool dump = false;
-            if (settings.Count >= 3)
+            if (!words && settings.Count >= 3)
                 foreach (int[] line in settings)
                 {
                     if (dump) break;
                     // A setting with a secret name and a real value, or any setting in which a secret was found.
-                    Kind kind = Classify(text.Substring(line[2], line[3] - line[2]), true).Kind;
-                    if ((kind == Kind.Password || kind == Kind.Token) && IsSettingValue(text, line[3] + 1, line[1])) dump = true;
+                    int from = line[4] + 1, to = line[1];
+                    if (SecretSetting(text, line, ref from, ref to) != Kind.None) dump = true;
                     foreach (Cut c in pass.Cuts)
                         if (c.Secret && c.Start >= line[0] && c.Start < line[1]) dump = true;
                 }
@@ -747,8 +733,9 @@ namespace AgenLink.UserMemory
             return new Cut { Start = start, Length = length, Rule = rule, With = "[removed: " + kind + "]" };
         }
 
-        /// <summary>Lines of the shape NAME=value (as in an environment file): line start, line end, name start, name end.</summary>
-        private static List<int[]> SettingsLines(string text)
+        /// <summary>Lines of the shape NAME=value (as in an environment file): line start, line end, name start, name end, place of the "=".</summary>
+        /// <param name="words">In a chat also as a list, quoted or marked as code, and a name in capitals with spaces around the "=" (in small letters that is a line of code).</param>
+        private static List<int[]> SettingsLines(string text, bool words)
         {
             var lines = new List<int[]>();
             int start = 0;
@@ -757,19 +744,29 @@ namespace AgenLink.UserMemory
                 int end = text.IndexOf('\n', start);
                 if (end < 0) end = text.Length;
                 int i = start;
-                while (i < end && char.IsWhiteSpace(text[i])) i++;
+                while (i < end && (char.IsWhiteSpace(text[i]) || (words && "-*>`".IndexOf(text[i]) >= 0))) i++;
                 foreach (string prefix in new[] { "export ", "set ", "$env:" })
                     if (string.Compare(text, i, prefix, 0, prefix.Length, StringComparison.OrdinalIgnoreCase) == 0) { i += prefix.Length; break; }
                 int name = i;
                 while (i < end && (IsAsciiLetterOrDigit(text[i]) || text[i] == '_')) i++;
-                if (i > name && i < end - 1 && text[i] == '=' && !char.IsDigit(text[name])) lines.Add(new[] { start, end, name, i });
+                int sign = i;
+                string caps = words ? text.Substring(name, i - name) : "";
+                if (words && caps == caps.ToUpperInvariant()) while (sign < end && text[sign] == ' ') sign++;
+                if (i > name && sign < end - 1 && text[sign] == '=' && !char.IsDigit(text[name])) lines.Add(new[] { start, end, name, i, sign });
                 start = end + 1;
             }
             return lines;
         }
 
+        /// <summary>What a setting holds when its name is one of a password or a token and it has a real value. The two places are moved to that value.</summary>
+        private static Kind SecretSetting(string text, int[] line, ref int start, ref int end)
+        {
+            Kind kind = Classify(text.Substring(line[2], line[3] - line[2]), true).Kind;
+            return (kind == Kind.Password || kind == Kind.Token) && IsSettingValue(text, ref start, ref end) ? kind : Kind.None;
+        }
+
         /// <summary>True when what stands after "NAME=" could be a secret: not empty, not a number, a switch, a path or a link.</summary>
-        private static bool IsSettingValue(string text, int start, int end)
+        private static bool IsSettingValue(string text, ref int start, ref int end)
         {
             while (end > start && char.IsWhiteSpace(text[end - 1])) end--;
             while (start < end && char.IsWhiteSpace(text[start])) start++;
@@ -785,11 +782,9 @@ namespace AgenLink.UserMemory
 
         // ---- words of an old conversation ----------------------------------------------------------------------------
 
-        private const string CodeLeftOut = "(code left out)", LineLeftOut = "(a very long line left out)";
+        private const string CodeLeftOut = "(code left out)", LineLeftOut = "(a very long line left out)", RestLeftOut = "(the rest of a very long text left out)";
         private const string OneWordLeftOut = "(one word left out, it could be a password)";
-        private const string NotChecked = "(a part left out, it could not be checked for passwords)";
-        // A piece ends at the first empty line after this many characters, else at a line end before twice as many.
-        private const int PieceLength = 8000;
+        private const string NotChecked = "(left out, it could not be checked for passwords)";
 
         private static readonly Regex CredentialsValue = Rx(@"""(?:private_key(?:_id)?|client_secret)""\s{0,5}:\s{0,5}""(?<s>[^""\r\n]{8,4000})""");
         // Password words of other languages, and usual typing mistakes in the English one, then a value with a digit or a symbol.
@@ -797,6 +792,8 @@ namespace AgenLink.UserMemory
             @"(?:(?<!\p{L})(?:passwort|kennwort|contrase(?:n|\u00f1)a|clave|mot de passe|mdp|senha|parola|has(?:l|\u0142)o|wachtwoord|(?:s|\u015f)ifre|l(?:o|\u00f6)senord|\u043f\u0430\u0440\u043e\u043b\u044c|" +
             @"pasword|paswword|passwrd|passwod|passord|pssword|pasowrd|passowrd|passworf|passwprd)|\u5bc6\u7801|\u5bc6\u78bc|\u53e3\u4ee4|\u30d1\u30b9\u30ef\u30fc\u30c9|\ube44\ubc00\ubc88\ud638)" +
             @"\s{0,3}(?:(?:is|ist|es|est|\u00e9|jest|=|:|\uff1a|->|\u662f|\u306f|\u3067\u3059|\ub294|\uc740)\s{0,3})?[""'`]?(?<v>[^\s""'`\u0001\u3000-\u303f\uff01-\uff0f]{5,64})", true);
+
+        private static readonly Regex PrivateKeyEnd = Rx(@"-{2,5}END[ A-Z0-9_\-]{0,100}PRIVATE KEY"), PuttyKeyEnd = Rx("Private-MAC:");
 
         /// <summary>Cuts out private keys as a whole, also over many lines; without an end mark up to the end of the text.</summary>
         private static string WithoutKeys(string text)
@@ -806,9 +803,8 @@ namespace AgenLink.UserMemory
             int from = 0;
             for (Match m = PrivateKeyBlock.Match(text); m.Success; m = PrivateKeyBlock.Match(text, from))
             {
-                bool putty = m.Value[0] != '-';
-                int end = text.IndexOf(putty ? "Private-MAC:" : "PRIVATE KEY", m.Index + m.Length, StringComparison.Ordinal);
-                if (end >= 0) end = text.IndexOf('\n', end);
+                Match last = (m.Value[0] == '-' ? PrivateKeyEnd : PuttyKeyEnd).Match(text, m.Index + m.Length);
+                int end = last.Success ? text.IndexOf('\n', last.Index) : -1;
                 if (end < 0) end = text.Length;
                 clean.Append(text, from, m.Index - from).Append("[removed: key]");
                 from = end;
@@ -816,7 +812,7 @@ namespace AgenLink.UserMemory
             return clean.Append(text, from, text.Length - from).ToString();
         }
 
-        /// <summary>Code blocks go: the project's files hold the code, and settings with passwords stand in them. Very long lines go too.</summary>
+        /// <summary>Code blocks go: the project's files hold the code, and settings with passwords stand in them.</summary>
         private static string WithoutBlocks(string text)
         {
             const string fence = "```";
@@ -828,12 +824,17 @@ namespace AgenLink.UserMemory
                 clean.Append(text, from, at - from).Append(CodeLeftOut);
                 from = end < 0 ? text.Length : end + fence.Length;
             }
-            clean.Append(text, from, text.Length - from);
-            string rest = clean.ToString();
-            if (rest.Length <= MaxLength) return rest;
-            string[] lines = rest.Split('\n');
+            return clean.Append(text, from, text.Length - from).ToString();
+        }
+
+        /// <summary>The start of a very long text, up to the end of a line: a cut inside a line could part a value from its label. A line that is too long itself goes as a whole.</summary>
+        private static string Shortened(string text)
+        {
+            if (text.Length <= MaxLength) return text;
+            string[] lines = text.Split('\n');
             for (int i = 0; i < lines.Length; i++) if (lines[i].Length > MaxLength) lines[i] = LineLeftOut;
-            return string.Join("\n", lines);
+            text = string.Join("\n", lines);
+            return text.Length <= MaxLength ? text : text.Substring(0, text.LastIndexOf('\n', MaxLength) + 1) + RestLeftOut;
         }
 
         /// <summary>A message of one word with a digit in it, as people answer when they are asked for a key. A link or a file's name is none.</summary>
@@ -843,43 +844,6 @@ namespace AgenLink.UserMemory
             foreach (char c in word) if (char.IsWhiteSpace(c) || c == '[') return false;
             int dot = word.LastIndexOf('.');
             return dot < 1 || !FileEndings.Contains(word.Substring(dot + 1));
-        }
-
-        /// <summary>
-        /// The text in pieces short enough for the rules. No secret stands across two of them: a piece ends at an empty line, or at
-        /// the end of a line that does not announce the next one ("password:") and is not followed by a list or an indented line.
-        /// </summary>
-        private static IEnumerable<string> Pieces(string text)
-        {
-            int start = 0;
-            while (text.Length - start > PieceLength)
-            {
-                int cut = -1, limit = start + 2 * PieceLength;
-                for (int line = text.IndexOf('\n', start + PieceLength); line >= 0 && line + 1 < text.Length && (cut < 0 || line < limit); line = text.IndexOf('\n', line + 1))
-                {
-                    int before = line;
-                    while (before > start && text[before - 1] != '\n' && char.IsWhiteSpace(text[before - 1])) before--;
-                    char last = before > start ? text[before - 1] : '\n', next = text[line + 1];
-                    if (last == '\n' || next == '\n' || next == '\r') { cut = line + 1; break; }
-                    if (cut < 0 && char.IsLetter(next) && ":=,\\+(".IndexOf(last) < 0) cut = line + 1;
-                }
-                if (cut < 0) break;
-                yield return text.Substring(start, cut - start);
-                start = cut;
-            }
-            yield return text.Substring(start);
-        }
-
-        private static string CleanPiece(string piece)
-        {
-            try
-            {
-                return Run(piece, true).Text;
-            }
-            catch (Exception)
-            {
-                return NotChecked + (piece.EndsWith("\n", StringComparison.Ordinal) ? "\n" : "");
-            }
         }
 
         /// <summary>What <see cref="Scrub"/> does not look for: values in a credentials file, long codes without a word about them, foreign password words.</summary>
@@ -1125,7 +1089,8 @@ namespace AgenLink.UserMemory
 
         private static readonly Name NoName = new Name();
 
-        private static void FindInLines(string text, List<Cut> found)
+        /// <param name="words">In a chat an empty line stands between "Passwords:" and its list: there only lines with words count.</param>
+        private static void FindInLines(string text, List<Cut> found, bool words)
         {
             var lines = new List<List<Tok>>();
             int i = 0;
@@ -1142,7 +1107,7 @@ namespace AgenLink.UserMemory
                     while (p < end && !char.IsWhiteSpace(text[p])) p++;
                     if (p > s) toks.Add(new Tok { Start = s, End = p });
                 }
-                lines.Add(toks);
+                if (toks.Count > 0 || !words) lines.Add(toks);
                 i = end + 1;
             }
             for (int li = 0; li < lines.Count; li++)

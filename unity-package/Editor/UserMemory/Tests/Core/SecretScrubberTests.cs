@@ -1152,4 +1152,19 @@ public class SecretScrubberTests
         Assert.AreEqual(64, SecretCorpus.Rz(64).Length);
         Assert.AreNotEqual(SecretCorpus.Rz(32), SecretCorpus.Rz(32));
     }
+
+    /// <summary>Tags are looked at before their signs are taken out. What nobody sees would split a secret for the rules, and then go too.</summary>
+    [Test]
+    public void HiddenCharacters_SplitNoSecretInATag()
+    {
+        foreach (string hidden in new[] { "\u200b", "\u200d", "\u00ad", "\u034f", "\udb40\udc41", "\ufe0f" })
+        {
+            string token = "gh" + "p_" + SecretCorpus.Rz(18) + hidden + SecretCorpus.Rz(18);
+            var note = new Note { Tags = new List<string> { "android", token }, Scope = new List<string> { "pw=Summer" + hidden + "2026!" } };
+            Assert.IsFalse(SecretScrubber.DropBadWords(note).Refuse);
+            CollectionAssert.AreEqual(new[] { "android" }, note.Tags);
+            Assert.IsEmpty(note.Scope);
+            Assert.IsTrue(SecretScrubber.Scrub("use " + token + " here").Refuse, "found, and more than 30% of the text");
+        }
+    }
 }

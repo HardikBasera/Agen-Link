@@ -150,7 +150,7 @@ namespace AgenLink.Handover
                     from = where[m.Index + m.Length];
                 }
                 text = rest.Append(text, from, text.Length - from).ToString().Trim();
-                if (round == 20) text = text.Replace('[', '(');   // built to keep us busy
+                if (round == 4) text = text.Replace('[', '(');   // built to keep us busy
             }
         }
 

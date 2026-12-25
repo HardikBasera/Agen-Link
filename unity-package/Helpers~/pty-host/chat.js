@@ -1177,6 +1177,7 @@ var require_session = __commonJS({
           const way = await this.tell(content, hidden);
           if (this.turn !== turn) return void 0;
           if (way) this.news = "";
+          else if (this.news) this.put(Object.assign(user, { untold: true }));
           if (way && hand) this.put({ kind: "handover", from: String(hand.from || ""), text: hand.text, way });
         }
         return this.deliver(content);

@@ -434,8 +434,10 @@ test('antigravity: a command that it carries out itself goes alone, and what is 
   const send = async (text, more) => { const n = c.find('turn').length + 1; c.s.handle({ t: 'send', text, ...more }); await c.ended(n); return c.state().turn.prompt.map((p) => p.text || p.resource.text); };
   assert.deepEqual(await send('/usage', { handover, news: 'Undone.' }), ['/usage']); // with anything beside it, it would be a question to the model
   assert.equal(c.find('handover').length, 0, 'so Unity gives it again');
+  assert.equal(c.find('user')[0].untold, true, 'and knows that the undo was not told, should this helper end now');
   assert.deepEqual(await send(' /compact\n', { handover }), [' /compact\n']);
   assert.deepEqual(await send('/plan a door', { handover, news: 'Undone again.' }), ['/plan a door', '[From Agen-Link] Undone.\nUndone again.\n\n' + HAND], 'this one is work for the model');
+  assert.deepEqual(c.find('user').map((u) => !!u.untold), [true, true, false]);
   assert.deepEqual(await send('hi'), ['hi'], 'once'); assert.equal(c.find('handover').length, 1);
   await send('/usage', { news: 'Undone.' }); c.s.handle({ t: 'newChat' }); await c.until(() => c.s.items.length === 0 && c.s.session.phase === 'ready', 'fresh chat');
   assert.deepEqual(await send('hi'), ['hi'], 'it was about the old chat');

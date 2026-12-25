@@ -287,7 +287,7 @@ namespace AgenLink.Handover
                 else HandoverHost.Continue(work);
                 // What Redo brought back meanwhile, only the record knows.
                 List<string> undone = kept["undone"].Select(id => (string)id).Where(id => !work.Turns.Any(t => t.Key == id && !t.Undone)).ToList();
-                ChatUndo.Restore(undone, undone.Contains((string)items.LastOrDefault(i => (string)i["kind"] == "user")?["id"]));
+                ChatUndo.Restore(undone, undone.Contains((string)items.LastOrDefault(i => (string)i["kind"] == "user" && i["untold"] == null)?["id"]));
                 return new ChatView.HelperStart { Conversation = (string)kept["conversation"], Items = items };
             }
             catch (Exception)

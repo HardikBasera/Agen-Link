@@ -420,6 +420,7 @@ class ChatSession {
       const way = await this.tell(content, hidden);
       if (this.turn !== turn) return undefined; // stopped meanwhile, or the program is gone
       if (way) this.news = '';
+      else if (this.news) this.put(Object.assign(user, { untold: true })); // so Unity tells it again when this chat comes back in a new helper
       if (way && hand) this.put({ kind: 'handover', from: String(hand.from || ''), text: hand.text, way }); // what Unity goes by: the AI has it. Without it the summary comes again
     }
     return this.deliver(content);

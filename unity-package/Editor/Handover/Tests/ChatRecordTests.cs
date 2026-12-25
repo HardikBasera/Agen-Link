@@ -909,6 +909,19 @@ namespace AgenLink.Handover.Tests
             Assert.AreEqual("", ChatUndo.TakeNews(), "not twice");
         }
 
+        /// <summary>Gemini carries out "/usage" itself, so the note about the undo stays with the helper, and is lost with it.</summary>
+        [Test]
+        public void GoingBack_TellsTheUndoAgain_WhenOnlyACommandWasSentAfterIt()
+        {
+            MakeADoor_AndUndoIt();
+            StringAssert.Contains("reverted", ChatUndo.TakeNews());
+            Item("{'id':'i4','kind':'user','text':'/usage','untold':true}");
+            Item(End("i5", "i4"));
+            Switch("codex");
+            Switch("claude");
+            StringAssert.Contains("reverted", ChatUndo.TakeNews());
+        }
+
         private void LoseTheChat() =>
             _model.Apply(("{'t':'snapshot','lost':true,'session':{'phase':'ready','cli':'claude','conversation':'c2'},'items':[" + User("i1", "make a door") + "," + End("i3", "i1") + "]}").Replace('\'', '"'));
 

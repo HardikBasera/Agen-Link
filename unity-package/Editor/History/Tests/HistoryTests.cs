@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using NUnit.Framework;
+using AgenLink.Handover;
 using AgenLink.History;
 
 public class HistoryTests
@@ -85,6 +86,22 @@ public class HistoryTests
         var conv = TranscriptReader.ParseConversation(lines);
         Assert.AreEqual(1, conv.Turns.Count);
         Assert.AreEqual("real prompt", conv.Turns[0].Text);
+    }
+
+    [Test]
+    public void Parse_LeavesOutOurHandover()
+    {
+        string ours = HandoverText.Begin + "\nClaude worked here.\n" + HandoverText.End, inFile = ours.Replace("\n", "\\n");
+        Assume.That(HandoverText.WithoutOurs(ours).Trim(), Is.Empty, "The filter is still the stand-in.");
+        string block = "{\"type\":\"text\",\"text\":\"" + inFile + "\"}";
+        Conversation conv = TranscriptReader.ParseConversation(new[]
+        {
+            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"" + inFile + "\"}}",
+            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[" + block + "]}}",
+            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[" + block + ",{\"type\":\"text\",\"text\":\"make a door\"}]}}",
+        });
+        CollectionAssert.AreEqual(new[] { "make a door" }, conv.Turns.Select(t => t.Text));
+        Assert.AreEqual("make a door", conv.Title);
     }
 
     [Test]

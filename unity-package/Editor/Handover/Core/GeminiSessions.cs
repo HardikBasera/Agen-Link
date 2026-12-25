@@ -30,7 +30,7 @@ namespace AgenLink.Handover
                         DateTime at = DateTimeOffset.FromUnixTimeMilliseconds((long)typed["timestamp"]).UtcDateTime;
                         if (at < from) break;
                         string id = (string)typed["conversationId"];
-                        if (at <= to && !ids.Contains(id) && Guid.TryParseExact(id, "D", out Guid _) && SessionFile.InProject(project, (string)typed["workspace"]) == "") ids.Add(id);
+                        if (at <= to && !ids.Contains(id) && Guid.TryParseExact(id, "D", out _) && SessionFile.InProject(project, (string)typed["workspace"]) == "") ids.Add(id);
                     }
                     catch (Exception)
                     {

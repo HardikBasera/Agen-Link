@@ -192,6 +192,7 @@ public class CodexSessionsTests
         talk.Say(_lab.At(2), "terminal answer");
         talk.Done(_lab.At(2), "terminal answer");
         talk.Ask(_lab.At(3), "in the chat again");
+        talk.Records.Last()["payload"]["item"]["client_id"] = null;
         talk.Say(_lab.At(3), "chat answer");
         Save(talk);
         WorkTurn turn = Only();
@@ -398,6 +399,17 @@ public class CodexSessionsTests
             stream.Flush();
             Assert.AreEqual("still open", Found());
         }
+    }
+
+    [Test]
+    public void OurOwnText_IsNoMessage()
+    {
+        string ours = SessionLab.OursOrIgnore();
+        var talk = new Talk(_lab.At(0), _project);
+        talk.Ask(_lab.At(1), ours);
+        talk.Ask(_lab.At(2), ours + "\nmake a door");
+        Save(talk);
+        Assert.AreEqual("make a door", Found());
     }
 
     [Test]

@@ -71,7 +71,7 @@ namespace AgenLink.Handover
                 {
                     file.Read(project, from, to);
                     Unread |= file.Unclear;
-                    List<WorkTurn> turns = file.Turns.Where(t => told.Add(t.At.Ticks + t.Asked)).OrderBy(t => t.At).ToList();
+                    List<WorkTurn> turns = Enumerable.Reverse(file.Turns).Where(t => told.Add(t.At.Ticks + t.Asked)).ToList();
                     if (turns.Count > 0) works.Add(new Work { Id = file.Id.Replace("-", ""), Ai = file.Ai, View = Work.Terminal, Started = turns[0].At, Turns = turns });
                 }
             }

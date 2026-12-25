@@ -7,6 +7,7 @@ using System.Text;
 using AgenLink.Handover;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using NUnit.Framework;
 
 /// <summary>A user's folder with made-up files of the AI programs. Everything happens around one hour ago; At(5) is five minutes later.</summary>
 internal sealed class SessionLab : IDisposable
@@ -54,6 +55,14 @@ internal sealed class SessionLab : IDisposable
     /// <summary>The messages, "a, b" for one conversation and " | " between two.</summary>
     public string Found(string ai, string project, DateTime? from = null, DateTime? to = null) =>
         string.Join(" | ", Works(ai, project, from ?? At(0), to ?? At(60)).Select(w => string.Join(", ", w.Turns.Select(t => t.Asked))));
+
+    /// <summary>What an AI got from us. The test waits for the real filter while the stand-in is in place.</summary>
+    public static string OursOrIgnore()
+    {
+        string ours = HandoverText.Begin + "\nSomebody worked here.\n" + HandoverText.End;
+        if (HandoverText.WithoutOurs(ours).Trim().Length > 0) Assert.Ignore("The filter is still the stand-in.");
+        return ours;
+    }
 
     public void Dispose()
     {

@@ -101,7 +101,7 @@ namespace AgenLink.Handover
         /// <param name="answer">Its id, when one answer can lie in several records.</param>
         protected void Said(DateTime at, string text, string answer = null)
         {
-            if (string.IsNullOrWhiteSpace(text) || (_said != null && (answer == null || answer != _answer))) return;
+            if (string.IsNullOrWhiteSpace(text) || (_said != null && (answer == null || answer != _answer || _said.Length > SecretScrubber.MaxLength))) return;
             _saidAt = at;
             _answer = answer;
             _said = _said == null ? text : text + "\n" + _said;
@@ -153,16 +153,19 @@ namespace AgenLink.Handover
             if (content == null) return "";
             if (content.Type == JTokenType.String) return AiSessions.WithoutOurs((string)content);
             List<JObject> parts = content.OfType<JObject>().ToList();
-            string text = string.Join("\n", parts.Where(p => string.Equals((string)p["type"], "text", StringComparison.OrdinalIgnoreCase)).Select(p => AiSessions.WithoutOurs((string)p["text"])).Where(t => t.Length > 0));
+            string text = string.Join("\n", parts.Where(p => string.Equals((string)p["type"], "text", StringComparison.OrdinalIgnoreCase)).Select(p => AiSessions.WithoutOurs((string)p["text"] ?? "")).Where(t => t.Length > 0));
             return text.Length == 0 && parts.Any(p => ((string)p["type"] ?? "").Contains("image")) ? "(with a picture)" : text;
         }
 
+        /// <summary>A field of something that may be missing or null itself.</summary>
+        protected static JToken In(JToken outer, string name) => (outer as JObject)?[name];
+
         protected static DateTime Time(JToken text) => DateTime.Parse((string)text, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
 
-        protected static DateTime FromSeconds(JToken seconds) => DateTimeOffset.FromUnixTimeSeconds((long)seconds).UtcDateTime;
+        protected static DateTime FromSeconds(long seconds) => DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime;
 
         private static string Clean(string text, int most) =>
-            Cut(EmptyLines.Replace(AiSessions.WithoutSecrets(Cut(text.Trim(), SecretScrubber.MaxLength)), "\n\n").Trim(), most);   // it refuses longer texts
+            Cut(EmptyLines.Replace(AiSessions.WithoutSecrets(Cut(text.Trim(), SecretScrubber.MaxLength)), "\n\n").Trim(), most);   // more is never shown
 
         private static string Cut(string text, int most)
         {

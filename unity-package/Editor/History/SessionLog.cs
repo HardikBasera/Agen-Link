@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using AgenLink.Handover;
 using Newtonsoft.Json.Linq;
 
 namespace AgenLink.History
@@ -40,7 +41,7 @@ namespace AgenLink.History
             {
                 string path = PathFor(projectRoot);
                 if (!File.Exists(path)) return list;
-                foreach (string raw in File.ReadAllLines(path))
+                foreach (string raw in JsonLines.Forwards(path))
                 {
                     if (string.IsNullOrWhiteSpace(raw)) continue;
                     JObject o;

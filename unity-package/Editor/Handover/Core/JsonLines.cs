@@ -56,6 +56,13 @@ namespace AgenLink.Handover
             }
         }
 
+        /// <summary>All lines from the first to the last.</summary>
+        public static IEnumerable<string> Forwards(string path)
+        {
+            using (var reader = new StreamReader(Open(path)))
+                for (string line; (line = reader.ReadLine()) != null;) yield return line;
+        }
+
         /// <summary>The first line, or null when it is not complete yet or no JSON object.</summary>
         public static JObject First(string path)
         {

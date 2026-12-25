@@ -112,6 +112,22 @@ public class JsonLinesTests
     }
 
     [Test]
+    public void ReadingForwards_LeavesTheFileToTheProgramToo()
+    {
+        File.WriteAllText(_file, "one\ntwo\n");
+        using (IEnumerator<string> lines = JsonLines.Forwards(_file).GetEnumerator())
+        {
+            Assert.IsTrue(lines.MoveNext());
+            using (new FileStream(_file, FileMode.Append, FileAccess.Write, FileShare.Read)) { }   // the way the programs open it
+            File.Delete(_file);
+            Assert.AreEqual("one", lines.Current);
+            Assert.IsTrue(lines.MoveNext());
+            Assert.AreEqual("two", lines.Current);
+            Assert.IsFalse(lines.MoveNext());
+        }
+    }
+
+    [Test]
     public void AWriterThatKeepsWriting_NeverFailsAndNeverGivesHalfALine()
     {
         File.WriteAllText(_file, "");

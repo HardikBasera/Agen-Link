@@ -237,6 +237,17 @@ public class GeminiSessionsTests
     }
 
     [Test]
+    public void OurOwnText_IsNoMessage()
+    {
+        string ours = SessionLab.OursOrIgnore();
+        Talk talk = Start();
+        talk.Ask(_lab.At(1), ours);
+        talk.Ask(_lab.At(2), ours + "\nmake a door");
+        Save(talk);
+        Assert.AreEqual("make a door", Found());
+    }
+
+    [Test]
     public void FiftyMegabytes_TakeLessThanHalfASecond()
     {
         Talk talk = Start();

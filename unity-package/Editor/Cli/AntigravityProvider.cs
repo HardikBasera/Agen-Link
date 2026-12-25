@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
+using AgenLink.Handover;
 using AgenLink.History;
 using AgenLink.Setup;
 using AgenLink.Terminal;
@@ -119,7 +120,7 @@ namespace AgenLink.Cli
                 if (!File.Exists(path)) return order;
 
                 string want = SessionLog.Norm(projectRoot);
-                foreach (string raw in File.ReadAllLines(path))
+                foreach (string raw in JsonLines.Forwards(path))
                 {
                     if (string.IsNullOrWhiteSpace(raw)) continue;
                     JObject o;

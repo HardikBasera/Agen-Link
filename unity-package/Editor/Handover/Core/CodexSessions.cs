@@ -102,7 +102,7 @@ namespace AgenLink.Handover
                 {
                     case "UserMessage":
                         // Only the Terminal gives a message an id of its own.
-                        Message(at, _terminal || item["client_id"] != null ? TextOf(item["content"]) : "");
+                        Message(at, _terminal || (string)item["client_id"] != null ? TextOf(item["content"]) : "");
                         break;
                     case "user_message":   // this and the next one: older versions
                         Message(at, _terminal ? TextOf(item["message"]) : "");
@@ -121,13 +121,12 @@ namespace AgenLink.Handover
                         Ended((string)p["reason"] == "interrupted" ? TurnEnd.Stopped : TurnEnd.Unknown);
                         break;
                     case "task_complete":
-                        if (p["error"] is JObject error) Ended(error["codex_error_info"]?.ToString() == "usage_limit_exceeded" ? TurnEnd.Limit : TurnEnd.Unknown);
+                        if (p["error"] is JObject error) Ended(In(error, "codex_error_info")?.ToString() == "usage_limit_exceeded" ? TurnEnd.Limit : TurnEnd.Unknown);
                         else if ((string)p["last_agent_message"] != null) Ended(TurnEnd.Answered);   // not when it only made the conversation shorter
                         break;
                     case "token_count":
-                        DateTime[] full = new[] { "primary", "secondary" }.Select(w => (p["rate_limits"] as JObject)?[w] as JObject)
-                            .Where(w => w != null && (double?)w["used_percent"] >= 100 && (long?)w["resets_at"] != null).Select(w => FromSeconds(w["resets_at"])).ToArray();
-                        if (full.Length > 0) LimitUntil(full.Max(), at);
+                        long? resets = new[] { "primary", "secondary" }.Select(w => In(p["rate_limits"], w)).Where(w => (double?)In(w, "used_percent") >= 100).Max(w => (long?)In(w, "resets_at"));
+                        if (resets != null) LimitUntil(FromSeconds(resets.Value), at);
                         break;
                 }
             }

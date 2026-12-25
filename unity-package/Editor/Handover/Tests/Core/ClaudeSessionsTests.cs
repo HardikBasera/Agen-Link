@@ -272,15 +272,21 @@ public class ClaudeSessionsTests
         error["isApiErrorMessage"] = true;
         error["error"] = "rate_limit";
         error["quotaLimits"] = new JObject { ["status"] = "rejected", ["resetsAt"] = new DateTimeOffset(resets).ToUnixTimeSeconds(), ["rateLimitType"] = "five_hour" };
-        Save(talk);
+        string file = Save(talk);
         WorkTurn turn = _lab.Works("claude", _project, _lab.At(0), _lab.At(60)).Single().Turns.Single();
         Assert.AreEqual(TurnEnd.Limit, turn.End);
         Assert.AreEqual(AiSessions.Until(resets, _lab.At(1)), turn.EndNote);
         Assert.AreEqual("", turn.Said, "The program's sentence is not the AI's words.");
+        foreach (JToken unknown in new JToken[] { null, new JObject { ["resetsAt"] = null }, new JObject() })
+        {
+            error["quotaLimits"] = unknown;
+            SessionLab.Write(file, talk.Records);
+            turn = _lab.Works("claude", _project, _lab.At(0), _lab.At(60)).Single().Turns.Single();
+            Assert.AreEqual("Limit ", turn.End + " " + turn.EndNote);
+        }
         error["error"] = "server_error";
-        error.Remove("quotaLimits");
-        Save(talk);
-        Assert.IsTrue(_lab.Works("claude", _project, _lab.At(0), _lab.At(60)).SelectMany(w => w.Turns).Any(t => t.End == TurnEnd.Unknown && t.EndNote == ""));
+        SessionLab.Write(file, talk.Records);
+        Assert.AreEqual(TurnEnd.Unknown, _lab.Works("claude", _project, _lab.At(0), _lab.At(60)).Single().Turns.Single().End);
     }
 
     [Test]
@@ -381,10 +387,11 @@ public class ClaudeSessionsTests
         talk.Say(_lab.At(1), "I start.", "tool_use");
         talk.Add("attachment", _lab.At(2), new JObject { ["attachment"] = new JObject { ["type"] = "queued_command", ["prompt"] = "also make it red", ["commandMode"] = "prompt", ["origin"] = new JObject { ["kind"] = "human" } } });
         talk.Add("attachment", _lab.At(2), new JObject { ["attachment"] = new JObject { ["type"] = "queued_command", ["prompt"] = "a helper has finished", ["commandMode"] = "task-notification", ["origin"] = new JObject { ["kind"] = "task" } } });
+        talk.Add("attachment", _lab.At(2), new JObject { ["attachment"] = new JObject { ["type"] = "queued_command", ["prompt"] = "and bigger", ["commandMode"] = "prompt", ["origin"] = null } });
         talk.Add("attachment", _lab.At(2), new JObject { ["attachment"] = new JObject { ["type"] = "total_tokens_reminder", ["text"] = "queued" } });
         talk.Say(_lab.At(3), "Finished.");
         Save(talk);
-        Assert.AreEqual("run it, also make it red", Found());
+        Assert.AreEqual("run it, also make it red, and bigger", Found());
     }
 
     [Test]
@@ -462,6 +469,17 @@ public class ClaudeSessionsTests
         File.Copy(file, file.Replace(".jsonl", ".orphaned-1.jsonl"));
         Assert.AreEqual("kept", Found());
         Assert.AreEqual(1, _lab.Works("claude", _project, _lab.At(0), _lab.At(60)).Count);
+    }
+
+    [Test]
+    public void OurOwnText_IsNoMessage()
+    {
+        string ours = SessionLab.OursOrIgnore();
+        Talk talk = Start();
+        talk.Ask(_lab.At(1), ours);
+        talk.Ask(_lab.At(2), ours + "\nmake a door");
+        Save(talk);
+        Assert.AreEqual("make a door", Found());
     }
 
     [Test]

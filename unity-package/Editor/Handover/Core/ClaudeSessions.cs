@@ -35,9 +35,8 @@ namespace AgenLink.Handover
         {
             var folder = new DirectoryInfo(Path.Combine(_projects, FolderName(project)));
             if (!folder.Exists) return new SessionFile[0];
-            Guid id;
             // Beside them lie copies that Claude set aside, with longer names.
-            return folder.GetFiles("*.jsonl").Where(f => Guid.TryParseExact(Path.GetFileNameWithoutExtension(f.Name), "D", out id) && f.LastWriteTimeUtc >= from && f.CreationTimeUtc <= to)
+            return folder.GetFiles("*.jsonl").Where(f => Guid.TryParseExact(Path.GetFileNameWithoutExtension(f.Name), "D", out _) && f.LastWriteTimeUtc >= from && f.CreationTimeUtc <= to)
                 .OrderByDescending(f => f.LastWriteTimeUtc).Select(f => (SessionFile)new Conversation(f));
         }
 
@@ -100,10 +99,10 @@ namespace AgenLink.Handover
                 if (type == "attachment")
                 {
                     JToken a = r["attachment"];
-                    string kind = (string)a["origin"]?["kind"];
+                    string kind = (string)In(a["origin"], "kind");
                     return (string)a["type"] == "queued_command" && (kind == null ? (string)a["commandMode"] == "prompt" : kind == "human") ? Unwrapped(TextOf(a["prompt"])) : null;
                 }
-                string text = TextOf(r["message"]["content"]), source = (string)r["promptSource"], turn = (string)r["turnOrigin"], origin = (string)r["origin"]?["kind"];
+                string text = TextOf(r["message"]["content"]), source = (string)r["promptSource"], turn = (string)r["turnOrigin"], origin = (string)In(r["origin"], "kind");
                 if (Command.IsMatch(text)) return turn == "human" ? (Tag(text, "command-name") + " " + Tag(text, "command-args")).Trim() : null;   // not /clear, /cost and so on
                 if (source != null) return source != "system" && (origin == null || origin == "human") ? Unwrapped(text) : null;
                 interrupted = text.StartsWith("[Request interrupted by user", StringComparison.Ordinal);
@@ -118,8 +117,8 @@ namespace AgenLink.Handover
                 if ((bool?)r["isApiErrorMessage"] == true)
                 {
                     string error = (string)r["error"];
-                    JToken resets = r["quotaLimits"]?["resetsAt"];
-                    if (error == "rate_limit" || error == "billing_error") Ended(TurnEnd.Limit, resets == null ? "" : AiSessions.Until(FromSeconds(resets), at));
+                    var resets = (long?)In(r["quotaLimits"], "resetsAt");
+                    if (error == "rate_limit" || error == "billing_error") Ended(TurnEnd.Limit, resets == null ? "" : AiSessions.Until(FromSeconds(resets.Value), at));
                     else Ended(TurnEnd.Unknown);
                     return;
                 }

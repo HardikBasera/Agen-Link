@@ -636,6 +636,36 @@ namespace AgenLink.Handover.Tests
             Assert.IsFalse(ChatUpdate.Shown(line));
         }
 
+        /// <summary>Coming back to the window looks again. A button that is replaced under the mouse loses its click.</summary>
+        [Test]
+        public void ComingBack_ChangesNothingOnScreen_UnlessSomethingIsNew()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Work claude = Chat;
+            Switch("codex");
+            var thread = new ChatThread(_model, c => { }, t => { }, () => _record.Message);
+            var line = new HandoverLine(_model, _record);
+            _record.Redraw = () => { line.Draw(); thread.RefreshEmpty(); };
+            thread.Rebuild();
+            line.Toggle();
+            Button goOn = thread.Q<Button>(className: "suggest");
+            VisualElement details = line.Details[0];
+
+            _record.Look();
+            Assert.AreSame(goOn, thread.Q<Button>(className: "suggest"));
+            Assert.AreSame(details, line.Details[0], "filled again it would scroll back to the top");
+
+            claude.Turns.Add(new WorkTurn { At = _now.AddMinutes(1), Asked = "make a roof", End = TurnEnd.Answered });
+            _record.Look();
+            StringAssert.Contains("Last you asked Claude: \"make a roof\"", TextOf(thread));
+            StringAssert.Contains("make a roof", TextOf(line.Details));
+
+            _record.LeaveOut();
+            StringAssert.Contains("Build a cannon", TextOf(thread));
+            Assert.AreEqual(0, line.Details.childCount);
+        }
+
         [Test]
         public void TheThread_ShowsTheSummaryAndTheEmptyChatOffersToGoOn()
         {

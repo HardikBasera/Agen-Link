@@ -16,6 +16,7 @@ namespace AgenLink.Handover
         internal readonly Button SeeButton, LeaveButton, TellButton;
         internal readonly VisualElement Details;
         private bool _open;
+        private string _shown = "";   // for whom and what Details shows now
 
         public HandoverLine(ChatModel model, ChatRecord record)
         {
@@ -57,8 +58,11 @@ namespace AgenLink.Handover
             Show(TellButton, !waiting.Waiting);
             LeaveButton.Q<Label>().text = HandoverSays.LeaveOut(running);
             SeeButton.Q<Label>().text = _open && waiting.Waiting ? HandoverSays.Hide : HandoverSays.SeeIt;
+            string shown = _open && waiting.Waiting ? ai + waiting.Text : "";
+            if (shown == _shown) return;   // filled again it would scroll back to the top and forget the first click on "Delete the record"
+            _shown = shown;
             Details.Clear();
-            if (_open && waiting.Waiting) Details.Add(DetailsOf(ai, waiting.Text, false));
+            if (shown.Length > 0) Details.Add(DetailsOf(ai, waiting.Text, false));
         }
 
         /// <summary>"See it", before and after sending: exactly what the AI gets, what is taken out, and "Delete the record".</summary>

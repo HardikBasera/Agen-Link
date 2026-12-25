@@ -306,7 +306,7 @@ namespace AgenLink.Handover
                     return new HandoverMessage
                     {
                         Text = (string)o["text"], From = (string)o["from"], ReadAt = new DateTime((long)o["readAt"], DateTimeKind.Utc), AfterAll = (bool)o["afterAll"],
-                        Notes = ((JArray)o["notes"]).Select(t => (string)t).ToList(),
+                        Notes = ((JArray)o["notes"]).Select(t => (string)t).ToList(), Unfinished = ((JArray)o["unfinished"]).Select(t => (string)t).ToList(),
                     };
                 }
                 catch (Exception) { return null; }
@@ -316,7 +316,7 @@ namespace AgenLink.Handover
                 if (value == null) { SessionState.EraseString(SentKey); return; }
                 SessionState.SetString(SentKey, new JObject
                 {
-                    ["text"] = value.Text, ["from"] = value.From, ["readAt"] = value.ReadAt.Ticks, ["afterAll"] = value.AfterAll, ["notes"] = new JArray(value.Notes),
+                    ["text"] = value.Text, ["from"] = value.From, ["readAt"] = value.ReadAt.Ticks, ["afterAll"] = value.AfterAll, ["notes"] = new JArray(value.Notes), ["unfinished"] = new JArray(value.Unfinished),
                 }.ToString(Formatting.None));
             }
         }

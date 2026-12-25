@@ -40,7 +40,8 @@ public class HandoverRulesTests
     /// <summary>The user sends a message there: what is waiting arrives with it.</summary>
     private void Send(Work self, double hour)
     {
-        if (Told(self).Length > 0) HandoverRules.Accept(self, At(hour), false);
+        HandoverPlan plan = HandoverRules.Plan(_works, _line, self);
+        if (plan.Waiting) HandoverRules.Accept(self, At(hour), false, plan.Unfinished);
         Say(self, hour);
     }
 
@@ -302,6 +303,74 @@ public class HandoverRulesTests
         Assert.AreEqual("codex unreadable", Told(chat));
         Send(chat, 15);
         Assert.AreEqual("", Told(chat));
+    }
+
+    /// <summary>Claude works on something in the Terminal while the user talks to ChatGPT: what came of it must reach ChatGPT too, but only once.</summary>
+    [TestCase("Answered")]
+    [TestCase("Stopped")]
+    [TestCase("Unknown")]
+    public void AMessageToldWhileTheAiWorkedOnIt_IsToldOnceMoreWithItsResult(string how)
+    {
+        var end = (TurnEnd)Enum.Parse(typeof(TurnEnd), how);
+        Work terminal = Start("claude", Work.Terminal), chat = Start("codex");
+        terminal.Running = true;
+        Say(terminal, 9);
+        Assert.AreEqual("claude 9", Told(chat));
+        Send(chat, 10);
+        Assert.AreEqual("", Told(chat));
+        Say(Start("antigravity"), 11);
+        Assert.AreEqual("antigravity 11", Told(chat));   // other news in between do not end the waiting
+        Send(chat, 12);
+        Assert.AreEqual("", Told(chat));
+        terminal.Turns[0].End = end;
+        terminal.Running = end != TurnEnd.Unknown;   // closed in the middle: no last word, but its files are changed
+        Assert.AreEqual("claude 9", Told(chat));
+        Send(chat, 13);
+        Assert.AreEqual("", Told(chat));
+        Assert.IsEmpty(chat.Unfinished);
+    }
+
+    [Test]
+    public void TheResultOfAToldMessage_CanBeLeftOutToo()
+    {
+        Work terminal = Start("claude", Work.Terminal), chat = Start("codex");
+        terminal.Running = true;
+        Say(terminal, 9);
+        Send(chat, 10);
+        terminal.Turns[0].End = TurnEnd.Answered;
+        HandoverRules.LeaveOut(chat, _line, At(11), HandoverRules.Plan(_works, _line, chat).Unfinished);
+        Assert.AreEqual("", Told(chat));
+        Assert.AreEqual("declined", MayRead(chat));
+        Assert.AreEqual("claude 9", Told(chat, true));
+    }
+
+    /// <summary>The "no" is for what is waiting: the end of something told before is news of its own.</summary>
+    [Test]
+    public void LeavingOutSomethingElse_KeepsWaitingForTheResult()
+    {
+        Work terminal = Start("claude", Work.Terminal), chat = Start("codex");
+        terminal.Running = true;
+        Say(terminal, 9);
+        Send(chat, 10);
+        Say(Start("antigravity"), 11);
+        HandoverRules.LeaveOut(chat, _line, At(12), HandoverRules.Plan(_works, _line, chat).Unfinished);
+        Assert.AreEqual("", Told(chat));
+        terminal.Turns[0].End = TurnEnd.Answered;
+        Assert.AreEqual("claude 9", Told(chat));
+        _line = At(13);   // New chat
+        Assert.AreEqual("", Told(chat));
+    }
+
+    [Test]
+    public void LeftOutWhileTheAiWorksOnIt_StaysLeftOutWhenItIsDone()
+    {
+        Work terminal = Start("claude", Work.Terminal), chat = Start("codex");
+        terminal.Running = true;
+        Say(terminal, 9);
+        HandoverRules.LeaveOut(chat, _line, At(10), HandoverRules.Plan(_works, _line, chat).Unfinished);
+        terminal.Turns[0].End = TurnEnd.Answered;
+        Assert.AreEqual("", Told(chat));
+        Assert.AreEqual("declined", MayRead(chat));
     }
 
     /// <summary>Random days with "Leave it out" and "Tell it after all": the tool never shows what was left out, and nothing left out is lost.</summary>

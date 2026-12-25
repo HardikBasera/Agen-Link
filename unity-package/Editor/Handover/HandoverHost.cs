@@ -29,6 +29,8 @@ namespace AgenLink.Handover
         /// <summary>When the works were read for it (UTC), and whether it holds what had been left out before.</summary>
         public DateTime ReadAt;
         public bool AfterAll;
+        /// <summary>What was still being worked on then, see <see cref="HandoverRules.Unfinished"/>.</summary>
+        public List<string> Unfinished = new List<string>();
         /// <summary>Ids of private notes whose words may be in the text.</summary>
         public List<string> Notes = new List<string>();
     }
@@ -234,7 +236,7 @@ namespace AgenLink.Handover
                 WorkTurn last = HandoverText.LastAsked(plan, out lastWork);
                 var message = new HandoverMessage
                 {
-                    Text = HandoverText.Build(plan, self.Ai, NameOf, Live(), Clock(), TimeZoneInfo.Local), ReadAt = NextTime(), AfterAll = afterAll,
+                    Text = HandoverText.Build(plan, self.Ai, NameOf, Live(), Clock(), TimeZoneInfo.Local), ReadAt = NextTime(), AfterAll = afterAll, Unfinished = plan.Unfinished,
                     // Its own earlier work is not news about another AI, unless there is nothing else.
                     From = Join(plan.Works.Where(w => w.Ai != self.Ai || plan.Works.All(x => x.Ai == self.Ai)).Select(w => NameOf(w.Ai)).Distinct().ToList()), SameAi = plan.Works.All(w => w.Ai == self.Ai),
                     LastAi = NameOf(lastWork.Ai), LastAsked = last == null ? "" : OneLine(last.Asked, 160), Notes = plan.Works.SelectMany(w => w.Notes).Distinct().ToList(),
@@ -246,7 +248,7 @@ namespace AgenLink.Handover
         /// <summary>The AI has the text. Call it only when that is certain: the helper said so, or the tool returned it.</summary>
         public static void Given(Work self, HandoverMessage message)
         {
-            HandoverRules.Accept(self, message.ReadAt, message.AfterAll);
+            HandoverRules.Accept(self, message.ReadAt, message.AfterAll, message.Unfinished);
             // Deleted or switched off while the text was on its way: it was told, but none of it is kept again.
             self.Given = On && message.ReadAt > self.Started ? message.Text : "";
             Guard(message);
@@ -260,7 +262,7 @@ namespace AgenLink.Handover
         /// <summary>"Start without it", "Leave it out".</summary>
         public static void LeaveOut(Work self, HandoverMessage message)
         {
-            HandoverRules.LeaveOut(self, Try(() => Store()?.Line() ?? default, default), message.ReadAt);
+            HandoverRules.LeaveOut(self, Try(() => Store()?.Line() ?? default, default), message.ReadAt, message.Unfinished);
             Save(self);
             Raise();
         }
@@ -279,7 +281,7 @@ namespace AgenLink.Handover
                 if (works.Count == 0) return declined ? DeclinedSentence : NothingSentence;
                 if (page > 0) return HandoverText.Page(works, page, NameOf, Clock(), TimeZoneInfo.Local);
                 string text = HandoverText.Build(new HandoverPlan { Works = works }, self.Ai, NameOf, Live(), Clock(), TimeZoneInfo.Local);
-                Given(self, new HandoverMessage { Text = text, ReadAt = NextTime(), Notes = works.SelectMany(w => w.Notes).Distinct().ToList() });
+                Given(self, new HandoverMessage { Text = text, ReadAt = NextTime(), Unfinished = HandoverRules.Unfinished(Works(), Store().Line(), self), Notes = works.SelectMany(w => w.Notes).Distinct().ToList() });
                 return text;
             }, NothingSentence);
         }

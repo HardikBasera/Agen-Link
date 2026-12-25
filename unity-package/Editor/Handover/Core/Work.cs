@@ -64,6 +64,8 @@ namespace AgenLink.Handover
         public DateTime Told;
         /// <summary>What the user left out: everything done elsewhere after the first and up to the second. The default values when nothing was left out.</summary>
         public DateTime LeftOutFrom, LeftOutTo;
+        /// <summary>Messages elsewhere that it was told while an AI still worked on them, see <see cref="HandoverRules.Unfinished"/>. They are told once more when they are done.</summary>
+        public List<string> Unfinished = new List<string>();
         /// <summary>The text it was given last, for "See it" after a recompile.</summary>
         public string Given = "";
         /// <summary>Oldest first. For the Terminal empty in the store: read from the AI's own files when they are needed.</summary>

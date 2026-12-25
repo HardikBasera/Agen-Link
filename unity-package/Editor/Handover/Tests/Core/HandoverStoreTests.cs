@@ -36,7 +36,7 @@ public class HandoverStoreTests
     private static Work Example(string id = "abcdefgh1234") => new Work
     {
         Id = id, Ai = "claude", Scene = "Level1", Started = new DateTime(2026, 12, 25, 9, 0, 0, DateTimeKind.Utc), Told = new DateTime(2026, 12, 25, 8, 0, 0, DateTimeKind.Utc),
-        LeftOutFrom = new DateTime(2026, 12, 24, 8, 0, 0, DateTimeKind.Utc), LeftOutTo = new DateTime(2026, 12, 25, 8, 0, 0, DateTimeKind.Utc), Given = "earlier text", Notes = { "n-1" },
+        LeftOutFrom = new DateTime(2026, 12, 24, 8, 0, 0, DateTimeKind.Utc), LeftOutTo = new DateTime(2026, 12, 25, 8, 0, 0, DateTimeKind.Utc), Given = "earlier text", Notes = { "n-1" }, Unfinished = { "w-2/639000000000000000" },
         Turns =
         {
             new WorkTurn

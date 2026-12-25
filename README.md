@@ -187,6 +187,8 @@ Switch the first tab between Chat and Terminal, choose the CLI (Claude / Antigra
 
 Change the AI whenever you like: in the Chat, in the Terminal, or from one to the other. The new AI is told what you were doing: your last request and how far it got, what was changed or undone, what you did not allow, the steps left if the AI had made a plan, which scene is open, and whether there are compile errors.
 
+<p align="center"><img src="docs/images/switching-ai.png" alt="After a switch from Claude, Gemini is asked where we were and answers with what Claude had made" width="560"></p>
+
 - **It happens by itself.** A line above the message box says so. **See it** shows the text. **Start without it** keeps it away, and then the AI can't look it up either.
 - **It works when the old AI can't.** Agen-Link puts the summary together itself, without asking an AI. So it also works when the old one has reached its limit or is signed out.
 - **Your chats stay apart.** Go back to the first AI, and its chat is there again, until you click **New chat** or close Unity. It is told only what you did in the meantime.

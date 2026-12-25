@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { agenLinkRequest } from "./agenLinkClient.js";
+import { addHandover } from "./handover.js";
 import { memoryTools } from "./memory.js";
 import { addUserMemory } from "./userMemory.js";
 /**
@@ -510,3 +511,5 @@ tools.push(...memoryTools);
 // The user's personal memory (kept by the Editor, private to this Windows account): its two tools, and its hooks
 // into the tools above. Adds nothing when the user switched the memory off.
 addUserMemory(tools);
+// What the user did in this project in other conversations. Adds nothing when the user switched the handover off.
+addHandover(tools);

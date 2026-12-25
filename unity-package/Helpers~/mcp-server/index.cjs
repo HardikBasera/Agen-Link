@@ -36664,6 +36664,11 @@ var import_node_path = require("node:path");
 // src/says.ts
 var Says = class extends Error {
 };
+var handoverSentence = (from) => `The user worked on this project with ${from} and has now switched to you. Before your first answer, call the tool agen_handover once: it returns a short record of that work.`;
+var HANDOVER_WAITING = "page 1 and up returns the longer record.";
+var HANDOVER = "A short record of what the user did in this project in other conversations, also with other AIs. Call it when the user refers to earlier work that you don't know. page 1 and up returns the longer record, newest first.";
+var NO_EARLIER_WORK = "There is no earlier work here.";
+var HANDOVER_NOT_NOW = "The record can't be read right now: it needs the Unity Editor with Agen-Link open. Go on without it.";
 
 // src/secrets.ts
 var KEY_BLOCK = /-{2,5}BEGIN[ A-Z0-9_\-]{0,100}PRIVATE KEY|PuTTY-User-Key-File-/;
@@ -36992,11 +36997,113 @@ function agenLinkRequest(port, command, params = {}, timeoutMs = 15e3, options =
   );
 }
 
-// src/userMemory.ts
-var import_node_crypto3 = require("node:crypto");
+// src/handover.ts
+var import_node_fs3 = require("node:fs");
+var import_node_path3 = require("node:path");
+
+// src/editor.ts
 var import_node_fs2 = require("node:fs");
 var import_node_os = require("node:os");
 var import_node_path2 = require("node:path");
+var localDir = () => process.env.AGEN_LINK_LOCAL_DIR || (process.env.LOCALAPPDATA ? (0, import_node_path2.join)(process.env.LOCALAPPDATA, "AgenLink") : (0, import_node_path2.join)((0, import_node_os.homedir)(), "AppData", "Local", "AgenLink"));
+var NoEditor = class extends Error {
+};
+var TOKEN_REFUSED = "This request may not ";
+var TOOL_TIMEOUT_MS = 8e3;
+var RELOAD_WAIT_MS = 2e4;
+var QUICK_MS = 1500;
+function readToken(port) {
+  try {
+    const lines = (0, import_node_fs2.readFileSync)((0, import_node_path2.join)(localDir(), "bridge", `port-${port}.token`), "utf8").split("\n");
+    const token = lines[0].trim();
+    const editor = (lines[1] ?? "").trim();
+    if (token === "" || token.length > 512 || editor !== "" && !isRunning(editor)) return "";
+    lastEditor = editor;
+    return token;
+  } catch {
+    return "";
+  }
+}
+var lastEditor = "";
+function noteEditor(port) {
+  readToken(port);
+}
+async function tokenInTime(port) {
+  const until = Date.now() + RELOAD_WAIT_MS;
+  for (; ; ) {
+    const token = readToken(port);
+    if (token !== "" || lastEditor === "" || !isRunning(lastEditor) || Date.now() >= until) return token;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
+function isRunning(id) {
+  const pid = /^[0-9]{1,10}$/.test(id) ? Number(id) : 0;
+  if (pid <= 0 || pid > 2147483647) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function ask(port, command, params, quick = false, limitMs = quick ? QUICK_MS : TOOL_TIMEOUT_MS) {
+  const send = async () => {
+    const token = quick ? readToken(port) : await tokenInTime(port);
+    if (!token) throw new NoEditor();
+    return agenLinkRequest(port, command, params, limitMs, {
+      top: { token },
+      connectBudgetMs: quick ? QUICK_MS : void 0
+    });
+  };
+  try {
+    return await send();
+  } catch (err) {
+    if (!(err instanceof BridgeRefusal) || !err.message.startsWith(TOKEN_REFUSED)) throw err;
+    return send();
+  }
+}
+
+// src/handover.ts
+var ANSWER_MS = 15e3;
+var switchedOff = () => (0, import_node_fs3.existsSync)((0, import_node_path3.join)(localDir(), "handover", "off.flag"));
+function handoverInstructions() {
+  const from = process.env.AGEN_LINK_HANDOVER;
+  return from && !switchedOff() && projectRoot() === process.env.AGEN_LINK_PROJECT_ROOT ? handoverSentence(from) : void 0;
+}
+async function read(port, page) {
+  if (switchedOff()) return NO_EARLIER_WORK;
+  try {
+    const data = await ask(port, "handover_read", {
+      page: page ?? 0,
+      view: process.env.AGEN_LINK_VIEW ?? "terminal",
+      cli: process.env.AGEN_LINK_CLI ?? ""
+    }, false, ANSWER_MS);
+    const text = data?.text;
+    return typeof text === "string" && text !== "" ? text : HANDOVER_NOT_NOW;
+  } catch (err) {
+    return err instanceof BridgeRefusal ? `${err.message} Go on without it.` : HANDOVER_NOT_NOW;
+  }
+}
+function addHandover(tools2) {
+  if (switchedOff()) return;
+  const sentence = handoverInstructions();
+  tools2.push({
+    name: "agen_handover",
+    description: sentence ? `${sentence} ${HANDOVER_WAITING}` : HANDOVER,
+    schema: { page: external_exports.number().int().min(0).optional() },
+    annotations: { readOnlyHint: true },
+    // Gemini shows its model neither the instructions nor a tool's description, unless the tool carries this mark. Claude
+    // calls a marked tool at once instead of searching for it first. In every other session the mark would only cost.
+    meta: sentence ? { "antigravity/alwaysLoad": true, "anthropic/alwaysLoad": true } : void 0,
+    run: (port, a) => read(port, a.page)
+  });
+}
+
+// src/userMemory.ts
+var import_node_crypto3 = require("node:crypto");
+var import_node_fs4 = require("node:fs");
+var import_node_os2 = require("node:os");
+var import_node_path4 = require("node:path");
 var MEMORY_INSTRUCTIONS = "This user has a private game-dev memory. Before a new kind of task, but not for simple editor operations, and when an error repeats, call agen_recall with a few words. When the user corrects you or states a lasting preference, save it with agen_remember. Never copy memory notes into project files.";
 var MEMORY_INSTRUCTIONS_USE = "This user has a private game-dev memory. Before a new kind of task, but not for simple editor operations, and when an error repeats, call agen_recall with a few words. Never copy memory notes into project files.";
 var NEEDS_EDITOR = "The memory needs the Unity Editor with Agen-Link open.";
@@ -37012,12 +37119,6 @@ var UNSURE = "The memory did not answer. The change may have been made anyway: c
 var KEEP_OUT = "That text comes from the user's private memory. It stays out of project notes.";
 var MemorySays = class extends Says {
 };
-var NoEditor = class extends Error {
-};
-var TOKEN_REFUSED = "This request may not use the memory.";
-var TOOL_TIMEOUT_MS = 8e3;
-var RELOAD_WAIT_MS = 2e4;
-var QUICK_MS = 1500;
 var PAUSE_MS = 3e4;
 var MAX_HINTS_PER_RESULT = 2;
 var MAX_HINTS_PER_SESSION = 6;
@@ -37033,11 +37134,10 @@ var RUN_WORDS = 8;
 var WHOLE_WORDS = 5;
 var PER_WORD = 3;
 var isObject2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
-var localDir = () => process.env.AGEN_LINK_LOCAL_DIR || (process.env.LOCALAPPDATA ? (0, import_node_path2.join)(process.env.LOCALAPPDATA, "AgenLink") : (0, import_node_path2.join)((0, import_node_os.homedir)(), "AppData", "Local", "AgenLink"));
-var userDir = () => process.env.AGEN_LINK_USER_DIR || (process.env.APPDATA ? (0, import_node_path2.join)(process.env.APPDATA, "AgenLink") : (0, import_node_path2.join)((0, import_node_os.homedir)(), "AppData", "Roaming", "AgenLink"));
+var userDir = () => process.env.AGEN_LINK_USER_DIR || (process.env.APPDATA ? (0, import_node_path4.join)(process.env.APPDATA, "AgenLink") : (0, import_node_path4.join)((0, import_node_os2.homedir)(), "AppData", "Roaming", "AgenLink"));
 function projectKey(folder) {
   if (typeof folder !== "string" || folder === "") return "";
-  const normal = (0, import_node_path2.resolve)(folder).replace(/\\/g, "/").replace(/\/+$/, "").replace(/[A-Z]/g, (c) => c.toLowerCase());
+  const normal = (0, import_node_path4.resolve)(folder).replace(/\\/g, "/").replace(/\/+$/, "").replace(/[A-Z]/g, (c) => c.toLowerCase());
   return (0, import_node_crypto3.createHash)("sha256").update(normal, "utf8").digest("hex").slice(0, 16);
 }
 var mode;
@@ -37045,11 +37145,11 @@ function memoryMode() {
   if (mode) return mode;
   mode = "learn";
   try {
-    const dir = (0, import_node_path2.join)(userDir(), "memory");
-    if ((0, import_node_fs2.existsSync)((0, import_node_path2.join)(dir, "off.flag"))) {
+    const dir = (0, import_node_path4.join)(userDir(), "memory");
+    if ((0, import_node_fs4.existsSync)((0, import_node_path4.join)(dir, "off.flag"))) {
       mode = "off";
     } else {
-      const word = (0, import_node_fs2.readFileSync)((0, import_node_path2.join)(dir, `project-${projectKey(projectRoot())}.mode`), "utf8").trim().toLowerCase();
+      const word = (0, import_node_fs4.readFileSync)((0, import_node_path4.join)(dir, `project-${projectKey(projectRoot())}.mode`), "utf8").trim().toLowerCase();
       if (word === "use" || word === "off") mode = word;
     }
   } catch {
@@ -37076,40 +37176,6 @@ var session = {
   // and everything else the memory handed out: cards, hints, pinned rules
 };
 var sessionId = () => session.id ||= (0, import_node_crypto3.randomBytes)(8).toString("hex");
-function readToken(port) {
-  try {
-    const lines = (0, import_node_fs2.readFileSync)((0, import_node_path2.join)(localDir(), "bridge", `port-${port}.token`), "utf8").split("\n");
-    const token = lines[0].trim();
-    const editor = (lines[1] ?? "").trim();
-    if (token === "" || token.length > 512 || editor !== "" && !isRunning(editor)) return "";
-    lastEditor = editor;
-    return token;
-  } catch {
-    return "";
-  }
-}
-var lastEditor = "";
-function noteEditor(port) {
-  if (memoryMode() !== "off") readToken(port);
-}
-async function tokenInTime(port) {
-  const until = Date.now() + RELOAD_WAIT_MS;
-  for (; ; ) {
-    const token = readToken(port);
-    if (token !== "" || lastEditor === "" || !isRunning(lastEditor) || Date.now() >= until) return token;
-    await new Promise((r) => setTimeout(r, 200));
-  }
-}
-function isRunning(id) {
-  const pid = /^[0-9]{1,10}$/.test(id) ? Number(id) : 0;
-  if (pid <= 0 || pid > 2147483647) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
 var turn = Promise.resolve();
 function inTurn(work) {
   const mine = turn.then(work, work);
@@ -37121,22 +37187,6 @@ function makePause(now = Date.now) {
   return { on: () => now() < until, start: () => void (until = now() + PAUSE_MS) };
 }
 var pause = makePause();
-async function ask(port, command, params, quick = false) {
-  const send = async () => {
-    const token = quick ? readToken(port) : await tokenInTime(port);
-    if (!token) throw new NoEditor();
-    return agenLinkRequest(port, command, params, quick ? QUICK_MS : TOOL_TIMEOUT_MS, {
-      top: { token },
-      connectBudgetMs: quick ? QUICK_MS : void 0
-    });
-  };
-  try {
-    return await send();
-  } catch (err) {
-    if (!(err instanceof BridgeRefusal) || err.message.trim() !== TOKEN_REFUSED) throw err;
-    return send();
-  }
-}
 function quietly(port, command, params) {
   return new Promise((done) => {
     let timer;
@@ -37820,10 +37870,11 @@ var tools = [
 ];
 tools.push(...memoryTools);
 addUserMemory(tools);
+addHandover(tools);
 
 // src/index.ts
 var PORT = Number.parseInt(process.env.AGEN_LINK_PORT ?? "6577", 10);
-var instructions = memoryInstructions();
+var instructions = [handoverInstructions(), memoryInstructions()].filter(Boolean).join(" ");
 noteEditor(PORT);
 var server = new McpServer(
   {
@@ -37833,8 +37884,8 @@ var server = new McpServer(
   instructions ? { instructions } : void 0
 );
 for (const tool of tools) {
-  const { description, schema: inputSchema, annotations } = tool;
-  server.registerTool(tool.name, { description, inputSchema, annotations }, async (args) => {
+  const { description, schema: inputSchema, annotations, meta: _meta } = tool;
+  server.registerTool(tool.name, { description, inputSchema, annotations, _meta }, async (args) => {
     try {
       const data = await tool.run(PORT, args ?? {});
       return { content: [{ type: "text", text: typeof data === "string" ? data : JSON.stringify(data, null, 2) }] };

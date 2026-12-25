@@ -492,7 +492,7 @@ var require_windowsPtyAgent = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.argsToCommandLine = exports2.WindowsPtyAgent = void 0;
-    var fs = require("fs");
+    var fs2 = require("fs");
     var os = require("os");
     var path = require("path");
     var child_process_1 = require("child_process");
@@ -551,7 +551,7 @@ var require_windowsPtyAgent = __commonJS({
           this._outSocket.on("connect", function() {
             _this._outSocket.emit("ready_datapipe");
           });
-          var inSocketFD = fs.openSync(term2.conin, "w");
+          var inSocketFD = fs2.openSync(term2.conin, "w");
           this._inSocket = new net_1.Socket({
             fd: inSocketFD,
             readable: false,
@@ -985,7 +985,7 @@ var require_unixTerminal = __commonJS({
     })();
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.UnixTerminal = void 0;
-    var fs = require("fs");
+    var fs2 = require("fs");
     var path = require("path");
     var tty = require("tty");
     var terminal_1 = require_terminal();
@@ -1248,7 +1248,7 @@ var require_unixTerminal = __commonJS({
             return;
           }
           var task = this._writeQueue[0];
-          fs.write(this._fd, task.buffer, task.offset, function(err, written) {
+          fs2.write(this._fd, task.buffer, task.offset, function(err, written) {
             if (err) {
               if ("code" in err && err.code === "EAGAIN") {
                 _this._writeImmediate = setImmediate(function() {
@@ -1351,6 +1351,7 @@ var require_protocol = __commonJS({
 });
 
 // index.js
+var fs = require("node:fs");
 var net = require("node:net");
 var pty = require_lib();
 var { encode, Decoder, T } = require_protocol();
@@ -1361,12 +1362,13 @@ var CWD = process.env.UBPTY_CWD || process.cwd();
 var PARENT_PID = process.env.UBPTY_PARENT_PID ? Number(process.env.UBPTY_PARENT_PID) : 0;
 var COLS = Number(process.env.UBPTY_COLS || 100);
 var ROWS = Number(process.env.UBPTY_ROWS || 30);
+var LIVE = process.env.AGEN_LINK_LIVE;
 var RING_MAX = 256 * 1024;
 var ring = Buffer.alloc(0);
 var client = null;
 var cols = COLS;
 var rows = ROWS;
-for (const name of Object.keys(process.env)) if (name.toUpperCase().startsWith("UBPTY_")) delete process.env[name];
+for (const name of Object.keys(process.env)) if (/^(UBPTY_|AGEN_LINK_LIVE$)/i.test(name)) delete process.env[name];
 var term = pty.spawn(CMD, ARGS, {
   name: "xterm-256color",
   cols,
@@ -1441,8 +1443,21 @@ server.listen(0, "127.0.0.1", () => {
   process.stdout.write(`UBPTY_PORT=${server.address().port}
 `);
 });
+function touchLive() {
+  if (!LIVE) return;
+  const now = /* @__PURE__ */ new Date();
+  try {
+    fs.utimesSync(LIVE, now, now);
+  } catch (_) {
+    try {
+      fs.writeFileSync(LIVE, "");
+    } catch (_2) {
+    }
+  }
+}
 if (PARENT_PID) {
   setInterval(() => {
+    touchLive();
     try {
       process.kill(PARENT_PID, 0);
     } catch (_) {

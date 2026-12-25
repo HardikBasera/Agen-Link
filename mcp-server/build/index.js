@@ -2,19 +2,22 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { tools } from "./tools.js";
+import { noteEditor } from "./editor.js";
+import { handoverInstructions } from "./handover.js";
 import { Says } from "./says.js";
-import { memoryInstructions, noteEditor } from "./userMemory.js";
+import { memoryInstructions } from "./userMemory.js";
 const PORT = Number.parseInt(process.env.AGEN_LINK_PORT ?? "6577", 10);
-// While the user's personal memory is on, one sentence tells the AI that it exists. Off: nothing is sent.
-const instructions = memoryInstructions();
+// The user switched to this AI and their earlier work waits: that comes first. While the user's personal memory is on, one
+// sentence tells the AI that it exists. Neither: nothing is sent.
+const instructions = [handoverInstructions(), memoryInstructions()].filter(Boolean).join(" ");
 noteEditor(PORT);
 const server = new McpServer({
     name: "agen-link",
     version: "0.5.2",
 }, instructions ? { instructions } : undefined);
 for (const tool of tools) {
-    const { description, schema: inputSchema, annotations } = tool;
-    server.registerTool(tool.name, { description, inputSchema, annotations }, async (args) => {
+    const { description, schema: inputSchema, annotations, meta: _meta } = tool;
+    server.registerTool(tool.name, { description, inputSchema, annotations, _meta }, async (args) => {
         try {
             const data = await tool.run(PORT, args ?? {});
             // A tool that answers in plain text (the personal memory) is passed on as it is, not as a quoted JSON string.

@@ -29,8 +29,7 @@ test('every bridge tool is deliberately allowed or asked about, and has its own 
     assert.equal(ask(mcp(t), {}).allow, !MUST_ASK.includes(t), t);
     assert.doesNotMatch(labels.describe(mcp(t), {}).text(1, true), /agen_/, t);
   }
-  // agen_handover comes with the tool server's part of the same change; without it here, this line can go.
-  for (const t of GOES_AHEAD) assert.ok(ALL.includes(t) || t === 'agen_handover', `${t} no longer exists`);
+  for (const t of GOES_AHEAD) assert.ok(ALL.includes(t), `${t} no longer exists`);
 });
 
 test('looking up the earlier work goes ahead, and says so in plain words', () => {
@@ -160,7 +159,7 @@ test('project notes keep their own wording beside the personal memory', () => {
 
 test('the MCP server name matches the one Unity registers', () => {
   const cs = fs.readFileSync(path.join(repo, 'unity-package', 'Editor', 'ClaudeLauncher.cs'), 'utf8');
-  assert.ok(cs.includes(`{\\"mcpServers\\":{\\"${SERVER}\\":`));
+  assert.ok(cs.includes(`["mcpServers"] = new JObject { ["${SERVER}"] =`));
 });
 
 test('unknown tools and look-alike names from other servers ask', () => {

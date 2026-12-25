@@ -83,6 +83,8 @@ var require_policy = __commonJS({
       "agen_memory_append",
       // looking into the user's own private memory (agen_remember is judged by what it is asked to do: see plainRemember)
       "agen_recall",
+      // what was done in this project with another AI; Unity shows it only what the user has not left out
+      "agen_handover",
       // scene edits that Unity can undo, and running the game
       "agen_create_gameobject",
       "agen_modify_gameobject",
@@ -303,6 +305,7 @@ var require_labels = __commonJS({
       agen_ping: fixed("Checking the connection", "Checked the connection"),
       agen_get_project_info: fixed("Looking at your project", "Looked at your project"),
       agen_recall: fixed("Checking your memory", "Checked your memory"),
+      agen_handover: fixed("Looking up your earlier work", "Looked up your earlier work"),
       agen_memory_append: fixed("Saving a project note", "Saved a project note"),
       // the other two project-notes tools only look: see GROUPS
       agen_read_console: fixed("Reading the Console", "Read the Console"),
@@ -615,6 +618,7 @@ ${notes.map((x) => "- " + x).join("\n")}` : "";
 // chat/session.js
 var require_session = __commonJS({
   "chat/session.js"(exports2, module2) {
+    var crypto = require("node:crypto");
     var fs = require("node:fs");
     var path = require("node:path");
     var { spawn, spawnSync } = require("node:child_process");
@@ -627,18 +631,28 @@ var require_session = __commonJS({
     var STOP_TIMEOUT = 6e3;
     var REPLY_TIMEOUT = 6e4;
     var MAX_RESTORE = 20 * 1024 * 1024;
+    var HOLDS = "2.1.110";
+    var LIMIT = /(usage|session|weekly|daily|hour|monthly|rate|spend(ing)?|credit) limit|hit your .{0,30}limit|credit balance|out of (extra |free )?(usage|credits)|quota|exhausted your capacity|resource_exhausted|\b429\b/i;
     var NO = "The user did not allow this. Do not try another way around it; ask them what they would like instead.";
-    function friendly(text, ai = "Claude") {
+    function friendly(text, ai = "Claude", hint = "") {
       text = String(text || "").trim();
       if (text.startsWith("{")) try {
         const o = JSON.parse(text);
         text = String((o.error || {}).message || o.message || text);
       } catch (_) {
       }
-      if (/not logged in|\/login|authenticat|unauthorized|oauth token|\b401\b/i.test(text)) return { signedOut: true, text: "You need to sign in again." };
-      if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|fetch failed|unable to connect|connection error/i.test(text)) return { text: ai + " can't be reached. Check your internet connection, then try again." };
-      return { text: text || "Something went wrong. Try sending that again." };
+      const why = hint || (/not logged in|\/login|authenticat|unauthorized|oauth token|\b401\b/i.test(text) ? "signin" : /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|fetch failed|unable to connect|connection (error|dropped|refused|reset)|ECONNRESET|network (issue|error)|error sending request|stream disconnected/i.test(text) ? "offline" : LIMIT.test(text) ? "limit" : "");
+      if (why === "signin") return { why, signedOut: true, text: "You need to sign in again." };
+      if (why === "offline") return { why, text: ai + " can't be reached. Check your internet connection, then try again." };
+      return { why, text: text || "Something went wrong. Try sending that again." };
     }
+    var iso = (seconds) => seconds * 1e3 > Date.now() ? new Date(seconds * 1e3).toISOString() : "";
+    var number = (version) => (/(\d+)\.(\d+)\.(\d+)/.exec(version || "") || []).slice(1).reduce((n, part) => n * 1e4 + Number(part), 0);
+    function firstLine(text) {
+      const line = String(text || "").replace(/<\/?tool_use_error>/g, "").split("\n").map((l) => l.trim()).find(Boolean) || "";
+      return /^(the user did not allow|user rejected|user denied|permission check failed)/i.test(line) ? "" : line.slice(0, 200);
+    }
+    var left = (steps, key) => (Array.isArray(steps) ? steps : []).filter((s) => s && s.status !== "completed" && s[key]).map((s) => String(s[key]));
     function killTree(child) {
       if (process.platform === "win32" && child.pid) spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", timeout: 5e3 });
       child.kill();
@@ -686,6 +700,7 @@ var require_session = __commonJS({
         this.turn = null;
         this.live = null;
         this.stopping = false;
+        this.held = null;
       }
       /**
        * After an Agen-Link update Unity hands over the items the old helper showed, in a file that is read once and deleted.
@@ -721,7 +736,13 @@ var require_session = __commonJS({
       }
       // ---- telling Unity ----
       snapshot() {
-        return { t: "snapshot", session: this.session, items: this.items };
+        return { t: "snapshot", session: this.session, items: this.items, ...this.lost ? { lost: true } : {} };
+      }
+      /** The AI's own conversation is gone (deleted, or cleaned up). Unity is told once, so that it counts what follows as a new one. */
+      lose() {
+        this.put({ kind: "turn", status: "note", message: `${this.ai} lost this chat and starts without the earlier messages.` });
+        this.lost = true;
+        if (this.out(this.snapshot()) !== false) this.lost = false;
       }
       set(patch) {
         this.flush();
@@ -777,13 +798,30 @@ var require_session = __commonJS({
           this.sid = resume;
         }
         const child = this.spawnCli(args);
+        this.resuming = !!resume;
         const init = await this.control({ subtype: "initialize" });
         if (this.child !== child) return;
+        this.resuming = false;
         if (init.subtype === "error") return this.noAnswer();
+        this.version = (init.response || {}).claude_code_version || "";
+        if (!this.version) this.askVersion();
         const models = ((init.response || {}).models || []).filter((m) => !m.overflow).map((m) => ({ id: m.value, label: m.displayName, description: m.description || "", efforts: m.supportedEffortLevels || [] }));
         if (models.length) this.set({ models });
         await this.applyMode();
         if (this.child === child) this.set({ phase: "ready" });
+      }
+      /** Older versions don't name themselves. Until the answer is in, a hidden text goes the plain way (see tell). */
+      askVersion() {
+        const child = this.child, asked = spawn(this.cfg.exe, [...this.cfg.exeArgs || [], "--version"], { cwd: this.cfg.cwd, windowsHide: true });
+        let answer = "";
+        asked.stdout.on("data", (d) => {
+          answer += d;
+        });
+        asked.on("error", () => {
+        });
+        asked.on("close", () => {
+          if (this.child === child) this.version = answer;
+        });
       }
       noAnswer() {
         this.kill();
@@ -821,10 +859,18 @@ var require_session = __commonJS({
         });
         const gone = (why) => {
           if (this.child !== child) return;
+          if (this.resuming && /no conversation found/i.test(err)) {
+            this.child = null;
+            this.resetRun();
+            this.sid = null;
+            this.lose();
+            this.start();
+            return;
+          }
           const f = friendly(why || (this.quietErrors ? "" : err), this.ai), stopped = this.stopping;
           this.child = null;
           this.closeAsks();
-          this.endTurn(stopped ? "stopped" : "error", f.signedOut ? f.text : stopped ? "Stopped." : `${this.ai} stopped before it finished.`);
+          this.endTurn(stopped ? "stopped" : "error", f.signedOut ? f.text : stopped ? "Stopped." : `${this.ai} stopped before it finished.`, stopped ? "stopped" : f.signedOut ? "signin" : "");
           this.resetRun();
           this.set(f.signedOut ? { phase: "signedOut" } : { phase: "error", error: why ? `${this.ai} couldn't be started. Check its path in Settings.` : `${this.ai} stopped unexpectedly. Restart to carry on from here.` });
         };
@@ -888,10 +934,19 @@ var require_session = __commonJS({
           const us = (m.mcp_servers || []).find((x) => x.name === "agenlink");
           const unity = !us || us.status === "failed" ? "missing" : "ok";
           if (unity !== this.session.unity) this.set({ unity });
+        } else if (m.type === "rate_limit_event") {
+          const r = m.rate_limit_info || {};
+          if (this.turn) this.turn.resets = r.status === "rejected" ? r.resetsAt : 0;
         } else if (m.parent_tool_use_id) {
-        } else if (m.type === "stream_event") this.onStream(m.event || {});
-        else if (m.type === "assistant") this.onAssistant((m.message || {}).content);
-        else if (m.type === "user") this.onResults((m.message || {}).content);
+        } else if (m.type === "stream_event") {
+          this.held = null;
+          this.onStream(m.event || {});
+        } else if (m.type === "assistant") {
+          this.held = null;
+          const { content } = m.message || {};
+          if (m.is_api_error_message && this.turn) this.turn.unshown = (Array.isArray(content) ? content : []).map((x) => x.text || "").join("\n");
+          else this.onAssistant(content);
+        } else if (m.type === "user") this.onResults((m.message || {}).content);
         else if (m.type === "result") this.onResult(m);
       }
       onStream(e) {
@@ -927,6 +982,7 @@ var require_session = __commonJS({
       showStep(step, text) {
         step.status = step.running > 0 ? "run" : step.failed === step.count ? "fail" : "ok";
         step.label = text(step.count, step.status !== "run");
+        if (step.status === "ok") delete step.why;
         this.put(step);
       }
       onResults(content) {
@@ -939,24 +995,37 @@ var require_session = __commonJS({
         if (!t) return;
         this.tools.delete(id);
         t.step.running--;
-        if (failed) t.step.failed++;
-        else if (this.turn) changes.merge(this.turn.changes, changes.collect(t.tool, t.input, text));
+        if (failed) {
+          t.step.failed++;
+          t.step.why = firstLine(text) || void 0;
+        } else if (this.turn) {
+          changes.merge(this.turn.changes, changes.collect(t.tool, t.input, text));
+          if (t.tool === "TodoWrite") this.turn.open = left((t.input || {}).todos, "content");
+        }
         this.showStep(t.step, t.text);
       }
       onResult(m) {
+        if (this.resuming) return void 0;
+        if (this.held && m.num_turns === 0 && !m.is_error && (m.user_message_uuid ? m.user_message_uuid === this.held : !m.result)) {
+          this.held = null;
+          return void 0;
+        }
         if (this.stopping) return this.finishStop();
         if (!m.is_error) {
+          if (this.turn && this.turn.unshown) this.put({ kind: "text", text: this.turn.unshown });
           this.endTurn("ok", "");
           return this.set({ phase: "ready" });
         }
-        this.failTurn(m.result || (m.errors || []).join("\n"));
+        const limited = m.api_error === "usage_limit_reached" || m.api_error_status === 429;
+        return this.failTurn(m.result || (m.errors || []).join("\n"), limited ? "limit" : "", limited && this.turn ? iso(this.turn.resets) : "");
       }
-      failTurn(why) {
-        const f = friendly(why, this.ai);
-        this.endTurn("error", f.text);
+      failTurn(text, hint, until) {
+        const f = friendly(text, this.ai, hint);
+        this.endTurn("error", f.text, f.why, until);
         this.set({ phase: f.signedOut ? "signedOut" : "ready" });
       }
-      endTurn(status, message) {
+      /** @param why 'limit', 'signin', 'offline' or 'stopped'  @param until when a limit ends (ISO) */
+      endTurn(status, message, why, until) {
         const t = this.turn;
         if (!t) return;
         this.turn = null;
@@ -969,7 +1038,7 @@ var require_session = __commonJS({
         }
         this.tools.clear();
         if (t.changes.objects.length || t.changes.files.length) this.put({ kind: "changes", turn: t.user, ...t.changes });
-        this.put({ kind: "turn", turn: t.user, status, seconds: Math.max(1, Math.round((Date.now() - t.at) / 1e3)), message });
+        this.put({ kind: "turn", turn: t.user, status, seconds: Math.max(1, Math.round((Date.now() - t.at) / 1e3)), message, ...why ? { why } : {}, ...until ? { until } : {}, ...t.open.length ? { open: t.open } : {} });
       }
       // ---- approvals and questions ----
       onRequest(m) {
@@ -1043,7 +1112,7 @@ var require_session = __commonJS({
             return this.child ? this.applyMode() : void 0;
           // Nothing may start the program while it is paused for an update.
           case "newChat":
-            return this.session.phase === "paused" ? this.refusePaused() : this.fresh();
+            return this.session.phase === "paused" ? this.refusePaused() : this.fresh("new");
           case "pause":
             return this.pause();
           case "restart":
@@ -1065,20 +1134,41 @@ var require_session = __commonJS({
             return void 0;
         }
       }
-      send(c) {
+      async send(c) {
         if (this.session.phase === "paused") return this.out({ t: "rejected", text: c.text, attachments: c.attachments || [], message: `${this.ai} is paused for an update. Send your message again when it's back.` });
         if (this.session.phase !== "ready") return this.out({ t: "rejected", text: c.text, attachments: c.attachments || [], message: `${this.ai} isn't ready yet.` });
         let content;
         try {
           content = toContent(c.text, c.attachments, { cwd: this.cfg.cwd, pdf: this.readsPdf });
-          if (c.news) content.push({ type: "text", text: `[From Agen-Link] ${c.news}` });
         } catch (e) {
           return this.out({ t: "rejected", text: c.text, attachments: c.attachments || [], message: e.message });
         }
         const user = this.put({ kind: "user", text: c.text || "", attachments: (c.attachments || []).map(({ name, kind, path: path2 }) => ({ name, kind, path: path2 })) });
-        this.turn = { user: user.id, at: Date.now(), changes: { objects: [], files: [] } };
+        const turn = this.turn = { user: user.id, at: Date.now(), changes: { objects: [], files: [] }, open: [] };
         this.set({ phase: "working", error: "", title: this.session.title || (c.text || (c.attachments[0] || {}).name || "New chat").slice(0, 80) });
+        const hand = c.handover && String(c.handover.text || "").trim() ? c.handover : null;
+        const hidden = [c.news && `[From Agen-Link] ${c.news}`, hand && hand.text].filter(Boolean).join("\n\n");
+        if (hidden) {
+          const way = await this.tell(content, hidden);
+          if (this.turn !== turn) return void 0;
+          if (hand) this.put({ kind: "handover", from: String(hand.from || ""), text: hand.text, way });
+        }
         return this.deliver(content);
+      }
+      /**
+       * Gives the AI a text that is not the user's words, without breaking their @file and /command. Claude keeps such a message for its
+       * next request and does not answer it. @returns how it went, for the item Unity keeps
+       */
+      async tell(content, text) {
+        if (number(this.version) < number(HOLDS)) return this.behind(content, text);
+        this.held = crypto.randomUUID();
+        this.write({ type: "user", uuid: this.held, isSynthetic: true, shouldQuery: false, client_composed: true, parent_tool_use_id: null, message: { role: "user", content: [{ type: "text", text }] } });
+        return "held";
+      }
+      /** The plain way, for a program that has no better one: a block of its own after the user's words. */
+      behind(content, text) {
+        content.push({ type: "text", text });
+        return "behind";
       }
       deliver(content) {
         this.write({ type: "user", message: { role: "user", content } });
@@ -1106,7 +1196,7 @@ var require_session = __commonJS({
       finishStop(restarting) {
         clearTimeout(this.stopTimer);
         this.stopping = false;
-        this.endTurn("stopped", "Stopped. Anything already added to your scene is still there.");
+        this.endTurn("stopped", "Stopped. Anything already added to your scene is still there.", "stopped");
         if (!restarting) this.set({ phase: "ready" });
       }
       /** Ends the program, for example while it is updated, but keeps the conversation and everything on screen. Restart continues it. */
@@ -1123,7 +1213,8 @@ var require_session = __commonJS({
       refusePaused() {
         this.set({ error: `${this.ai} is paused for an update. Try again when it's back.` });
       }
-      clear() {
+      /** @param why 'new' for New chat, 'account' when the account changes: Unity keeps the two apart */
+      clear(why = "new") {
         clearTimeout(this.stopTimer);
         this.kill();
         this.resetRun();
@@ -1131,10 +1222,10 @@ var require_session = __commonJS({
         this.allowed.clear();
         this.sid = null;
         this.session.title = "";
-        this.out({ t: "clear" });
+        this.out({ t: "clear", why });
       }
-      fresh() {
-        this.clear();
+      fresh(why) {
+        this.clear(why);
         return this.start();
       }
       signIn(c) {
@@ -1145,13 +1236,13 @@ var require_session = __commonJS({
           onUrl: (url) => this.set({ login: { url } }),
           onDone: (ok) => {
             this.login = null;
-            if (ok) return this.fresh();
+            if (ok) return this.fresh("account");
             return this.set({ login: null, error: "Sign-in didn't finish. Please try again.", phase: this.child ? "ready" : "signedOut" });
           }
         });
       }
       async signOut() {
-        this.clear();
+        this.clear("account");
         this.set({ phase: "starting", error: "" });
         await account.signOut(this.cfg);
         const who = await account.status(this.cfg);
@@ -1160,7 +1251,7 @@ var require_session = __commonJS({
       }
     };
     ChatSession2.prototype.readsPdf = true;
-    module2.exports = { ChatSession: ChatSession2, friendly };
+    module2.exports = { ChatSession: ChatSession2, friendly, iso, left };
   }
 });
 
@@ -1240,6 +1331,7 @@ var require_rpc = __commonJS({
 var require_codex = __commonJS({
   "chat/codex.js"(exports2, module2) {
     var { RpcSession, CLIENT } = require_rpc();
+    var { iso, left } = require_session();
     var { SERVER } = require_policy();
     function unwrap(command) {
       const m = /^"[^"]*\\(?:pwsh|powershell)\.exe" -Command (?:'([^']*)'|"((?:[^"\\]|\\[^])*)"|([^\s'"\\]+))$/i.exec(String(command || ""));
@@ -1248,12 +1340,19 @@ var require_codex = __commonJS({
     }
     var effortsOf = (m) => (m.supportedReasoningEfforts || []).map((e) => e.reasoningEffort).filter((e) => e !== "persistent");
     var looksOnly = (actions) => Array.isArray(actions) && actions.length > 0 && actions.every((a) => ["read", "listFiles", "search"].includes(a.type));
+    function kindOf(info) {
+      if (typeof info === "string") return /limit|budget/i.test(info) ? "limit" : info === "unauthorized" ? "signin" : "";
+      if (!info || typeof info !== "object") return "";
+      const { httpStatusCode: status } = Object.values(info)[0] || {};
+      return !status ? "offline" : status === 401 ? "signin" : status === 429 ? "limit" : "";
+    }
     var patch = (changes) => ({ changes: (changes || []).map((c) => ({ path: c.path, to: (c.kind || {}).move_path || void 0, kind: (c.kind || {}).type, diff: c.diff })) });
     var CodexSession2 = class _CodexSession extends RpcSession {
       resetRun() {
         super.resetRun();
         this.begun = /* @__PURE__ */ new Map();
         this.turnId = null;
+        this.limits = {};
       }
       async start(resume) {
         const run = this.run = {};
@@ -1280,6 +1379,7 @@ var require_codex = __commonJS({
         const params = { cwd: this.cfg.cwd, model, ...this.cfg.prompt ? { developerInstructions: this.cfg.prompt } : {}, ...this.safety(true) };
         let thread = resume ? await this.request("thread/resume", { threadId: resume, ...params }) : { error: true };
         if (stale()) return;
+        const lost = resume && thread.error;
         if (thread.error) thread = await this.request("thread/start", params);
         if (stale()) return;
         if (thread.error) {
@@ -1287,6 +1387,7 @@ var require_codex = __commonJS({
           return this.set({ phase: "error", error: thread.error.message || `${this.ai} couldn't start a chat.` });
         }
         this.sid = thread.thread.id;
+        if (lost) this.lose();
         const usable = !models.length || models.some((m) => m.id === thread.model);
         const picked = usable ? thread.model : ((list.data || []).find((m) => m.isDefault) || { model: models[0].id }).model;
         const wanted = !models.length ? "" : s.model && s.model !== "default" && !model ? s.model : usable ? "" : thread.model;
@@ -1296,9 +1397,9 @@ var require_codex = __commonJS({
         this.set({ phase: "ready" });
       }
       /** Said once, and only after a reply: Unity's undo and History both rely on what comes before that. */
-      endTurn(status, message) {
+      endTurn(status, message, why, until) {
         const talking = !!this.turn;
-        super.endTurn(status, message);
+        super.endTurn(status, message, why, until);
         if (!talking || !this.note || this.said) return;
         this.said = true;
         this.put({ kind: "turn", status: "note", message: this.note });
@@ -1364,10 +1465,15 @@ var require_codex = __commonJS({
         }
         const r = this.child ? await this.request("account/logout") : { error: true };
         if (r.error) return this.set({ error: "Signing out didn't work. Please try again." });
-        this.clear();
+        this.clear("account");
         return this.start();
       }
       // ---- talking ----
+      /** Added to the conversation like a message of the user, but outside the turn: it is not in the list's title and survives a compaction. */
+      async tell(content, text) {
+        const r = await this.request("thread/inject_items", { threadId: this.sid, items: [{ type: "message", role: "user", content: [{ type: "input_text", text }] }] });
+        return r.error ? this.behind(content, text) : "inject";
+      }
       async deliver(content) {
         const input = content.map((c) => c.type === "image" ? { type: "image", url: `data:${c.source.media_type};base64,${c.source.data}` } : { type: "text", text: c.text, text_elements: [] });
         const turn = this.turn, s = this.session;
@@ -1394,7 +1500,11 @@ var require_codex = __commonJS({
           if (p.loginId && p.loginId !== this.login.id) return void 0;
           if (!p.success) return this.signInFailed();
           this.login = null;
-          return this.fresh();
+          return this.fresh("account");
+        }
+        if (method === "account/rateLimits/updated") {
+          this.limits = p.rateLimits || {};
+          return void 0;
         }
         if (method === "mcpServer/startupStatus/updated") {
           if (p.name === SERVER && p.status !== "starting") this.set({ unity: p.status === "ready" ? "ok" : "missing" });
@@ -1402,6 +1512,10 @@ var require_codex = __commonJS({
         }
         if (p.threadId !== this.sid || !this.turn) return void 0;
         if (method === "item/agentMessage/delta") return this.stream(p.itemId, p.delta);
+        if (method === "turn/plan/updated") {
+          this.turn.open = left(p.plan, "step");
+          return void 0;
+        }
         if (method === "item/started") return this.onStarted(p.item);
         if (method === "item/completed") return this.onFinished(p.item);
         if (method === "turn/completed") return this.onTurnEnd(p.turn || {});
@@ -1443,7 +1557,8 @@ var require_codex = __commonJS({
         }
         this.onStarted(item);
         const text = ((item.result || {}).content || []).filter((x) => x.type === "text").map((x) => x.text).join("\n");
-        this.finishStep(item.id, ["failed", "declined"].includes(item.status) || !!item.error, text);
+        const failed = ["failed", "declined"].includes(item.status) || !!item.error;
+        this.finishStep(item.id, failed, failed ? (item.error || {}).message || text || item.aggregatedOutput : text);
       }
       onTurnEnd(turn) {
         if (this.turnId && turn.id !== this.turnId) return void 0;
@@ -1451,7 +1566,10 @@ var require_codex = __commonJS({
         this.begun.clear();
         if (this.stopping) return this.finishStop();
         this.closeAsks();
-        if (turn.status === "failed") return this.failTurn((turn.error || {}).message);
+        if (turn.status === "failed") {
+          const e = turn.error || {}, kind = kindOf(e.codexErrorInfo), full = [this.limits.primary, this.limits.secondary].filter((w) => w && w.usedPercent >= 100);
+          return this.failTurn(e.message, kind, kind === "limit" ? iso(Math.max(0, ...full.map((w) => w.resetsAt || 0))) : "");
+        }
         this.endTurn("ok", "");
         return this.set({ phase: "ready" });
       }
@@ -1490,9 +1608,11 @@ var require_antigravity = __commonJS({
     var fs = require("node:fs");
     var path = require("node:path");
     var { RpcSession, CLIENT, LOGIN_TIMEOUT } = require_rpc();
+    var { left } = require_session();
     var { SERVER, inside } = require_policy();
     var RULES = { enableTelemetry: false, permissions: { allow: [], ask: ["write_file(*)", "command(*)", "mcp(*)"], deny: [] } };
     var AUTH_NEEDED = -32e3;
+    var END = "[End of the handover]";
     var strings = (v, out = []) => {
       if (typeof v === "string") out.push(v);
       else if (v && typeof v === "object") Object.values(v).forEach((x) => strings(x, out));
@@ -1548,8 +1668,11 @@ var require_antigravity = __commonJS({
         const hello = await this.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: CLIENT });
         if (stale()) return void 0;
         if (hello.error) return this.noAnswer();
+        this.embeds = !!((hello.agentCapabilities || {}).promptCapabilities || {}).embeddedContext;
         const mcp = this.cfg.mcp, where = { cwd: this.cfg.cwd, ...this.cfg.prompt ? { _meta: { antigravity: { systemPrompt: { append: this.cfg.prompt } } } } : {}, mcpServers: mcp ? [{ name: SERVER, command: mcp.command, args: mcp.args, env: Object.entries(mcp.env || {}).map(([name, value]) => ({ name, value })) }] : [] };
         let s = resume ? await this.request("session/resume", { sessionId: resume, ...where }) : { error: true };
+        if (stale()) return void 0;
+        if (resume && s.error) s = await this.request("session/resume", { sessionId: resume, ...where });
         if (stale()) return void 0;
         const resumed = !s.error;
         if (s.error) s = await this.request("session/new", where);
@@ -1562,6 +1685,7 @@ var require_antigravity = __commonJS({
         }
         this.signedIn = true;
         this.sid = resumed ? resume : s.sessionId;
+        if (resume && !resumed) this.lose();
         const tier = (((s._meta || {}).antigravity || {}).tier || {}).name || this.session.account.plan;
         this.set({ account: { email: "", plan: tier || "", method: "google" }, unity: mcp ? this.session.unity : "missing" });
         const { model, effort } = this.session;
@@ -1603,7 +1727,7 @@ var require_antigravity = __commonJS({
         const r = await this.request("authenticate", { methodId: "oauth-personal" }, LOGIN_TIMEOUT);
         if (this.login !== login) return void 0;
         this.login = null;
-        if (!r.error) return this.fresh();
+        if (!r.error) return this.fresh("account");
         return this.set({ login: null, error: "Sign-in didn't finish. Please try again.", phase: this.signedIn ? "ready" : "signedOut" });
       }
       async signOut() {
@@ -1613,14 +1737,23 @@ var require_antigravity = __commonJS({
         }
         const r = this.child ? await this.request("logout", {}) : { error: true };
         if (r.error) return this.set({ error: "Signing out didn't work. Please try again." });
-        this.clear();
+        this.clear("account");
         return this.start();
       }
       // ---- talking ----
+      /** A document in the message. agy keeps it in the user's message, so the mark at its end is what a reader cuts it out by. */
+      async tell(content, text) {
+        if (!this.embeds) return this.behind(content, text);
+        content.push({ type: "told", text: text.endsWith("\n" + END) ? text : `${text}
+${END}` });
+        return "resource";
+      }
       async deliver(content) {
+        this.warning = null;
         const prompt = content.map((c) => {
           if (c.type === "image") return { type: "image", mimeType: c.source.media_type, data: c.source.data };
           if (c.type === "document") return { type: "resource", resource: { uri: "attachment:///" + encodeURIComponent(c.title), mimeType: c.source.media_type, blob: c.source.data } };
+          if (c.type === "told") return { type: "resource", resource: { uri: "agen-link://handover", mimeType: "text/markdown", text: c.text } };
           return { type: "text", text: c.text };
         });
         const turn = this.turn;
@@ -1629,6 +1762,13 @@ var require_antigravity = __commonJS({
         if (this.stopping) return this.finishStop();
         this.closeAsks();
         if (r.error) return this.failTurn(r.error.message);
+        const own = this.warning;
+        if (own && !r.usage) {
+          this.warning = null;
+          const said = own.text.replace(/^\s*⚠\s*/, "").trim();
+          return this.failTurn((/Message: (.+?), Status:/.exec(said) || [])[1] || said);
+        }
+        this.showWarning();
         const cut = { max_tokens: "The reply was too long and was cut off. Ask it to carry on.", max_turn_requests: "It stopped after a lot of steps. Ask it to carry on.", refusal: `${this.ai} can't help with that.` }[r.stopReason];
         this.endTurn(cut ? "error" : "ok", cut || "");
         return this.set({ phase: "ready" });
@@ -1641,10 +1781,22 @@ var require_antigravity = __commonJS({
         if (method !== "session/update" || p.sessionId !== this.sid) return;
         if (u.sessionUpdate === "config_option_update") this.readOptions(u.configOptions);
         else if (!this.turn) {
-        } else if (u.sessionUpdate === "agent_message_chunk" && u.content && u.content.type === "text") this.stream(u.messageId || "reply", u.content.text);
+        } else if (u.sessionUpdate === "agent_message_chunk" && u.content && u.content.type === "text") {
+          const id = u.messageId || "reply", { text } = u.content;
+          this.showWarning();
+          if (id !== this.liveId && /^\n⚠ [^]+\n$/.test(text)) this.warning = { id, text };
+          else this.stream(id, text);
+        } else if (u.sessionUpdate === "plan") this.turn.open = left(u.entries, "content");
         else if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update") this.onTool(u);
       }
+      /** It was Gemini's own words after all. */
+      showWarning() {
+        const w = this.warning;
+        this.warning = null;
+        if (w) this.stream(w.id, w.text);
+      }
       onTool(u) {
+        this.showWarning();
         if (!this.tools.has(u.toolCallId)) {
           if (u.status === "completed" || u.status === "failed") {
             if (u.sessionUpdate === "tool_call_update") return;
@@ -1691,6 +1843,7 @@ var write = (sock, event) => {
 var Session = { codex: CodexSession, antigravity: AntigravitySession }[CONFIG.cli] || ChatSession;
 var session = new Session(CONFIG, (event) => {
   if (client) write(client, event);
+  return !!client;
 });
 session.restore(CONFIG.restore);
 var server = net.createServer((sock) => {
@@ -1708,6 +1861,7 @@ var server = net.createServer((sock) => {
         client = sock;
         session.flush();
         write(sock, session.snapshot());
+        session.lost = false;
       } else if (f.type === T.CHAT_CMD) {
         let command;
         try {

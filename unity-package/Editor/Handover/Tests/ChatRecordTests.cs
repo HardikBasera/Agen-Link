@@ -284,9 +284,42 @@ namespace AgenLink.Handover.Tests
             Say("i1", "next", "i2");
             Assert.IsTrue(_record.Failed);
             Assert.IsTrue(_record.Message.Waiting);
-            _record.TryAgain();
-            Assert.IsFalse(_record.Failed);
             Assert.IsNotNull(Send()["handover"]);
+            Assert.IsFalse(_record.Failed);
+        }
+
+        [Test]
+        public void WhenItDidNotArrive_ItCanBeSeenAndLeftOut()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");
+            Send();
+            var line = new HandoverLine(_model, _record);
+            _record.Redraw = line.Draw;
+            Say("i1", "next", "i2");
+            Assert.AreEqual("ChatGPT didn't get the summary. OpenAI gets it with your next message.", line.Line.text);
+            Assert.IsTrue(ChatUpdate.Shown(line.SeeButton) && ChatUpdate.Shown(line.LeaveButton) && !ChatUpdate.Shown(line.TellButton));
+            line.Toggle();
+            StringAssert.Contains("make a door", TextOf(line.Details));
+
+            _record.LeaveOut();
+            Assert.IsNull(Send()["handover"]);
+            Assert.AreEqual("ChatGPT doesn't know about your work with Claude.", line.Line.text);
+        }
+
+        /// <summary>What didn't arrive was deleted. Something new that waits later has not failed.</summary>
+        [Test]
+        public void WhenItDidNotArrive_AndWasDeleted_TheNextSummaryIsAnOrdinaryOne()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");
+            Send();
+            Say("i1", "next", "i2");
+            Assert.IsTrue(_record.Failed);
+            HandoverHost.DeleteRecord();
+            Assert.IsFalse(_record.Failed);
         }
 
         [Test]
@@ -596,9 +629,7 @@ namespace AgenLink.Handover.Tests
             _record.TellAfterAll();
             Send();
             Say("i1", "next", "i2");
-            Assert.AreEqual("ChatGPT didn't get the summary.", line.Line.text);
-            Assert.IsTrue(ChatUpdate.Shown(line.AgainButton));
-            _record.TryAgain();
+            Assert.AreEqual("ChatGPT didn't get the summary. OpenAI gets it with your next message.", line.Line.text);
             Assert.AreEqual("Leave it out", line.LeaveButton.Q<Label>().text, "the chat has messages now");
             Send();
             Item("{'id':'i3','kind':'handover','from':'Claude','text':'x'}");

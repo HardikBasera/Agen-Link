@@ -32,7 +32,7 @@ namespace AgenLink.Handover
         public HandoverMessage Message { get; private set; } = HandoverMessage.Nothing;
         /// <summary>What the user left out, while nothing new waits.</summary>
         public HandoverMessage Left { get; private set; } = HandoverMessage.Nothing;
-        /// <summary>The last message was accepted, but the summary didn't arrive with it.</summary>
+        /// <summary>The last message was accepted, but the summary didn't arrive with it. It waits for the next one.</summary>
         public bool Failed { get; private set; }
         /// <summary>Called after every <see cref="Look"/>.</summary>
         public Action Redraw;
@@ -126,6 +126,7 @@ namespace AgenLink.Handover
         {
             Work work = Now;
             Message = work == null ? HandoverMessage.Nothing : HandoverHost.For(work, work.Id == _afterAll);
+            if (!Message.Waiting) Failed = false;
             Left = work == null || Message.Waiting || !HandoverRules.LeftOut(work) ? HandoverMessage.Nothing : HandoverHost.For(work, true);
             Redraw?.Invoke();
         }
@@ -160,13 +161,6 @@ namespace AgenLink.Handover
         public void TellAfterAll()
         {
             _afterAll = Now?.Id;
-            Look();
-        }
-
-        /// <summary>"Try again": the next message carries the summary again. The line says so.</summary>
-        public void TryAgain()
-        {
-            Failed = false;
             Look();
         }
 

@@ -3,7 +3,7 @@ namespace AgenLink.Handover
     /// <summary>The words the user reads about the handover in the Chat, its menu and Settings. The company is named, because it gets the text.</summary>
     internal static class HandoverSays
     {
-        public const string SeeIt = "See it", Hide = "Hide", TellAfterAll = "Tell it after all", TryAgain = "Try again", Delete = "Delete the record", DeleteSure = "Click again to delete it", Deleted = "The record is deleted";
+        public const string SeeIt = "See it", Hide = "Hide", TellAfterAll = "Tell it after all", Delete = "Delete the record", DeleteSure = "Click again to delete it", Deleted = "The record is deleted";
         public const string GoOn = "Go on with this", GoOnWords = "Please go on with this.";
         public const string NewChat = "Starts fresh. No AI is told what you did before.";
         public const string SettingsToggle = "Tell the next AI what you were doing";
@@ -20,7 +20,8 @@ namespace AgenLink.Handover
         public static string LeftOut(string ai, string from, bool same) =>
             ai + (same ? " doesn't know what you did here last." : " doesn't know about your work with " + from + ".");
 
-        public static string Failed(string ai) => ai + " didn't get the summary.";
+        /// <summary>The line after a message whose summary didn't arrive: the next message carries it.</summary>
+        public static string Failed(string ai, string company) => ai + " didn't get the summary. " + company + " gets it with your next message.";
 
         /// <summary>The small line in the chat after the message. <paramref name="from"/> as it was sent: the AI's own name for its earlier work.</summary>
         public static string Got(string ai, string from) =>

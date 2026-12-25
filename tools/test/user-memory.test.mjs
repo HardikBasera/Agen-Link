@@ -75,7 +75,8 @@ function startBridge(answers, seen, open) {
       const req = JSON.parse(buf.slice(0, nl));
       buf = '';
       seen.push(req);
-      const answer = answers[req.command];
+      const known = new Map(Object.entries(answers)); // only what the test wrote down, never what every object has
+      const answer = known.has(req.command) ? known.get(req.command) : undefined;
       const out = typeof answer === 'function' ? await answer(req, seen.filter((r) => r.command === req.command).length) : answer;
       if (out === HANG) return;
       if (out === DROP) return void socket.destroy();

@@ -60,8 +60,8 @@ Last reviewed: 2026-12-25.
 - **When your message to Gemini is only `/usage` or `/compact`,** the summary waits and goes with the message after it.
 - **An AI that you start yourself in the project's folder counts too,** while Agen-Link's Terminal runs the same AI: both write
   into the same history.
-- **Not passed on:** pictures, documents, code blocks, what a command printed, that a command, a web page or code run inside
-  Unity failed, and files that were changed by a command and not by the AI's own editing.
+- **Not passed on:** pictures, documents, code blocks, what a command printed, that a command, a web page, code run inside
+  Unity or another program's tool failed, and files that were changed by a command and not by the AI's own editing.
 - **From the Terminal only your messages, the AI's answers and the files it edited are passed on.** Objects changed in the
   scene, what you did not allow, what you undid and steps that failed are not.
 - **A program that the old AI left running in the background can go on after the switch,** when the command that started it had

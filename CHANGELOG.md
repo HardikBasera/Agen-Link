@@ -44,6 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - While the History tab read a chat, Claude could not write to it.
 
 ### Changed
+- An approval card in the Chat names what it asks about, for example "Delete A.cs, B.cs, C.cs and 2 more?" or "Run a command:
+  Delete the old scripts?".
 - The `agen_memory_*` tools are now described as project notes, to keep them apart from the new personal memory.
   Their search returns less text per call.
 

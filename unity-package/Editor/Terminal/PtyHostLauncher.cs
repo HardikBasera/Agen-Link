@@ -117,6 +117,7 @@ namespace AgenLink.Terminal
             BridgeSettings.TerminalHostPort = 0;
             BridgeSettings.TerminalHostToken = "";
             BridgeSettings.TerminalHostHelpers = "";
+            HandoverHost.End(Work.Terminal);
         }
 
         /// <summary>True when the running helper is from before an Agen-Link update; a restart picks up the new one.</summary>

@@ -449,7 +449,7 @@ namespace AgenLink.Handover
 
             public string UnityNow(int most)
             {
-                var text = new StringBuilder("Unity now: ").Append(Live.Scene.Length > 0 ? "scene " + Name(Live.Scene) : "a scene that was never saved").Append(Live.SceneUnsaved ? " with unsaved changes" : "")
+                var text = new StringBuilder("Unity now: ").Append(Live.Scene.Length > 0 ? "scene " + Name(Live.Scene) + (Live.SceneUnsaved ? " with unsaved changes" : "") : "a new scene that was never saved")
                     .Append(Live.Playing ? ", play mode is on" : "").Append(Live.Compiling ? ", scripts are compiling" : "");
                 if (Live.CompileErrors.Count > 0) text.Append(", ").Append(Count(Live.CompileErrors.Count, "compile error"));
                 text.Append(".\n");

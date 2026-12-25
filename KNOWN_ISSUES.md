@@ -52,7 +52,7 @@ Last reviewed: 2026-12-25.
 ## Switching AI
 
 - **In the Terminal the new AI has to look the summary up itself.** It is told to do that before its first answer. Claude and
-  Gemini did so in all of our tests (10 starts each). Gemini asks you first. If an AI doesn't do it, write "look up what I did before".
+  Gemini did so in all of our tests (10 starts each). Gemini may ask you first. If an AI doesn't do it, write "look up what I did before".
 - **The same AI started again in the Terminal isn't told anything,** because a restart there usually means a fresh start.
   In the Chat it is told.
 - **An AI that you start yourself in the project's folder counts too,** while Agen-Link's Terminal runs the same AI: both write

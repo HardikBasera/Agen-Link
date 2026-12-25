@@ -134,6 +134,17 @@ namespace AgenLink.Handover
             if (!Works().Contains(work)) Works().Add(work);
         }
 
+        /// <summary>The Terminal was stopped. From now on its AI is not at work any more, whatever the time of its file says.</summary>
+        public static void End(string view)
+        {
+            Work work = Current(view);
+            if (work == null) return;
+            Save(work);
+            _current.Remove(view);
+            SessionState.EraseString(KeyOf(view));
+            Raise();
+        }
+
         /// <summary>The conversation on screen in that view, also after a recompile; null when there is none.</summary>
         public static Work Current(string view)
         {

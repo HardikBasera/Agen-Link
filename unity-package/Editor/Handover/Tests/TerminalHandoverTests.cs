@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using AgenLink;
 using AgenLink.Cli;
 using AgenLink.Handover;
+using AgenLink.Terminal;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -267,6 +268,21 @@ public class TerminalHandoverTests
         Assert.IsNull(TerminalHandover.Line());
 
         StringAssert.Contains(Sentence("Claude"), Start("codex").Last(), "an ordinary Restart offers it again");
+    }
+
+    /// <summary>Stop, and at once on to the Chat: the AI in the Terminal is no longer at work there.</summary>
+    [Test]
+    public void Stop_EndsTheWorkAtOnce()
+    {
+        Start("claude");
+        _lab.InTerminal(Asked);
+        Work chat = HandoverHost.Begin("codex", Work.Chat);
+        StringAssert.Contains("still running in the Terminal", HandoverHost.For(chat).Text);
+        PtyHostLauncher.Stop();
+        string text = HandoverHost.For(chat).Text;
+        StringAssert.Contains(Asked, text);
+        StringAssert.DoesNotContain("still running", text);
+        Assert.IsNull(TerminalHandover.Line());
     }
 
     /// <summary>The user pressed it after the first answer: what was said to this AI meanwhile stays away too.</summary>

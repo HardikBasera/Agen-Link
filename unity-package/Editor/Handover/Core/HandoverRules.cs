@@ -84,7 +84,8 @@ namespace AgenLink.Handover
             {
                 if (work.Id == self.Id) continue;
                 Work copy = work.With(work.Turns.Where(t => wanted(t.At)).OrderBy(t => t.At).ToList());
-                if (copy.Turns.Count > 0 || (work.Turns.Count == 0 && work.Unreadable && wanted(work.Until))) found.Add(copy);
+                // One that still runs is told once, by its start; else each message to the AI beside it would bring it again.
+                if (copy.Turns.Count > 0 || (work.Turns.Count == 0 && work.Unreadable && wanted(work.Running ? work.Started : work.Until))) found.Add(copy);
             }
             return found.OrderByDescending(LastOf).ToList();
         }

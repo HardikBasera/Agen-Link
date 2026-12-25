@@ -284,12 +284,24 @@ namespace AgenLink.UserMemory
 
         /// <summary>
         /// Cleans words of an old conversation: cuts out what looks secret and keeps the rest, however much that is. Unlike
-        /// <see cref="Scrub"/> it never refuses a text; when it could not be checked, the answer is empty. Any length.
+        /// <see cref="Scrub"/> it never refuses a text, looks for more (code blocks, codes without a word about them, password
+        /// words of other languages) and takes any length. A part that could not be checked is left out. Never throws.
         /// </summary>
         public static string CleanWords(string text)
         {
-            ScrubResult result = Scrub(text);   // provisional: lane 1 writes the real one, which refuses nothing
-            return result.Refuse ? "" : result.Text;
+            if (string.IsNullOrEmpty(text)) return "";
+            try
+            {
+                text = WithoutBlocks(WithoutKeys(WithoutControls(text)));
+                if (MayBeAPassword(text.Trim())) return OneWordLeftOut;
+                var clean = new StringBuilder(text.Length);
+                foreach (string piece in Pieces(text)) clean.Append(CleanPiece(piece));
+                return clean.ToString();
+            }
+            catch (Exception)
+            {
+                return NotChecked;
+            }
         }
 
         /// <summary>
@@ -585,13 +597,13 @@ namespace AgenLink.UserMemory
         /// Cleans a text until nothing more is found. One round is nearly always enough; the next rounds make sure that
         /// cleaning the result again changes nothing (a cut can bring two words together that were apart before).
         /// </summary>
-        private static Pass Run(string text)
+        private static Pass Run(string text, bool words = false)
         {
-            Pass pass = Once(WithoutControls(text));
+            Pass pass = Once(WithoutControls(text), words);
             for (int round = 0; pass.Refuse == null && pass.Last > 0; round++)
             {
                 if (round == 5) throw new InvalidOperationException("The text did not settle.");
-                Pass again = Once(pass.Text);
+                Pass again = Once(pass.Text, words);
                 pass.Text = again.Text;
                 pass.Cuts.AddRange(again.Cuts);
                 pass.Secrets += again.Secrets;
@@ -623,13 +635,14 @@ namespace AgenLink.UserMemory
         }
 
         /// <summary>Finds everything in one text and cuts it out. Sets Refuse for a text that must not be stored at all.</summary>
-        private static Pass Once(string original)
+        /// <param name="words">Words of an old conversation: more rules, and nothing is refused.</param>
+        private static Pass Once(string original, bool words)
         {
             var pass = new Pass { Text = original };
             if (original.Length < 3) return pass;   // no rule finds anything that short
-            if (original.Length > MaxLength) { pass.Refuse = TooLong; return pass; }
-            if (PrivateKeyBlock.IsMatch(original)) { pass.Refuse = HoldsPrivateKey; pass.RefuseRule = "private-key"; return pass; }
-            if (original.IndexOf('"') >= 0)
+            if (original.Length > MaxLength && !words) { pass.Refuse = TooLong; return pass; }
+            if (!words && PrivateKeyBlock.IsMatch(original)) { pass.Refuse = HoldsPrivateKey; pass.RefuseRule = "private-key"; return pass; }
+            if (!words && original.IndexOf('"') >= 0)
             {
                 Match file = CredentialsFile.Match(original);
                 if (file.Success && !(file.Groups["s"].Success && IsPlaceholder(file.Groups["s"].Value))) { pass.Refuse = HoldsCredentialsFile; pass.RefuseRule = "credentials-file"; return pass; }
@@ -642,6 +655,7 @@ namespace AgenLink.UserMemory
             FindInLines(text, found);
             FindNameThenValue(text, found);
             FindPersonal(text, found);
+            if (words) FindInWords(text, found);
 
             // A cut never ends inside an old mark, and what holds nothing but an old mark is not cut again.
             for (int k = found.Count - 1; k >= 0; k--)
@@ -705,6 +719,7 @@ namespace AgenLink.UserMemory
                 cleaned.Append(original, at, original.Length - at);
                 pass.Text = cleaned.ToString();
             }
+            if (words) return pass;
             if (dump) { pass.Refuse = HoldsSettingsDump; pass.RefuseRule = "settings-dump"; }
             // A mark can be longer than what it replaced. A text that would not pass a second check is not stored.
             else if (pass.Text.Length > MaxLength) pass.Refuse = TooLong;
@@ -766,6 +781,164 @@ namespace AgenLink.UserMemory
             foreach (char c in value) if (!(c >= '0' && c <= '9') && ".,-+ ".IndexOf(c) < 0) number = false;
             if (number || NotSecret.Contains(value) || value == "yes" || value == "on" || value == "off" || NamesAPassword(value)) return false;
             return !IsPlaceholder(text, start, end, end) && !IsIndirect(text, start, end, end);
+        }
+
+        // ---- words of an old conversation ----------------------------------------------------------------------------
+
+        private const string CodeLeftOut = "(code left out)", LineLeftOut = "(a very long line left out)";
+        private const string OneWordLeftOut = "(one word left out, it could be a password)";
+        private const string NotChecked = "(a part left out, it could not be checked for passwords)";
+        // A piece ends at the first empty line after this many characters, else at a line end before twice as many.
+        private const int PieceLength = 8000;
+
+        private static readonly Regex CredentialsValue = Rx(@"""(?:private_key(?:_id)?|client_secret)""\s{0,5}:\s{0,5}""(?<s>[^""\r\n]{8,4000})""");
+        // Password words of other languages, and usual typing mistakes in the English one, then a value with a digit or a symbol.
+        private static readonly Regex ForeignPassword = Rx(
+            @"(?:(?<!\p{L})(?:passwort|kennwort|contrase(?:n|\u00f1)a|clave|mot de passe|mdp|senha|parola|has(?:l|\u0142)o|wachtwoord|(?:s|\u015f)ifre|l(?:o|\u00f6)senord|\u043f\u0430\u0440\u043e\u043b\u044c|" +
+            @"pasword|paswword|passwrd|passwod|passord|pssword|pasowrd|passowrd|passworf|passwprd)|\u5bc6\u7801|\u5bc6\u78bc|\u53e3\u4ee4|\u30d1\u30b9\u30ef\u30fc\u30c9|\ube44\ubc00\ubc88\ud638)" +
+            @"\s{0,3}(?:(?:is|ist|es|est|\u00e9|jest|=|:|\uff1a|->|\u662f|\u306f|\u3067\u3059|\ub294|\uc740)\s{0,3})?[""'`]?(?<v>[^\s""'`\u0001\u3000-\u303f\uff01-\uff0f]{5,64})", true);
+
+        /// <summary>Cuts out private keys as a whole, also over many lines; without an end mark up to the end of the text.</summary>
+        private static string WithoutKeys(string text)
+        {
+            if (text.IndexOf("PRIVATE KEY", StringComparison.Ordinal) < 0 && text.IndexOf("PuTTY-User-Key-File-", StringComparison.Ordinal) < 0) return text;
+            var clean = new StringBuilder(text.Length);
+            int from = 0;
+            for (Match m = PrivateKeyBlock.Match(text); m.Success; m = PrivateKeyBlock.Match(text, from))
+            {
+                bool putty = m.Value[0] != '-';
+                int end = text.IndexOf(putty ? "Private-MAC:" : "PRIVATE KEY", m.Index + m.Length, StringComparison.Ordinal);
+                if (end >= 0) end = text.IndexOf('\n', end);
+                if (end < 0) end = text.Length;
+                clean.Append(text, from, m.Index - from).Append("[removed: key]");
+                from = end;
+            }
+            return clean.Append(text, from, text.Length - from).ToString();
+        }
+
+        /// <summary>Code blocks go: the project's files hold the code, and settings with passwords stand in them. Very long lines go too.</summary>
+        private static string WithoutBlocks(string text)
+        {
+            const string fence = "```";
+            var clean = new StringBuilder(text.Length);
+            int from = 0;
+            for (int at = text.IndexOf(fence, StringComparison.Ordinal); at >= 0; at = from < text.Length ? text.IndexOf(fence, from, StringComparison.Ordinal) : -1)
+            {
+                int end = text.IndexOf(fence, at + fence.Length, StringComparison.Ordinal);
+                clean.Append(text, from, at - from).Append(CodeLeftOut);
+                from = end < 0 ? text.Length : end + fence.Length;
+            }
+            clean.Append(text, from, text.Length - from);
+            string rest = clean.ToString();
+            if (rest.Length <= MaxLength) return rest;
+            string[] lines = rest.Split('\n');
+            for (int i = 0; i < lines.Length; i++) if (lines[i].Length > MaxLength) lines[i] = LineLeftOut;
+            return string.Join("\n", lines);
+        }
+
+        /// <summary>A message of one word with a digit in it, as people answer when they are asked for a key. A link or a file's name is none.</summary>
+        private static bool MayBeAPassword(string word)
+        {
+            if (word.Length < 4 || word.Length > 200 || Digits(word) == 0 || IsPath(word) || word.IndexOf("://", StringComparison.Ordinal) > 0) return false;
+            foreach (char c in word) if (char.IsWhiteSpace(c) || c == '[') return false;
+            int dot = word.LastIndexOf('.');
+            return dot < 1 || !FileEndings.Contains(word.Substring(dot + 1));
+        }
+
+        /// <summary>
+        /// The text in pieces short enough for the rules. No secret stands across two of them: a piece ends at an empty line, or at
+        /// the end of a line that does not announce the next one ("password:") and is not followed by a list or an indented line.
+        /// </summary>
+        private static IEnumerable<string> Pieces(string text)
+        {
+            int start = 0;
+            while (text.Length - start > PieceLength)
+            {
+                int cut = -1, limit = start + 2 * PieceLength;
+                for (int line = text.IndexOf('\n', start + PieceLength); line >= 0 && line + 1 < text.Length && (cut < 0 || line < limit); line = text.IndexOf('\n', line + 1))
+                {
+                    int before = line;
+                    while (before > start && text[before - 1] != '\n' && char.IsWhiteSpace(text[before - 1])) before--;
+                    char last = before > start ? text[before - 1] : '\n', next = text[line + 1];
+                    if (last == '\n' || next == '\n' || next == '\r') { cut = line + 1; break; }
+                    if (cut < 0 && char.IsLetter(next) && ":=,\\+(".IndexOf(last) < 0) cut = line + 1;
+                }
+                if (cut < 0) break;
+                yield return text.Substring(start, cut - start);
+                start = cut;
+            }
+            yield return text.Substring(start);
+        }
+
+        private static string CleanPiece(string piece)
+        {
+            try
+            {
+                return Run(piece, true).Text;
+            }
+            catch (Exception)
+            {
+                return NotChecked + (piece.EndsWith("\n", StringComparison.Ordinal) ? "\n" : "");
+            }
+        }
+
+        /// <summary>What <see cref="Scrub"/> does not look for: values in a credentials file, long codes without a word about them, foreign password words.</summary>
+        private static void FindInWords(string text, List<Cut> found)
+        {
+            if (text.IndexOf('"') >= 0)
+                for (Match m = CredentialsValue.Match(text); m.Success; m = m.NextMatch())
+                    if (!IsPlaceholder(m.Groups["s"].Value)) found.Add(Removed(m.Groups["s"].Index, m.Groups["s"].Length, "secret", "key"));
+
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (!IsChunkChar(text[i])) continue;
+                int s = i;
+                while (i < text.Length && IsChunkChar(text[i])) i++;
+                int e = i;
+                while (e > s && (text[e - 1] == '.' || text[e - 1] == '/')) e--;
+                if (e - s < 20) continue;
+                // A path and a web address: each part between slashes on its own.
+                bool parts = (s > 0 && text[s - 1] == ':' && text[s] == '/') || IsPath(text.Substring(s, e - s));
+                for (int a = s; a < e;)
+                {
+                    int b = parts ? text.IndexOf('/', a, e - a) : e;
+                    if (b < 0) b = e;
+                    if (b - a >= 20 && IsLongCode(text.Substring(a, b - a)) && !NamesAHash(WordBefore(text, a))) found.Add(Removed(a, b - a, "secret", "key"));
+                    a = b + 1;
+                }
+            }
+
+            for (Match m = ForeignPassword.Match(text); m.Success; m = m.NextMatch())
+            {
+                Group v = m.Groups["v"];
+                string value = v.Value.TrimEnd('.', ',', ';', ')', ']');
+                if (value.Length < 5 || IsPlain(value) || IsPlaceholder(value) || IsPath(value)) continue;
+                found.Add(Removed(v.Index, value.Length, "password", "password"));
+            }
+        }
+
+        /// <summary>Letters and digits in turns, as a program writes keys. Names with numbers ("Level01Room02") read as words and stay.</summary>
+        private static bool IsLongCode(string v)
+        {
+            if (Digits(v) < 4) return false;
+            int turns = 0;
+            for (int i = 1; i < v.Length; i++)
+                if (IsAsciiLetterOrDigit(v[i]) && IsAsciiLetterOrDigit(v[i - 1]) && char.IsDigit(v[i]) != char.IsDigit(v[i - 1])) turns++;
+            return turns >= 4 && MachineMade(v.TrimEnd('='));
+        }
+
+        /// <summary>newGUID = "5d41...", .../commit/5d41..., .../blob/5d41...: the id of an asset or of a version.</summary>
+        private static bool NamesAHash(string word) =>
+            IsHashWord(word) || word == "blob" || word == "tree" || word.EndsWith("guid", StringComparison.Ordinal) || word.EndsWith("hash", StringComparison.Ordinal);
+
+        /// <summary>The word that stands before a place on the same line: "guid" in "guid: 5d41...".</summary>
+        private static string WordBefore(string text, int at)
+        {
+            int end = at;
+            while (end > 0 && text[end - 1] != '\n' && !IsAsciiLetterOrDigit(text[end - 1])) end--;
+            int start = end;
+            while (start > 0 && IsAsciiLetterOrDigit(text[start - 1])) start--;
+            return text.Substring(start, end - start).ToLowerInvariant();
         }
 
         // ---- known formats ----------------------------------------------------------------------------------------------

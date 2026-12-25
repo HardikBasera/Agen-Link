@@ -377,6 +377,7 @@ public class HandoverRulesTests
         Say(Start("antigravity"), 13);
         Send(chat, 14);
         terminal.Turns[0].End = TurnEnd.Answered;
+        StringAssert.Contains("claude 9", MayRead(chat), "the tool must not take it from the list without showing it");
         Assert.AreEqual("claude 9", Told(chat));
         Send(chat, 15);
         Assert.AreEqual("", Told(chat));

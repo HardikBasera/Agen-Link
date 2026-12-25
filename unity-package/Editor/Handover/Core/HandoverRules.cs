@@ -43,12 +43,15 @@ namespace AgenLink.Handover
             return plan;
         }
 
-        /// <summary>What the tool may show to <paramref name="self"/>: everything done elsewhere since the line, except what the user left out.</summary>
+        /// <summary>
+        /// What the tool may show to <paramref name="self"/>: everything done elsewhere since the line, except what the user left out. What it
+        /// was told already and waits for the result of was not left out, see <see cref="Unfinished"/>.
+        /// </summary>
         /// <param name="declined">True when there is nothing to show because the user left it out.</param>
         public static List<Work> MayRead(IEnumerable<Work> works, DateTime line, Work self, out bool declined)
         {
             List<Work> all = works.ToList();
-            List<Work> open = Elsewhere(all, self, at => at > line && !IsLeftOut(self, at));
+            List<Work> open = Elsewhere(all, self, at => at > line && !IsLeftOut(self, at), (w, t) => t.At > line && self.Unfinished.Contains(Key(w, t)));
             declined = open.Count == 0 && LeftOut(self) && Elsewhere(all, self, at => at > line).Count > 0;
             return open;
         }

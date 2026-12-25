@@ -70,7 +70,7 @@ namespace AgenLink.Handover
                     last.EndNote = "the chat was closed";
                     HandoverHost.Save(work);
                 }
-                Work next = HandoverHost.Begin(_model.CliId, Work.Chat);
+                Work next = Begin();
                 // The same chat is still on screen, so what the user left out of it stays left out.
                 if (_model.Lost && work != null && work.Id != _afterAll) { next.LeftOutFrom = work.LeftOutFrom; next.LeftOutTo = work.LeftOutTo; }
                 Failed = false;
@@ -79,6 +79,18 @@ namespace AgenLink.Handover
             if (messages) Save();
             LookForDelivery();
             Look();
+        }
+
+        /// <summary>
+        /// A new conversation, or a new record for the chat on screen. What was said in it before stays out: it gets no time instead of an old
+        /// one, because a clock that was put back can be earlier than that.
+        /// </summary>
+        private Work Begin()
+        {
+            Seen = Seen.Keys.ToDictionary(id => id, id => default(DateTime));
+            Work work = HandoverHost.Begin(_model.CliId, Work.Chat);
+            _mine = work.Id;
+            return work;
         }
 
         /// <summary>
@@ -249,11 +261,10 @@ namespace AgenLink.Handover
             {
                 JObject kept = Parse(text);
                 JArray items = (JArray)Parse("{\"items\":" + (string)kept["items"] + "}")["items"];
-                // After "Delete the record" the work is gone, and what was said before is not recorded again: it is older.
-                Work work = HandoverHost.Find((string)kept["work"]) ?? HandoverHost.Begin(ai, Work.Chat);
-                HandoverHost.Continue(work);
-                _seen = Times(kept["seen"] as JObject);
-                SeenKeep();
+                Seen = Times(kept["seen"] as JObject);
+                Work work = HandoverHost.Find((string)kept["work"]);
+                if (work == null) work = Begin();   // after "Delete the record"
+                else HandoverHost.Continue(work);
                 ChatUndo.Restore(work.Turns.Where(t => t.Undone).Select(t => t.Key), work.Turns.Count > 0 && work.Turns.Last().Undone);
                 return new ChatView.HelperStart { Conversation = (string)kept["conversation"], Items = items };
             }
@@ -267,7 +278,7 @@ namespace AgenLink.Handover
         public void Changed()
         {
             // Switched on again: only what is said from now on is kept. A window that lost the chat leaves that to the other one.
-            if (Now == null && _model.Phase != "offline") _mine = HandoverHost.Begin(_model.CliId, Work.Chat).Id;
+            if (Now == null && _model.Phase != "offline") Begin();
             Look();
         }
 

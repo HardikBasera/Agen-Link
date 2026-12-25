@@ -662,6 +662,55 @@ namespace AgenLink.Handover.Tests
             });
         }
 
+        /// <summary>
+        /// Messages keep their order when the PC's clock is put back, so their times are later than the clock. Once everything is deleted no
+        /// time is left to compare with, and what was said before must still stay out of the record.
+        /// </summary>
+        [TestCase("off and on")]
+        [TestCase("delete, recompile")]
+        [TestCase("delete, recompile, go back")]
+        public void DeletedMessages_AreNotRecordedAgain_AlsoWhenTheClockWasPutBack(string how)
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            _now = _now.AddHours(-1);
+            Say("i3", "make a wall", "i4");
+            string[] onScreen = { User("i1", "make a door"), End("i2", "i1"), User("i3", "make a wall"), End("i4", "i3") };
+            if (how == "off and on")
+            {
+                HandoverHost.On = false;
+                HandoverHost.On = true;
+            }
+            else
+            {
+                string ai = how.EndsWith("back") ? "codex" : "claude";
+                if (ai == "codex") Switch(ai);
+                HandoverHost.DeleteRecord();
+                HandoverHost.Forget();   // what a recompile does to every static
+                Start(ai);
+                Snapshot(ai, ai == "codex" ? new string[0] : onScreen);
+                if (ai == "codex") Assert.IsNotNull(Switch("claude"));
+            }
+            Say("i5", "make a floor", "i6");
+            CollectionAssert.AreEqual(new[] { "make a floor" }, Chat.Turns.Select(t => t.Asked));
+            Switch("codex");
+            StringAssert.DoesNotContain("make a wall", _record.Message.Text);
+            StringAssert.Contains("make a floor", _record.Message.Text);
+        }
+
+        /// <summary>It was on its way while scripts recompiled, so it is new although the record began after it was sent.</summary>
+        [Test]
+        public void AMessageThatArrivesAfterDeletingAndARecompile_IsRecorded()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            HandoverHost.DeleteRecord();
+            HandoverHost.Forget();   // what a recompile does to every static
+            Start("claude");
+            Snapshot("claude", User("i1", "make a door"), End("i2", "i1"), User("i3", "make a wall"), End("i4", "i3"));
+            CollectionAssert.AreEqual(new[] { "make a wall" }, Chat.Turns.Select(t => t.Asked));
+        }
+
         // ---- undo ----
 
         private Action _undoChanged;

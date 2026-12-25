@@ -356,7 +356,8 @@ test('how a reply ended: a limit with its end, no connection, signed out, stoppe
   c.say('noserver'); await ended(c, 2); assert.equal(c.find('turn')[1].why, 'offline'); assert.match(c.find('turn')[1].message, /can't be reached/);
   c.say('slow'); await c.until(() => c.find('text').length === 1, 'text'); c.cmd({ t: 'stop' }); await ended(c, 3); assert.equal(c.find('turn')[2].why, 'stopped');
   c.say('hi'); await ended(c, 4); assert.equal(c.find('turn')[3].why, undefined);
-  c.say('signedout'); await c.phase('signedOut'); assert.equal(c.find('turn')[4].why, 'signin');
+  c.say('limit'); await ended(c, 5); assert.deepEqual([c.find('turn')[4].why, c.find('turn')[4].until], ['limit', limit.until], 'Claude says the time only once');
+  c.say('signedout'); await c.phase('signedOut'); assert.equal(c.find('turn')[5].why, 'signin');
 });
 test('the programs\' own words for a lost connection, a limit and signing in', () => {
   const why = (text) => friendly(text).why;

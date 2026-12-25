@@ -72,7 +72,7 @@ class ChatSession {
   resetRun() {
     clearTimeout(this.stopTimer); // it must never fire at the next run
     for (const done of (this.ctl || new Map()).values()) done({ subtype: 'error' });
-    this.child = null; this.ctl = new Map(); this.open = new Map(); this.tools = new Map(); this.turn = null; this.live = null; this.stopping = false; this.held = null;
+    this.child = null; this.ctl = new Map(); this.open = new Map(); this.tools = new Map(); this.turn = null; this.live = null; this.stopping = false; this.held = null; this.resets = 0;
   }
 
   /**
@@ -236,7 +236,7 @@ class ChatSession {
       const us = (m.mcp_servers || []).find((x) => x.name === 'agenlink');
       const unity = !us || us.status === 'failed' ? 'missing' : 'ok';
       if (unity !== this.session.unity) this.set({ unity });
-    } else if (m.type === 'rate_limit_event') { const r = m.rate_limit_info || {}; if (this.turn) this.turn.resets = r.status === 'rejected' ? r.resetsAt : 0; }
+    } else if (m.type === 'rate_limit_event') { const r = m.rate_limit_info || {}; this.resets = r.status === 'rejected' ? r.resetsAt : 0; } // only sent when it changes
     else if (m.parent_tool_use_id) { /* a helper's inner work: its own step already shows */ }
     else if (m.type === 'stream_event') { this.held = null; this.onStream(m.event || {}); }
     else if (m.type === 'assistant') {
@@ -306,7 +306,7 @@ class ChatSession {
       return this.set({ phase: 'ready' });
     }
     const limited = m.api_error === 'usage_limit_reached' || m.api_error_status === 429;
-    return this.failTurn(m.result || (m.errors || []).join('\n'), limited ? 'limit' : '', limited && this.turn ? iso(this.turn.resets) : '');
+    return this.failTurn(m.result || (m.errors || []).join('\n'), limited ? 'limit' : '', limited ? iso(this.resets) : '');
   }
   failTurn(text, hint, until) {
     const f = friendly(text, this.ai, hint);

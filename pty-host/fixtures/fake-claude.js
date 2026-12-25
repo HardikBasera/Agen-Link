@@ -28,7 +28,7 @@ function main() {
   }
   const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
   const pending = new Map();
-  let n = 0, busy = false, interrupted = null, dieOnStop = false;
+  let n = 0, busy = false, interrupted = null, dieOnStop = false, refused = false;
   const result = (o) => { busy = false; out({ type: 'result', subtype: 'success', is_error: false, result: '', ...o }); };
   const say = (text) => {
     out({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'text' } } });
@@ -58,7 +58,8 @@ function main() {
     else if (/crash/.test(text)) process.exit(1);
     else if (/limit/.test(text)) { // as with a subscription: names the limit and when it ends, and repeats its sentence as if it were a reply
       const words = "You've hit your 5-hour limit · resets 11:18am (Asia/Kolkata)";
-      out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: state().resetsAt, rateLimitType: 'five_hour' } });
+      if (!refused) out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: state().resetsAt, rateLimitType: 'five_hour' } });
+      refused = true; // only said when it changes
       out({ type: 'assistant', is_api_error_message: true, api_error: 'usage_limit_reached', message: { model: '<synthetic>', content: [{ type: 'text', text: words }] } });
       return result({ is_error: true, num_turns: 1, api_error_status: 429, api_error: 'usage_limit_reached', result: words });
     }

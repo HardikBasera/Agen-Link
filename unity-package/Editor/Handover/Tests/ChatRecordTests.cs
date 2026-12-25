@@ -29,7 +29,7 @@ namespace AgenLink.Handover.Tests
         private static readonly string[] Keys =
         {
             "AgenLink.Handover.chat", "AgenLink.Handover.terminal", "AgenLink.Handover.Seen", "AgenLink.Handover.Sent", "AgenLink.Chat.Kept.claude", "AgenLink.Chat.Kept.codex",
-            "AgenLink.Chat.Kept.antigravity", "AgenLink.Chat.Cli", "AgenLink.Handover.NewChat",
+            "AgenLink.Chat.Kept.antigravity", "AgenLink.Chat.Cli", "AgenLink.Handover.NewChat", "AgenLink.Handover.AfterAll",
         };
 
         private readonly Dictionary<string, string> _before = new Dictionary<string, string>();
@@ -360,6 +360,31 @@ namespace AgenLink.Handover.Tests
             StringAssert.DoesNotContain("make a door", command["handover"] == null ? "" : (string)command["handover"]["text"]);
         }
 
+        /// <summary>The yes counts until a message has carried it, as everything else about the chat does.</summary>
+        [Test]
+        public void TellingItAfterAll_SurvivesARecompileAndALostConversation()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");
+            _record.LeaveOut();
+            Say("i1", "hello", "i2");
+            _record.TellAfterAll();
+            string[] onScreen = { User("i1", "hello"), End("i2", "i1") };
+
+            HandoverHost.Forget();   // what a recompile does to every static
+            Start("codex");
+            Snapshot("codex", onScreen);
+            Assert.IsTrue(_record.Message.Waiting && _record.Message.AfterAll);
+            StringAssert.Contains("make a door", _record.Message.Text);
+
+            _model.Apply(("{'t':'snapshot','lost':true,'session':{'phase':'ready','cli':'codex'},'items':[" + string.Join(",", onScreen) + "]}").Replace('\'', '"'));
+            StringAssert.Contains("make a door", (string)Send()["handover"]["text"]);
+            Item(User("i3", "next"));
+            Item("{'id':'i4','kind':'handover','from':'Claude','text':'x'}");
+            Assert.IsFalse(_record.Message.Waiting || _record.Left.Waiting);
+        }
+
         /// <summary>Deleted, or switched off, while a summary was on its way: it was told, but nothing of it is kept again.</summary>
         [TestCase(true)]
         [TestCase(false)]
@@ -590,6 +615,29 @@ namespace AgenLink.Handover.Tests
             Say("i1", "make a door", "i2");
             ChatMenus.FillAi(menu = new VisualElement(), _model, id => { });
             StringAssert.Contains("Your chat with Claude is kept. The new AI gets a short summary of it.", TextOf(menu));
+            Assert.IsTrue(menu.Q<Label>(className: "ai-hint").ClassListContains("wrap"), "the sentence is wider than the menu");
+        }
+
+        [Test]
+        public void TheMenu_SaysThatAnEarlierChatComesBack()
+        {
+            string Hint()
+            {
+                var menu = new VisualElement();
+                ChatMenus.FillAi(menu, _model, id => { });
+                return menu.Q<Label>(className: "ai-hint").text;
+            }
+
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");   // by mistake, say
+            Assert.AreEqual("Your chat with Claude comes back when you switch to it.", Hint());
+            Say("i1", "make a wall", "i2");
+            Assert.AreEqual("Your chat with ChatGPT is kept. The new AI gets a short summary of it.", Hint());
+            Switch("antigravity");
+            StringAssert.IsMatch("^Your chats with (Claude and ChatGPT|ChatGPT and Claude) come back when you switch to them\\.$", Hint());
+            _model.Apply("{\"t\":\"clear\",\"why\":\"new\"}");
+            Assert.AreEqual("Switching AI starts a new chat", Hint(), "New chat closes them all");
         }
 
         [Test]

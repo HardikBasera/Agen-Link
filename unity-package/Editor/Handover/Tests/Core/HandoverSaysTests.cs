@@ -15,6 +15,10 @@ public class HandoverSaysTests
         Assert.AreEqual("Leave it out", HandoverSays.LeaveOut(true));
     }
 
+    /// <summary>New chat also closes the chats that were kept for the way back.</summary>
+    [Test]
+    public void NewChat_SaysThatItCountsForEveryAi() => Assert.AreEqual("Starts fresh with every AI. No AI is told what you did before.", HandoverSays.NewChat);
+
     [Test]
     public void InTheChat_ItSaysWhatTheAiGot()
     {

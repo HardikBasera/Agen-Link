@@ -5,7 +5,7 @@ namespace AgenLink.Handover
     {
         public const string SeeIt = "See it", Hide = "Hide", TellAfterAll = "Tell it after all", Delete = "Delete the record", DeleteSure = "Click again to delete it", Deleted = "The record is deleted";
         public const string GoOn = "Go on with this", GoOnWords = "Please go on with this.";
-        public const string NewChat = "Starts fresh. No AI is told what you did before.";
+        public const string NewChat = "Starts fresh with every AI. No AI is told what you did before.";
         public const string SettingsToggle = "Tell the next AI what you were doing";
         public const string SettingsHint = "When you switch AI, the new one gets a short summary of your last work in that project. For this, Agen-Link keeps your messages on this PC, encrypted, and deletes a chat 30 days after its last message. " +
             "Off: nothing is kept or passed on, and what was kept is deleted, for all projects.";
@@ -34,6 +34,10 @@ namespace AgenLink.Handover
         public static string LastAsked(string ai, string words) => "Last you asked " + ai + ": \"" + words + "\"";
 
         public static string MenuHint(string ai) => "Your chat with " + ai + " is kept. The new AI gets a short summary of it.";
+
+        /// <summary>The menu in an empty chat, while chats with other AIs are kept.</summary>
+        public static string ComesBack(string ais, bool several) =>
+            several ? "Your chats with " + ais + " come back when you switch to them." : "Your chat with " + ais + " comes back when you switch to it.";
 
         public static string GoOnWith(string ai) => "Go on with " + ai;
     }

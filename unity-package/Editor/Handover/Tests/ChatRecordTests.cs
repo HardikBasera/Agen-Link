@@ -734,14 +734,20 @@ namespace AgenLink.Handover.Tests
             Undo.RegisterCreatedObjectUndo(new UnityEngine.GameObject(name), name);
         }
 
-        /// <summary>The user makes two objects, Claude makes a door, and the user clicks "Undo scene changes". Wired as the Chat's view does it.</summary>
+        /// <summary>The user makes two objects, the AI makes a door, and the user clicks "Undo scene changes". Wired as the Chat's view does it.</summary>
         private void MakeADoor_AndUndoIt()
+        {
+            MakeADoor(undo: true);
+            Assert.IsTrue(ChatUndo.WasUndone("i1") && Chat.Turns.All(t => t.Undone));
+        }
+
+        private void MakeADoor(bool undo)
         {
             Make("ChatRecordMine");
             Make("ChatRecordMine");
             ChatUndo.Changed = () => _record.UndoChanged();
             _model.Reset = () => { ChatView.KeepOrClearUndo(_model); _record.Opened(); };
-            Snapshot("claude");
+            Snapshot(SessionState.GetString("AgenLink.Chat.Cli", ""));
             _now = _now.AddMinutes(1);
             Item(User("i1", "make a door"));
             ChatUndo.Begin("i1");
@@ -750,8 +756,7 @@ namespace AgenLink.Handover.Tests
             Item("{'id':'i2','kind':'changes','turn':'i1','objects':[{'verb':'Added','name':'ChatRecordDoor'}],'files':[]}");
             ChatUndo.End();
             Item(End("i3", "i1"));
-            ChatUndo.Run();
-            Assert.IsTrue(ChatUndo.WasUndone("i1") && Chat.Turns.Single().Undone);
+            if (undo) ChatUndo.Run();
         }
 
         /// <summary>The AI's own chat says nothing about the undo, and the handover tells it only what others did.</summary>
@@ -772,6 +777,33 @@ namespace AgenLink.Handover.Tests
             Switch("claude");
             Assert.IsTrue(ChatUndo.WasUndone("i1"));
             Assert.AreEqual("", ChatUndo.TakeNews(), "not twice");
+        }
+
+        /// <summary>A file was too big, or the AI was paused. The user sends the message again.</summary>
+        [Test]
+        public void ARefusedMessage_LeavesTheAiToBeToldOfTheUndo()
+        {
+            MakeADoor_AndUndoIt();
+            StringAssert.Contains("reverted", ChatUndo.TakeNews());
+            _record.Rejected();
+            StringAssert.Contains("reverted", ChatUndo.TakeNews());
+            Say("i4", "make a wall", "i5");
+            Assert.AreEqual("", ChatUndo.TakeNews());
+            _record.Rejected();
+            Assert.AreEqual("", ChatUndo.TakeNews(), "that one carried nothing");
+        }
+
+        /// <summary>The card stays on screen when the AI lost the conversation, and what it changed stands in the record of the lost one.</summary>
+        [Test]
+        public void AnUndo_AfterTheAiLostTheChat_IsRecordedWhereTheReplyIs()
+        {
+            MakeADoor(undo: false);
+            string first = Chat.Id;
+            _model.Apply(("{'t':'snapshot','lost':true,'session':{'phase':'ready','cli':'claude'},'items':[" + User("i1", "make a door") + "," + End("i3", "i1") + "]}").Replace('\'', '"'));
+            Assert.AreNotEqual(first, Chat.Id);
+            ChatUndo.Run();
+            Assert.IsTrue(HandoverHost.Find(first).Turns.Single().Undone);
+            StringAssert.Contains("the user undid this", _record.Message.Text, "the text for the same AI, which knows nothing any more");
         }
 
 #if UNITY_2022_2_OR_NEWER
@@ -802,6 +834,36 @@ namespace AgenLink.Handover.Tests
             Assert.IsTrue(ChatUndo.WasUndone("i1") && Chat.Turns.Single().Undone);
         }
 
+        /// <summary>With the switch off nothing is on record, and after a recompile the chat on screen gets a new one.</summary>
+        [Test]
+        public void Redo_IsNoticedWithoutARecordToo()
+        {
+            HandoverHost.On = false;
+            MakeADoor_AndUndoIt();
+            HandoverHost.Forget();   // what a recompile does to every static
+            Start("claude");
+            Snapshot("claude", User("i1", "make a door"), End("i3", "i1"));
+            Undo.PerformRedo();
+            Assert.IsFalse(ChatUndo.WasUndone("i1"));
+            Assert.AreEqual("", ChatUndo.TakeNews());
+        }
+
+        /// <summary>Each chat counts its messages from i1.</summary>
+        [Test]
+        public void Redo_InOneChat_LeavesTheUndoneReplyOfAnother()
+        {
+            MakeADoor_AndUndoIt();
+            Switch("codex");
+            MakeADoor_AndUndoIt();
+            Switch("claude");
+            Undo.PerformRedo();   // ChatGPT's door is back
+            Assert.IsTrue(ChatUndo.WasUndone("i1"));
+            StringAssert.Contains("reverted", ChatUndo.TakeNews());
+            Switch("codex");
+            Assert.IsFalse(ChatUndo.WasUndone("i1"));
+            Assert.AreEqual("", ChatUndo.TakeNews());
+        }
+
         [Test]
         public void Redo_WhileAnotherAiIsOnScreen_CountsForTheChatThatWasLeft()
         {
@@ -809,7 +871,6 @@ namespace AgenLink.Handover.Tests
             Switch("codex");
             StringAssert.Contains("the user undid this", _record.Message.Text);
             Undo.PerformRedo();
-            _record.Look();   // as when the user comes back to the window
             StringAssert.DoesNotContain("undid", _record.Message.Text);
             Switch("claude");
             Assert.IsFalse(ChatUndo.WasUndone("i1"));

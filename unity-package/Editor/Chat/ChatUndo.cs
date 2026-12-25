@@ -27,6 +27,7 @@ namespace AgenLink.Chat
 
         // SessionState, because a reply that writes a script recompiles this class away halfway through.
         private static string Turn { get => SessionState.GetString("AgenLink.Undo.Turn", ""); set => SessionState.SetString("AgenLink.Undo.Turn", value); }
+        private static string Chat { get => SessionState.GetString("AgenLink.Undo.Chat", ""); set => SessionState.SetString("AgenLink.Undo.Chat", value); } // the conversation it began in
         private static int Group { get => SessionState.GetInt("AgenLink.Undo.Group", 0); set => SessionState.SetInt("AgenLink.Undo.Group", value); }
         private static bool Recording { get => SessionState.GetBool("AgenLink.Undo.Recording", false); set => SessionState.SetBool("AgenLink.Undo.Recording", value); }
         private static bool Edited { get => SessionState.GetBool("AgenLink.Undo.Edited", false); set => SessionState.SetBool("AgenLink.Undo.Edited", value); }
@@ -57,7 +58,7 @@ namespace AgenLink.Chat
         public static void Begin(string turn)
         {
             Undo.IncrementCurrentGroup();
-            Turn = turn; Group = Undo.GetCurrentGroup(); Recording = true; Edited = false; Blocked = "";
+            Turn = turn; Chat = HandoverHost.Current(Work.Chat)?.Id ?? ""; Group = Undo.GetCurrentGroup(); Recording = true; Edited = false; Blocked = "";
             Changed?.Invoke();
         }
 
@@ -133,8 +134,9 @@ namespace AgenLink.Chat
             Undo.PerformUndo();
             Undone += (Undone.Length > 0 ? "," : "") + turn;
             Untold = true;
-            Last = HandoverHost.Current(Work.Chat)?.Id + " " + turn;
+            Last = Chat + " " + turn;
             After = 0;
+            ChatRecord.Mark(Chat, turn, true);
             Changed?.Invoke();
         }
 
@@ -149,14 +151,19 @@ namespace AgenLink.Chat
             if (After > 0) { After--; return; }
             string[] last = Last.Split(' ');
             Last = "";
-            ChatRecord.Redone(last[0], last[1]);
-            if (HandoverHost.Current(Work.Chat)?.Id == last[0])   // else another chat is on screen, with undone replies of its own
+            ChatRecord.Mark(last[0], last[1], false);
+            // Every chat counts from i1. When the record on screen still says so, that is an undone reply of another chat with the same id.
+            if (WasUndone(last[1]) && HandoverHost.Current(Work.Chat)?.Turns.Any(t => t.Key == last[1] && t.Undone) != true)
             {
                 Undone = string.Join(",", Undone.Split(',').Where(t => t != last[1]));
                 Untold = false;
             }
             Changed?.Invoke();
         }
+
+        /// <summary>The message that carried the news was refused.</summary>
+        /// <param name="latest">The last message in the chat.</param>
+        internal static void NotTold(string latest) => Untold = WasUndone(latest);
 
         /// <summary>Once after an undo: what the AI needs to be told with the next message.</summary>
         public static string TakeNews()

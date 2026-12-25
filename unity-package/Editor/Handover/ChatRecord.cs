@@ -113,20 +113,24 @@ namespace AgenLink.Handover
             }
         }
 
-        /// <summary>The reply's scene changes were taken back.</summary>
+        /// <summary>A reply's scene changes were taken back, or brought back by Redo.</summary>
         public void UndoChanged()
         {
             Work work = Now;
-            if (work != null && work.Turns.Any(t => !t.Undone && ChatUndo.WasUndone(t.Key))) { Save(); Look(); }
+            if (work != null && work.Turns.Any(t => !t.Undone && ChatUndo.WasUndone(t.Key))) Save();
+            if (Message.Waiting) Look();   // the text can speak of it
         }
 
-        /// <summary>Redo brought a reply's scene changes back, maybe while another chat is on screen.</summary>
-        internal static void Redone(string id, string turn)
+        /// <summary>
+        /// Writes it into the record of the conversation the reply belongs to. That isn't always the one on screen: the user went to another
+        /// AI before Redo, or the AI has lost the conversation and the list stayed.
+        /// </summary>
+        internal static void Mark(string id, string turn, bool undone)
         {
             Work work = HandoverHost.Find(id);
             WorkTurn reply = work?.Turns.FirstOrDefault(t => t.Key == turn);
             if (reply == null) return;
-            reply.Undone = false;
+            reply.Undone = undone;
             HandoverHost.Save(work);
         }
 
@@ -185,6 +189,7 @@ namespace AgenLink.Handover
         public void Rejected()
         {
             Sent = null;
+            ChatUndo.NotTold(_model.Items.LastOrDefault(i => i.Kind == "user")?.Id);
             Look();
         }
 

@@ -177,6 +177,28 @@ public class CleanWordsTests
         }
     }
 
+    /// <summary>Under a very long log stands the question. The end that is kept never begins between a label and its value.</summary>
+    [Test]
+    public void VeryLongTexts_KeepTheirEnd_AndNoSecretIsMissedThere()
+    {
+        const string line = "[14:03:35] KeyRing: key added to Player\n", words = "the player walks to the next room and opens the big door there\n", question = "whats wrong with the second key??";
+        string log = string.Concat(Enumerable.Repeat(line, 700)), codes = "backup codes:\nabcd efgh ijkl mnop qrst\nuvwx yzab cdef ghij klmn\n";
+        string secrets = "the wifi password:\n\n\n- hunter2x\nPasswords:\n- wifi: Blue!House7\n- db: hunter3x\nuse " + Mixed + " there\n" + codes;
+        for (int after = 0; after < 3000; after += 7)
+        {
+            string clean = SecretScrubber.CleanWords(log + secrets + new string('x', after % words.Length) + "\n" + string.Concat(Enumerable.Repeat(words, after / words.Length)) + question);
+            foreach (string secret in new[] { "hunter2x", "House7", "hunter3x", Mixed.Substring(0, 8), Mixed.Substring(20), "ghij" }) StringAssert.DoesNotContain(secret, clean, "after " + after);
+            Assert.IsTrue(clean.StartsWith(line) && clean.EndsWith("\n" + question), clean.Substring(clean.Length - 60));
+            StringAssert.Contains("\n(the middle of a very long text left out)\n", clean);
+            Assert.LessOrEqual(clean.Length, SecretScrubber.MaxLength + 100);
+        }
+        // Settings are known by their number, and a part can't show that.
+        string settings = log + "DB_HOST=local\nDB_USER=me\n" + log + question + "\nDB_PASSWORD=blue house seven";
+        StringAssert.DoesNotContain("seven", SecretScrubber.CleanWords(settings));
+        StringAssert.EndsWith(line + "(the rest of a very long text left out)", SecretScrubber.CleanWords(settings));
+        StringAssert.EndsWith(line + "(the rest of a very long text left out)", SecretScrubber.CleanWords(log + "fix it"));
+    }
+
     [Test]
     public void VeryLongTexts_KeepTheirStart()
     {
@@ -186,7 +208,7 @@ public class CleanWordsTests
         var watch = System.Diagnostics.Stopwatch.StartNew();
         string clean = SecretScrubber.CleanWords(start + string.Concat(Enumerable.Repeat(line, 6000)));
         Console.WriteLine("336,000 characters: " + watch.ElapsedMilliseconds + " ms");
-        Assert.IsTrue(clean.StartsWith("pw is [removed: password]\n(a very long line left out)\n" + line) && clean.EndsWith(line + "(the rest of a very long text left out)"), clean.Substring(clean.Length - 120));
+        Assert.IsTrue(clean.StartsWith("pw is [removed: password]\n(a very long line left out)\n" + line) && clean.TrimEnd().EndsWith(line + "(the middle of a very long text left out)\n" + string.Concat(Enumerable.Repeat(line, 38)) + line.Trim()), clean.Substring(clean.Length - 2120));
         Assert.That(clean.Length, Is.InRange(SecretScrubber.MaxLength - 100, SecretScrubber.MaxLength + 100));
         Assert.Less(watch.ElapsedMilliseconds, 1000);
     }

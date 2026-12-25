@@ -469,14 +469,14 @@ public class ClaudeSessionsTests
     public void LongTexts_KeepTheirStartAndEnd()
     {
         Talk talk = Start();
-        talk.Ask(_lab.At(1), "the log\n" + string.Concat(Enumerable.Repeat("a few words\n", 1000)) + "whats wrong??");
-        talk.Say(_lab.At(1), "my plan\n" + string.Concat(Enumerable.Repeat("some more words\n", 1000)) + "Shall I start?");
+        talk.Ask(_lab.At(1), "the log\n" + string.Concat(Enumerable.Repeat("a few words\n", 5000)) + "whats wrong with the second key??");
+        talk.Say(_lab.At(1), "my plan\n" + string.Concat(Enumerable.Repeat("some more words\n", 5000)) + "Shall I start with the hit detection?");
         Save(talk);
         WorkTurn turn = _lab.Works("claude", _project, _lab.At(0), _lab.At(60)).Single().Turns.Single();
         Assert.That(turn.Asked.Length, Is.InRange(HandoverStore.MaxAsked - 100, HandoverStore.MaxAsked));
         Assert.That(turn.Said.Length, Is.InRange(HandoverStore.MaxSaid - 100, HandoverStore.MaxSaid));
-        Assert.IsTrue(turn.Asked.StartsWith("the log\na few") && turn.Asked.EndsWith("words\nwhats wrong??"), turn.Asked.Substring(turn.Asked.Length - 40));
-        Assert.IsTrue(turn.Said.StartsWith("my plan\nsome") && turn.Said.EndsWith("words\nShall I start?"), turn.Said.Substring(turn.Said.Length - 40));
+        Assert.IsTrue(turn.Asked.StartsWith("the log\na few") && turn.Asked.EndsWith("left out)\nwhats wrong with the second key??"), turn.Asked.Substring(turn.Asked.Length - 40));
+        Assert.IsTrue(turn.Said.StartsWith("my plan\nsome") && turn.Said.EndsWith("left out)\nShall I start with the hit detection?"), turn.Said.Substring(turn.Said.Length - 40));
     }
 
     /// <summary>What it had found out stands in the words before the last ones, and nobody summed it up. A code block that never ends hides only its own text.</summary>

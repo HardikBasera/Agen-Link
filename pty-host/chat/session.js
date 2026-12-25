@@ -101,6 +101,7 @@ class ChatSession {
   snapshot() { return { t: 'snapshot', session: this.session, items: this.items, ...(this.lost ? { lost: true } : {}) }; }
   /** The AI's own conversation is gone (deleted, or cleaned up). Unity is told once, so that it counts what follows as a new one. */
   lose() {
+    if (!this.items.some((i) => i.kind === 'user')) return; // nothing was said, so nothing is lost: ChatGPT keeps no file of an empty chat
     this.put({ kind: 'turn', status: 'note', message: `${this.ai} lost this chat and starts without the earlier messages.` });
     this.lost = true;
     if (this.out(this.snapshot()) !== false) this.lost = false; // false: nobody is connected, so the next snapshot says it

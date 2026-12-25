@@ -253,6 +253,14 @@ for (const cli of Object.keys(CLIS)) {
     c.s.handle({ t: 'signOut' }); await c.phase('signedOut');
     assert.deepEqual(c.cleared, ['new', 'account']);
   });
+  test(`${cli}: an empty chat that is gone is not called lost`, async () => {
+    const c = await chat(cli);
+    c.s.kill(); await gone(c.state().pid);
+    fs.writeFileSync(process.env.FAKE_STATE, JSON.stringify({ ...c.state(), gone: c.s.sid }));
+    await c.s.handle({ t: 'restart' }); await c.phase('ready');
+    assert.deepEqual(c.s.items, []); assert.deepEqual(c.lost, []);
+    c.say('hi'); await c.ended();
+  });
   test(`${cli}: pictures are sent as pictures`, async () => {
     const c = await chat(cli);
     fs.writeFileSync(path.join(c.cwd, 'a.png'), 'png');

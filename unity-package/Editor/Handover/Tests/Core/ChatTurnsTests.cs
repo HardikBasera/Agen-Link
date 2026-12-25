@@ -144,15 +144,17 @@ public class ChatTurnsTests
         Assert.AreEqual(said, _work.Turns[0].Said);
     }
 
-    /// <summary>The first line that a command printed can be anything, also a line of a private file.</summary>
+    /// <summary>The first line that a command printed can be anything, also a line of a private file. The same goes for code, a web page and another program's tool.</summary>
     [Test]
     public void FailedSteps_OnlyWithAReason_AndNeverWhatACommandPrinted()
     {
         ChatTurns.Update(_work, Chat("{'id':'i1','kind':'user','text':'go'}",
             "{'id':'i2','kind':'step','status':'fail','tool':'Bash','label':'Ran a command','why':'Invoice 114, 14,200 EUR'}", "{'id':'i3','kind':'step','status':'fail','tool':'PowerShell','label':'Ran a command','why':'Invoice 115'}",
             "{'id':'i4','kind':'step','status':'fail','tool':'Patch','label':'Changed 4 files'}", "{'id':'i5','kind':'step','status':'fail','tool':'Edit','label':'Changed Lever.cs','why':'String to replace not found'}",
+            "{'id':'j1','kind':'step','status':'fail','tool':'mcp__agenlink__agen_execute_code','label':'Ran code','why':'Invoice 116'}", "{'id':'j2','kind':'step','status':'fail','tool':'WebFetch','label':'Read a web page','why':'Invoice 117'}",
+            "{'id':'j3','kind':'step','status':'fail','tool':'mcp__shop__orders','label':'Used shop / orders','why':'Invoice 118'}", "{'id':'j4','kind':'step','status':'fail','tool':'mcp__agenlink__agen_modify_gameobject','label':'Adjusted an object','why':'No layer Water'}",
             "{'id':'i6','kind':'turn','turn':'i1','status':'stopped'}"), Facts());
-        Assert.AreEqual("Changed Lever.cs: String to replace not found", string.Join("|", _work.Turns[0].Failed));
+        Assert.AreEqual("Changed Lever.cs: String to replace not found|Adjusted an object: No layer Water", string.Join("|", _work.Turns[0].Failed));
     }
 
     [Test]

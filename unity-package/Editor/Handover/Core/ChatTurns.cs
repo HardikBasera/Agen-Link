@@ -127,18 +127,12 @@ namespace AgenLink.Handover
             return titles;
         }
 
-        /// <summary>The tools whose errors are about the project's files and scene.</summary>
-        private static readonly Regex KnownErrors = new Regex("^(Read|Edit|MultiEdit|Write|NotebookEdit|Patch|mcp__agenlink__agen_(?!execute_code$).+)$", RegexOptions.CultureInvariant);
+        // What a command, code, a web page or another program's tool answers can be anything, also private. The errors of these tools are known.
+        private static readonly Regex KnownErrors = new Regex("^(?:Read|Write|Edit|MultiEdit|NotebookEdit|Patch|Glob|Grep|LS|mcp__agenlink__(?!agen_execute_code$).+)$", RegexOptions.CultureInvariant);
 
-        /// <summary>
-        /// A failed step with its reason. Empty when it was refused or stopped, and for every other tool: what a command, a web page, the user's
-        /// own code or another program printed can be anything.
-        /// </summary>
-        private static string Failure(JObject step)
-        {
-            string why = KnownErrors.IsMatch(Text(step, "tool")) ? Text(step, "why") : "";
-            return why.Length == 0 ? "" : Text(step, "label") + ": " + why;
-        }
+        /// <summary>A failed step with its reason. Empty when it has none (it was refused or stopped), or when the reason must not be kept.</summary>
+        private static string Failure(JObject step) =>
+            KnownErrors.IsMatch(Text(step, "tool")) && Text(step, "why").Length > 0 ? Text(step, "label") + ": " + Text(step, "why") : "";
 
         private static string Unanswered(JObject question) =>
             "(asked the user, no answer yet: " + (Text(question, "question") + " " + string.Join(" / ", Objects(question, "options").Select(o => Text(o, "label")))).Trim() + ")";

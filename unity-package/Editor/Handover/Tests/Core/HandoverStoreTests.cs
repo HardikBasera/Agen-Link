@@ -139,6 +139,44 @@ public class HandoverStoreTests
     }
 
     [Test]
+    public void LongWords_AreNeverCutInsideACharacter_AndMissingTextsAreNoFault()
+    {
+        const string family = "\ud83d\udc69\u200d\ud83d\udc69\u200d\ud83d\udc67";
+        Work work = Example();
+        work.Scene = null;
+        work.Turns[0].Said = work.Turns[0].EndNote = null;
+        for (int shift = 0; shift < 9; shift++)
+        {
+            work.Turns[0].Asked = new string('a', shift) + string.Concat(Enumerable.Repeat(family, 1000));
+            Assert.IsTrue(Store().Save(work));
+            WorkTurn loaded = Store().Load().Single().Turns[0];
+            Assert.LessOrEqual(loaded.Asked.Length, HandoverStore.MaxAsked);
+            Assert.AreEqual("...", loaded.Asked.Substring(shift).Replace(family, ""));
+            Assert.AreEqual("", loaded.Said + loaded.EndNote);
+        }
+    }
+
+    /// <summary>Several threads and two Editors write and read the same works: every answer is a whole work or none.</summary>
+    [Test]
+    public void ManyAtOnce_NothingIsHalf()
+    {
+        HandoverStore one = Store(), two = Store();
+        one.Save(Example());
+        int wrong = 0;
+        System.Threading.Tasks.Parallel.For(0, 200, i =>
+        {
+            Work work = Example();
+            work.Given = new string((char)('a' + i % 26), 3000);
+            (i % 2 == 0 ? one : two).Save(work);
+            Work read = (i % 3 == 0 ? one : two).Find(work.Id);
+            if (read != null && (read.Turns.Count != 1 || (read.Given.Length != 3000 && read.Given != "earlier text") || read.Given.Distinct().Count() > 11)) System.Threading.Interlocked.Increment(ref wrong);
+        });
+        Assert.AreEqual(0, wrong);
+        Assert.IsNotNull(Store().Find("abcdefgh1234"));
+        Assert.AreEqual(1, Directory.GetFiles(_root, "*", SearchOption.AllDirectories).Length, "no half files stay");
+    }
+
+    [Test]
     public void OldWorks_Go_AndTheLineGoesWithTheLastOne()
     {
         DateTime now = DateTime.UtcNow;

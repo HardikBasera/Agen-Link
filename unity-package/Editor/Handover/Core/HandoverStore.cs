@@ -257,7 +257,7 @@ namespace AgenLink.Handover
                 ["outFrom"] = work.LeftOutFrom.Ticks, ["outTo"] = work.LeftOutTo.Ticks, ["given"] = work.Given, ["notes"] = new JArray(work.Notes),
                 ["turns"] = new JArray(turns.Select(t => new JObject
                 {
-                    ["at"] = t.At.Ticks, ["key"] = t.Key, ["asked"] = Cut(t.Asked, MaxAsked), ["said"] = Cut(t.Said, MaxSaid), ["end"] = t.End.ToString(), ["note"] = t.EndNote, ["undone"] = t.Undone,
+                    ["at"] = t.At.Ticks, ["key"] = t.Key, ["asked"] = HandoverText.Start(t.Asked ?? "", MaxAsked), ["said"] = HandoverText.Start(t.Said ?? "", MaxSaid), ["end"] = t.End.ToString(), ["note"] = t.EndNote, ["undone"] = t.Undone,
                     ["refused"] = new JArray(t.Refused), ["failed"] = new JArray(t.Failed), ["open"] = new JArray(t.Open),
                     ["changes"] = new JArray(t.Changes.Take(MaxChanges).Select(c => new JObject
                     {
@@ -288,14 +288,6 @@ namespace AgenLink.Handover
                 });
             }
             return work;
-        }
-
-        private static string Cut(string text, int most)
-        {
-            if (text == null || text.Length <= most) return text ?? "";
-            int end = most - 3;
-            if (char.IsHighSurrogate(text[end - 1])) end--;
-            return text.Substring(0, end) + "...";
         }
 
         private static string Text(JObject o, string name) => (o[name] as JValue)?.Value as string ?? "";

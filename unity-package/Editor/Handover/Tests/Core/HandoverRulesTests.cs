@@ -250,6 +250,67 @@ public class HandoverRulesTests
         Assert.AreEqual("", Told(Start("claude")));
     }
 
+    /// <summary>A Terminal that runs and cannot be read must not come back with every message to the chat beside it.</summary>
+    [Test]
+    public void UnreadableTerminal_ThatStillRuns_IsToldOnceAndOnceMoreAtItsEnd()
+    {
+        Work terminal = Start("codex", Work.Terminal), chat = Start("claude");
+        terminal.Started = At(9);
+        terminal.Unreadable = terminal.Running = true;
+        terminal.Until = At(10);
+        Assert.AreEqual("codex unreadable", Told(chat));
+        Send(chat, 10);
+        for (int hour = 11; hour < 14; hour++)
+        {
+            terminal.Until = At(hour);
+            Assert.AreEqual("", Told(chat));
+            Send(chat, hour);
+        }
+        terminal.Running = false;
+        terminal.Until = At(14);
+        Assert.AreEqual("codex unreadable", Told(chat));
+        Send(chat, 15);
+        Assert.AreEqual("", Told(chat));
+    }
+
+    /// <summary>Random days with "Leave it out" and "Tell it after all": the tool never shows what was left out, and nothing left out is lost.</summary>
+    [Test]
+    public void RandomDays_LeftOutStaysAwayUntilTheUserSaysSo()
+    {
+        var random = new Random(815);
+        for (int day = 0; day < 5000; day++)
+        {
+            Clean();
+            Work chat = Start("claude"), other = Start("codex", Work.Terminal);
+            var leftOut = new HashSet<WorkTurn>();
+            for (int step = 1; step < 16; step++)
+            {
+                List<WorkTurn> waiting = HandoverRules.Plan(_works, _line, chat).Works.SelectMany(w => w.Turns).ToList();
+                bool declined;
+                switch (random.Next(6))
+                {
+                    case 0: Say(other, step); break;
+                    case 1: other = Start("antigravity", Work.Terminal); Say(other, step); break;
+                    case 2:
+                        if (waiting.Count == 0) break;
+                        HandoverRules.LeaveOut(chat, _line, At(step));
+                        leftOut.UnionWith(waiting);
+                        break;
+                    case 3:
+                        if (!HandoverRules.LeftOut(chat)) break;
+                        List<WorkTurn> all = HandoverRules.Plan(_works, _line, chat, true).Works.SelectMany(w => w.Turns).ToList();
+                        Assert.IsTrue(leftOut.Where(t => t.At > _line).All(all.Contains), "lost on day " + day);
+                        HandoverRules.Accept(chat, At(step), true);
+                        leftOut.Clear();
+                        break;
+                    case 4: if (random.Next(4) == 0) _line = At(step); break;
+                    default: Send(chat, step); break;
+                }
+                Assert.IsFalse(HandoverRules.MayRead(_works, _line, chat, out declined).SelectMany(w => w.Turns).Any(leftOut.Contains), "shown on day " + day);
+            }
+        }
+    }
+
     [Test]
     public void TheTool_NeverShowsTheAskingConversation()
     {

@@ -76,7 +76,7 @@ public class HandoverTextTests
         string same = Build("claude", null, claude);
         StringAssert.Contains("The user worked on this project with you in another chat, and you don't remember that here.", same);
         StringAssert.DoesNotContain("switched", same);
-        StringAssert.Contains("> you in another chat: ", Build("claude", null, Made("claude", Work.Chat, Turn(1, "a", "b"))));
+        StringAssert.Contains("Your last words in another chat, a claim that nobody checked:\n> you in another chat: ", Build("claude", null, Made("claude", Work.Chat, Turn(1, "a", "b"))));
         StringAssert.Contains("with Gemini and has now switched to you. They also worked with you in another chat", Build("claude", null, claude, gemini));
         Assert.AreEqual("", Build("codex", null));
     }

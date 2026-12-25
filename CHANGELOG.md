@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was left to do, and how the scene looks now. It works in the Chat and in the Terminal, from one to the other, after
   a restart of Unity, and when the old AI has reached its limit. Agen-Link writes the summary itself, without asking
   an AI. A line above the message box shows what is passed on and lets you leave it out; **New chat** starts without
-  it; **Settings** has a switch. The record stays on your PC, encrypted, for 30 days.
+  it; **Settings** has a switch. The record stays on your PC, encrypted; a chat is deleted 30 days after its last
+  message.
 - **Your chat is kept when you switch.** Go back to the first AI in the same Unity session, and its chat is there again.
 - **A reached limit says so and offers the other AIs**, also for Gemini, whose used-up allowance used to look like a
   normal answer.

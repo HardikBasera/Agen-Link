@@ -363,7 +363,7 @@ namespace AgenLink.Handover
             {
                 Said s = most < 200 ? null : turns.LastOrDefault(t => Clean(t.Turn.Said).Length > 0);
                 if (s == null) return "";
-                string start = "The last words of " + Who(s.Work) + (s == last ? "" : ", " + Time(s.Turn.At)) + ", a claim that nobody checked:\n";
+                string start = (Self(s.Work) ? "Your last words in another chat" : "The last words of " + Who(s.Work)) + (s == last ? "" : ", " + Time(s.Turn.At)) + ", a claim that nobody checked:\n";
                 return start + Quote(Who(s.Work) + ": ", Clean(s.Turn.Said), most - start.Length);
             }
 

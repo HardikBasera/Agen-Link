@@ -931,6 +931,9 @@ namespace AgenLink.UserMemory
             note.Helped = 0;
             note.Wrong = 0;
             note.Recurrences = 0;
+            // An unapproved note is told unasked in the project it was saved in. This one was saved in none of this user's,
+            // and its file may name one on purpose: the key is made from the project's folder, which can be guessed.
+            note.OriginProject = "";
             note.OriginLabel = "";
             note.OriginAi = "";
             note.OriginUnity = "";

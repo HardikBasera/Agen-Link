@@ -244,6 +244,7 @@ public partial class MemoryServiceTests
         {
             n.Status = NoteStatus.Candidate;
             n.Source = NoteSource.Agent;
+            n.OriginProject = _context.ProjectKey; // as an AI saves it
             if (more != null) more(n);
         });
     }
@@ -2416,7 +2417,7 @@ public partial class MemoryServiceTests
         Note guessed = SeedUnconfirmed(NoteTypes.Style, "Style an AI guessed", "", "", n => n.Helped = 99);
 
         string first = LookUp("y");
-        StringAssert.StartsWith(RulesStart + "\n" + Line(plan, "Show a plan first") + "\n", first);
+        StringAssert.StartsWith(MemoryService.Header + "\n" + RulesStart + "\n" + Line(plan, "Show a plan first") + "\n", first);
         for (int i = 9; i <= 12; i++) StringAssert.Contains(Line(styles[i - 1], "Style rule " + i + ".") + "\n", first);
         StringAssert.EndsWith(MoreStyle + "\n\n" + UnapprovedStart + "\n" + Line(guessed, "Style an AI guessed") + "\n\n" + NothingElse, first);
 

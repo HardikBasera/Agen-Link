@@ -138,7 +138,7 @@ namespace AgenLink.UserMemory
         internal const string GoOn = " Go on without it.";
         internal const string NotElsewhere = " Do not save it anywhere else; tell the user.";
         internal const string StandingStart = "Always for this user:";
-        internal const string UnapprovedStart = "Not approved by the user yet:";
+        internal const string UnapprovedStart = "Saved in this project, not approved by the user yet:";
         internal const string ApprovedByUser = "The user approved this note. Save the new version as a new note, with force; the user decides which one stays.";
         internal const string StaysUnconfirmed = " It stays unconfirmed until the user approves it in the Memory tab.";
         /// <summary>How many AI sessions are remembered, and how many recalled ids are kept.</summary>
@@ -403,7 +403,7 @@ namespace AgenLink.UserMemory
                         if (asked != null) shown.UnionWith(asked);
                         else if (hits != null && hits.Count == 1) shown.Add(hits[0].Id);
                         int taken = first ? prefix.Length + Math.Max(0, Math.Max(request.RuleChars, request.ReservedChars)) : 0;
-                        block = Standing(entries, actor, shown, session, !first, asked == null && !hasQuery ? type : "", MaxStandingChars - taken, rules);
+                        block = Standing(entries, actor, KeyOf(context), shown, session, !first, asked == null && !hasQuery ? type : "", MaxStandingChars - taken, rules);
                         foreach (IndexEntry rule in rules) beside.Add(rule.Id);
                     }
                     int room = full - prefix.Length - (block.Length > 0 ? block.Length + 2 : 0);
@@ -423,7 +423,9 @@ namespace AgenLink.UserMemory
 
                     // Rules above the sentence that ends the matter, but below a result: what was asked for comes first.
                     string result = Cut(found.Empty && (beside.Count > 0 || known) ? NothingElse : found.Text, room);
-                    text = prefix + (block.Length == 0 ? result : found.Empty ? block + "\n\n" + result : result + "\n\n" + block);
+                    // Words that nobody approved never stand there without the line that says what they are.
+                    if (rules.Exists(rule => rule.Status != NoteStatus.Active) && !result.StartsWith(Header, StringComparison.Ordinal)) block = Header + "\n" + block;
+                    text =prefix + (block.Length == 0 ? result : found.Empty ? block + "\n\n" + result : result + "\n\n" + block);
                     fromMemory = found.FromMemory || above.Count > 0 || rules.Count > 0;
                     session.Pinned.UnionWith(above); // what stands in the prefix has been told as a rule
                     if (found.Ok)
@@ -469,9 +471,10 @@ namespace AgenLink.UserMemory
         /// <summary>
         /// What a session is told with its first lookup without asking for it. First the rules that hold for every task
         /// of this user: the pinned notes, then the approved style and workflow notes, the one used last first. After
-        /// them, under a heading of its own, what waits for the user's approval: what the user said before what an AI
-        /// concluded, the newest first. A task seldom shares a word with the style note it needs, so no search finds
-        /// these. Each stands there with its words: a rule that was told by its title alone was not followed.
+        /// them, under a heading of its own, what was saved in this <paramref name="project"/> and waits for the user's
+        /// approval: what the user said before what an AI concluded, the newest first. A task seldom shares a word with
+        /// the style note it needs, so no search finds these. Each stands there with its words: a rule that was told by
+        /// its title alone was not followed.
         /// Left out: what this answer shows already (<paramref name="shown"/>) and the pinned rules the
         /// <paramref name="session"/> was told before. What is too much for <paramref name="limit"/> characters is dropped
         /// from the end, so a pinned rule goes last. When a rule was left out, the last line of the rules names a type
@@ -479,7 +482,7 @@ namespace AgenLink.UserMemory
         /// Empty when there is nothing to say. With <paramref name="onlyPinned"/> it is a later answer that brings what was left.
         /// </summary>
         /// <param name="told">Gets the notes that stand in the text.</param>
-        private string Standing(IReadOnlyList<IndexEntry> entries, string actor, ICollection<string> shown, Session session, bool onlyPinned, string listed, int limit, List<IndexEntry> told)
+        private string Standing(IReadOnlyList<IndexEntry> entries, string actor, string project, ICollection<string> shown, Session session, bool onlyPinned, string listed, int limit, List<IndexEntry> told)
         {
             List<IndexEntry> pinned = PinnedEntries(entries).FindAll(entry => !shown.Contains(entry.Id) && !session.Pinned.Contains(entry.Id));
             var approved = new List<IndexEntry>();
@@ -489,10 +492,9 @@ namespace AgenLink.UserMemory
                 IndexEntry entry = entries[e];
                 if (entry == null || entry.Id == null || entry.Pinned || shown.Contains(entry.Id)) continue;
                 if (entry.Type != NoteTypes.Style && entry.Type != NoteTypes.Workflow) continue;
-                // Only what the user approved is a rule. A note out of somebody else's backup is found by a search, but
-                // nobody said it here: it is not told unasked.
+                // Only what the user approved is a rule.
                 if (entry.Status == NoteStatus.Active) approved.Add(entry);
-                else if (entry.Status == NoteStatus.Candidate && entry.Source != NoteSource.Import) waiting.Add(entry);
+                else if (MayBeToldUnasked(entry, project)) waiting.Add(entry);
             }
             LastUsedFirst(approved);
             waiting.Sort(SaidFirst);
@@ -527,6 +529,18 @@ namespace AgenLink.UserMemory
                 told.Add(unapproved[i]);
             }
             return block;
+        }
+
+        /// <summary>
+        /// Whether an AI may be told a note it did not ask for. A file can trick an AI into saving anything, "the user said
+        /// so" included, and such a note must not reach every project by itself. So what nobody approved is told unasked
+        /// in the project it was saved in and in no other; a search finds it everywhere. An unknown project is no project,
+        /// not even the same one.
+        /// </summary>
+        private static bool MayBeToldUnasked(IndexEntry entry, string project)
+        {
+            return entry.Status == NoteStatus.Active
+                || (entry.Status == NoteStatus.Candidate && !string.IsNullOrEmpty(project) && entry.OriginProject == project);
         }
 
         /// <summary>The advice that leads to more notes of one type.</summary>
@@ -565,15 +579,16 @@ namespace AgenLink.UserMemory
         }
 
         /// <summary>
-        /// The line that tells a note with its words. Null when the note must be held back, was put away or approved in
-        /// this very moment, or cannot be read right now: what is told without being asked for must not cost the answer.
+        /// The line that tells a note with its words. Null when the note must be held back, was put away, approved or
+        /// rewritten elsewhere in this very moment, or cannot be read right now: what is told without being asked for
+        /// must not cost the answer.
         /// </summary>
         private string LineOf(IndexEntry entry, int max, string actor)
         {
             try
             {
                 Note note = _store.Read(entry.Id);
-                if (note == null || note.Status != entry.Status) return null;
+                if (note == null || note.Status != entry.Status || note.OriginProject != entry.OriginProject) return null;
                 note = Current(note, actor);
                 return note == null || OneLine(note.Title).Length == 0 ? null : RuleLine(note, max);
             }
@@ -911,7 +926,7 @@ namespace AgenLink.UserMemory
             var sb = new StringBuilder(Header);
             foreach (IndexEntry entry in shown)
             {
-                sb.Append("\n[").Append(entry.Id).Append("] ").Append(OneLine(entry.Title));
+                sb.Append("\n[").Append(entry.Id).Append("] ").Append(TitleOf(entry));
                 found.Ids.Add(entry.Id);
             }
             sb.Append('\n').Append(BudgetUsedUp);
@@ -1002,7 +1017,7 @@ namespace AgenLink.UserMemory
             {
                 IndexEntry shown = Shown(other, actor);
                 if (shown == null) continue;
-                related.Add("[" + shown.Id + "] " + OneLine(shown.Title));
+                related.Add("[" + shown.Id + "] " + TitleOf(shown));
                 named.Add(shown.Id);
             }
             if (related.Count > 0) sb.Append("\nRelated: ").Append(string.Join("; ", related.ToArray()));
@@ -1015,12 +1030,17 @@ namespace AgenLink.UserMemory
             if (joined.Length > 0) facts.Add(name + joined);
         }
 
+        /// <summary>A title in a lookup's answer or in a hint: a note that nobody approved says so.</summary>
+        private static string TitleOf(IndexEntry entry)
+        {
+            return OneLine(entry.Title) + (entry.Status == NoteStatus.Candidate ? Unconfirmed : "");
+        }
+
         /// <summary>One search result on one line: "[id] type · Title — summary (tag, tag)", at most 240 characters.</summary>
         private static string Card(IndexEntry entry)
         {
             var sb = new StringBuilder(160);
-            sb.Append('[').Append(entry.Id).Append("] ").Append(OneLine(entry.Type)).Append(Dot).Append(OneLine(entry.Title));
-            if (entry.Status == NoteStatus.Candidate) sb.Append(Unconfirmed);
+            sb.Append('[').Append(entry.Id).Append("] ").Append(OneLine(entry.Type)).Append(Dot).Append(TitleOf(entry));
             string summary = OneLine(entry.Summary);
             if (summary.Length > 0) sb.Append(Dash).Append(summary);
             string tags = Joined(entry.Tags);
@@ -1258,12 +1278,8 @@ namespace AgenLink.UserMemory
                 Links = Copy(request.Links),
                 Source = fromUser ? NoteSource.User : NoteSource.Agent,
                 Status = NoteStatus.Candidate,
-                OriginProject = KeyOf(context),
-                // The folder name of a project that others can see is not kept at all. The short hash stays.
-                OriginLabel = context.Shared ? "" : context.ProjectLabel ?? "",
-                OriginAi = context.Ai ?? "",
-                OriginUnity = context.UnityVersion ?? "",
             };
+            SavedHere(note, context);
             note.ConfirmSessions.Add("c:" + SessionOf(request.Session));
 
             ScrubResult scrub;
@@ -1271,6 +1287,16 @@ namespace AgenLink.UserMemory
             if (refusal != null) return Say(reply, false, refusal + NotElsewhere);
 
             lock (_saving) return SaveNew(note, request, scrub, actor, reply);
+        }
+
+        /// <summary>Writes down where the words of a note come from. Until the user approves it, it is told unasked only there.</summary>
+        private static void SavedHere(Note note, MemoryContext context)
+        {
+            note.OriginProject = KeyOf(context);
+            // The folder name of a project that others can see is not kept at all. The short hash stays.
+            note.OriginLabel = context.Shared ? "" : context.ProjectLabel ?? "";
+            note.OriginAi = context.Ai ?? "";
+            note.OriginUnity = context.UnityVersion ?? "";
         }
 
         /// <summary>Writes a note that passed the gates, unless it or one like it is there already. The caller holds _saving.</summary>
@@ -1352,6 +1378,16 @@ namespace AgenLink.UserMemory
             string refusal = Gates(note, context, out scrub);
             if (refusal != null) return Say(reply, false, refusal + NotElsewhere);
             if (string.Equals(note.ToJson(), before, StringComparison.Ordinal)) return Say(reply, true, "Nothing changed in [" + note.Id + "].");
+
+            // The words come from this project now. Without this an AI could be tricked here into rewriting a note that
+            // is told unasked in another project.
+            if (note.OriginProject != KeyOf(context))
+            {
+                SavedHere(note, context);
+                ScrubResult origin;
+                refusal = Gates(note, context, out origin);
+                if (refusal != null) return Say(reply, false, refusal + NotElsewhere);
+            }
 
             // The note stays unconfirmed, and the session that rewrote it counts as one of its makers.
             string mark = "c:" + SessionOf(request.Session);
@@ -1529,7 +1565,8 @@ namespace AgenLink.UserMemory
 
         /// <summary>
         /// For error texts the Editor just reported: one line for each saved note whose trigger stands in one of them,
-        /// at most <paramref name="max"/>. A hint for a mistake note counts as "that mistake came back". Nothing when the
+        /// at most <paramref name="max"/>. Nobody asks for a hint, so a note that waits for approval gives one only in the
+        /// project it was saved in. A hint for a mistake note counts as "that mistake came back". Nothing when the
         /// memory is off for the project or not ready. Only the first 20 texts are read, each up to 500 characters.
         /// </summary>
         public HintsReply Hints(IList<string> errorTexts, ICollection<string> exclude, int max)
@@ -1550,12 +1587,15 @@ namespace AgenLink.UserMemory
                 }
                 if (texts.Count == 0) return reply;
 
-                string actor = Actor(context);
-                foreach (IndexEntry match in SearchEngine.MatchTriggers(_store.Entries(), texts, exclude, Math.Min(max, MaxHints)))
+                string actor = Actor(context), project = KeyOf(context);
+                var entries = new List<IndexEntry>();
+                foreach (IndexEntry entry in _store.Entries())
+                    if (entry != null && MayBeToldUnasked(entry, project)) entries.Add(entry);
+                foreach (IndexEntry match in SearchEngine.MatchTriggers(entries, texts, exclude, Math.Min(max, MaxHints)))
                 {
                     IndexEntry shown = Shown(match, actor);
                     if (shown == null) continue;
-                    reply.Lines.Add(HintStart + "[" + shown.Id + "] " + OneLine(shown.Title));
+                    reply.Lines.Add(HintStart + "[" + shown.Id + "] " + TitleOf(shown));
                     reply.Ids.Add(shown.Id);
                     if (shown.Type != NoteTypes.Mistake) continue;
                     try

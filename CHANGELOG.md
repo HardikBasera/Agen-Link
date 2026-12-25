@@ -16,8 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   approve it here. Deleted notes stay in the Trash for 30 days.
   Each project has its own switch (**Use and learn**, **Use only**, **Off**), and Settings has a main switch.
 - **Two tools for the AI:** `agen_recall` (search the memory, then read a few notes in full) and `agen_remember` (save
-  or correct a note, or report that one helped or was wrong). When a compile error or a Console error matches a saved
-  mistake, the AI gets a one-line pointer to that note.
+  or correct a note, or report that one helped or was wrong). When a compile error or a Console error matches a trigger
+  of a saved note, the AI gets a one-line pointer to that note.
 - **Back up, restore and export.** **Back up…** writes the whole memory to one file protected by a passphrase you
   choose. **Restore…** reads it back, on this PC or another one. **Export a readable copy…** writes plain Markdown
   files.

@@ -943,6 +943,7 @@ public class MemoryBackupSafetyTests
         Assert.IsNull(k.Confirmed, "Nobody has approved it here.");
         Assert.AreEqual(0, k.Helped + k.ConfirmSessions.Count, "What another memory counted does not count here.");
         Assert.AreEqual("", k.OriginLabel + k.OriginAi + k.OriginUnity, "Where it says it was written is nobody's word here.");
+        Assert.AreEqual("", k.OriginProject, "An unapproved note is told unasked in the project it was saved in, and this one was saved in none of this user's projects.");
         Note b = second.Read(IdB);
         Assert.AreEqual(NoteStatus.Archived, b.Status, "A note that was put away stays put away.");
         Assert.AreEqual(NoteSource.Import, b.Source);

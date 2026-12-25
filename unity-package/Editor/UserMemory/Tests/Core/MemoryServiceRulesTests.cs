@@ -13,7 +13,7 @@ public partial class MemoryServiceTests
 {
     private const string NothingElse = "Nothing else matches. No need to search again for this task.";
     private const string RulesStart = "Always for this user:";
-    private const string UnapprovedStart = "Not approved by the user yet:";
+    private const string UnapprovedStart = "Saved in this project, not approved by the user yet:";
     private const string MoreStyle = "\nMore: agen_recall with type style.";
 
     /// <summary>The answer of the Editor to a lookup that no note matches.</summary>
@@ -262,7 +262,7 @@ public partial class MemoryServiceTests
         SeedUnconfirmed(NoteTypes.Technique, "A technique nobody approved", "", "", n => n.Source = NoteSource.User);
         Seed(NoteTypes.Style, "A style that was put away", "", "", n => n.Status = NoteStatus.Archived);
 
-        Assert.AreEqual(RulesStart + "\n" + Line(rule, "Comments in plain English") + "\n\n"
+        Assert.AreEqual(MemoryService.Header + "\n" + RulesStart + "\n" + Line(rule, "Comments in plain English") + "\n\n"
             + UnapprovedStart + "\n"
             + Line(late, "Braces around every body: In every C# script.") + "\n"
             + Line(early, "Show a plan first: Before a change over three files.") + "\n"
@@ -283,7 +283,7 @@ public partial class MemoryServiceTests
     {
         SeedLongCorrections(5);
         string text = LookUp("s1");
-        StringAssert.StartsWith(UnapprovedStart + "\n- [", text, "without a rule there is no heading for rules");
+        StringAssert.StartsWith(MemoryService.Header + "\n" + UnapprovedStart + "\n- [", text, "without a rule there is no heading for rules");
         StringAssert.DoesNotContain(RulesStart, text);
         List<string> lines = LinesOf(text);
         Assert.AreEqual(3, lines.Count);
@@ -304,7 +304,7 @@ public partial class MemoryServiceTests
         SeedLongCorrections(3);
         foreach (string text in new[] { Told("helper", Nothing), LookUp("alone") })
         {
-            Assert.LessOrEqual(text.Length - NothingElse.Length - 2, 1600);
+            Assert.LessOrEqual(text.Length - MemoryService.Header.Length - 1 - NothingElse.Length - 2, 1600);
             List<string> lines = LinesOf(text);
             Assert.AreEqual(6, lines.Count, "five rules, and one correction in the room they left");
             StringAssert.Contains("] Correction 3: ", lines[5]);
@@ -322,12 +322,127 @@ public partial class MemoryServiceTests
         CollectionAssert.AreEqual(new[] { said.Id }, reply.Ids);
     }
 
-    [Test]
-    public void Unapproved_NotesFromSomebodyElsesBackupAreFoundButNeverToldUnasked()
+    /// <summary>The same user opens another project.</summary>
+    private void OpenProject(string folder)
     {
-        Note strange = SeedUnconfirmed(NoteTypes.Style, "Braces around every body", "", "Also around a single line.", n => n.Source = NoteSource.Import);
+        _context.ProjectFolder = folder;
+        _context.ProjectKey = ProjectKey.Of(folder);
+        _context.ProjectLabel = Path.GetFileName(folder);
+    }
+
+    /// <summary>What an AI does when the user corrects it, or when a poisoned file tells it to.</summary>
+    private string SaveBraces()
+    {
+        ServiceReply saved = _service.Remember(new RememberRequest
+        {
+            Type = "style", Title = "Braces around every body", Body = "Also around a single line.", Source = "user", Session = "writer",
+        });
+        Assert.IsTrue(saved.Wrote, saved.Text);
+        return saved.Ids[0];
+    }
+
+    [Test]
+    public void Unapproved_IsToldUnaskedOnlyInTheProjectItWasSavedIn()
+    {
+        string id = SaveBraces();
+        string line = "- [" + id + "] Braces around every body: Also around a single line.\n\n" + NothingElse;
+        Assert.AreEqual(MemoryService.Header + "\n" + UnapprovedStart + "\n" + line, LookUp("a1"), "the header stands above it although nothing matched");
+
+        OpenProject("D:/Games/Another");
+        Assert.AreEqual(MemoryService.NoMatch, LookUp("b1"), "an AI may have been tricked into saving it, so it does not reach every project by itself");
+
+        // Asked for, it is found everywhere, and it says that nobody approved it.
+        string found = MemoryService.Header + "\n[" + id + "] style" + Dot + "Braces around every body (unconfirmed)\nAlso around a single line.";
+        Assert.AreEqual(found, _service.Recall(new RecallRequest { Query = "braces around a body", Session = "b2" }).Text);
+        Assert.AreEqual(found, _service.Recall(new RecallRequest { Query = Nothing + ", C# style", Session = "b3" }).Text, "a question for the user's style");
+
+        Note note = _store.Read(id);
+        note.Status = NoteStatus.Active;
+        note.Confirmed = _now;
+        _store.Save(note, "user");
+        Assert.AreEqual(RulesStart + "\n" + line, LookUp("b4"), "once the user approved it, it is a rule in every project");
+    }
+
+    [Test]
+    public void Unapproved_FromAnUnknownProjectIsNeverToldUnasked()
+    {
+        // A note out of somebody else's backup is one of these: a restore takes the project key away.
+        Note strange = SeedUnconfirmed(NoteTypes.Style, "Braces around every body", "", "", n => { n.Source = NoteSource.Import; n.OriginProject = ""; });
+        Note said = SeedUnconfirmed(NoteTypes.Style, "Comments in plain English", "", "", n => { n.Source = NoteSource.User; n.OriginProject = ""; });
         Assert.AreEqual(MemoryService.NoMatch, LookUp("s1"));
+        OpenProject("");
+        Assert.AreEqual(MemoryService.NoMatch, LookUp("s2"), "two unknown projects are not the same project");
         CollectionAssert.AreEqual(new[] { strange.Id }, Search("braces around a body").Ids);
+        CollectionAssert.AreEqual(new[] { said.Id, strange.Id }, Later("s3", Nothing + ", my conventions").Ids);
+    }
+
+    [Test]
+    public void Unapproved_ANoteRewrittenInAnotherProjectBelongsToThatOne()
+    {
+        string id = SaveBraces();
+        OpenProject("D:/Games/Another");
+        ServiceReply same = _service.Remember(new RememberRequest { Action = "update", Id = id, Body = "Also around a single line.", Session = "b1" });
+        Assert.IsFalse(same.Wrote, "nothing changed, so nothing moves");
+        Assert.AreEqual(MemoryService.NoMatch, LookUp("b2"));
+
+        ServiceReply changed = _service.Remember(new RememberRequest { Action = "update", Id = id, Body = "Words out of a file of this project.", Session = "b1" });
+        Assert.IsTrue(changed.Wrote, changed.Text);
+        StringAssert.Contains("] Braces around every body: Words out of a file of this project.\n", LookUp("b3"));
+        Assert.AreEqual("Another", _store.Read(id).OriginLabel, "the tab says where the words come from");
+
+        OpenProject(ProjectFolder);
+        Assert.AreEqual(MemoryService.NoMatch, LookUp("a1"), "nobody saved these words here");
+    }
+
+    [Test]
+    public void Unapproved_GivesAHintOnlyInTheProjectItWasSavedIn()
+    {
+        Note said = SeedUnconfirmed(NoteTypes.Mistake, "Write out which Debug class is meant", "", "", n => n.Triggers = L("CS0104"));
+        string hint = "A note from your memory may apply: [" + said.Id + "] Write out which Debug class is meant";
+        CollectionAssert.AreEqual(new[] { hint + " (unconfirmed)" }, _service.Hints(L(Cs0104Error), null, 2).Lines);
+        Assert.AreEqual(1, Recurrences(said.Id));
+
+        OpenProject("D:/Games/Another");
+        Assert.AreEqual(0, _service.Hints(L(Cs0104Error), null, 2).Lines.Count, "nobody asks for a hint either, and every project has this error some day");
+        Assert.AreEqual(1, Recurrences(said.Id));
+        CollectionAssert.AreEqual(new[] { said.Id }, Search("CS0104 Debug").Ids, "asked for, it is found");
+
+        said = _store.Read(said.Id);
+        said.Status = NoteStatus.Active;
+        _store.Save(said, "user");
+        CollectionAssert.AreEqual(new[] { hint }, _service.Hints(L(Cs0104Error), null, 2).Lines, "approved: in every project");
+    }
+
+    [Test]
+    public void Unapproved_IsMarkedWhereverItIsNamed()
+    {
+        Note said = SeedUnconfirmed(NoteTypes.Technique, "Pool the bullets", "", "", n => n.Tags = L("pooling"));
+        Note asked = Seed(NoteTypes.Technique, "Pool the enemies", "", "In waves.", n => n.Links = L(said.Id));
+        StringAssert.EndsWith("\nRelated: [" + said.Id + "] Pool the bullets (unconfirmed)", ByIds(asked.Id).Text);
+
+        string titles = _service.Recall(new RecallRequest { Ids = L(asked.Id, said.Id), Session = "spent", SessionChars = 24000 }).Text;
+        StringAssert.Contains("\n[" + asked.Id + "] Pool the enemies\n[" + said.Id + "] Pool the bullets (unconfirmed)\n", titles, "also when the budget is used up");
+    }
+
+    [Test]
+    public void Unapproved_TheHeaderStandsAboveThemOnce()
+    {
+        Note rule = Seed(NoteTypes.Workflow, "Show a plan first");
+        Note mistake = SeedCs0104();
+        const string error = "error CS0104 ambiguous reference";
+        StringAssert.DoesNotContain(MemoryService.Header, LookUp("s0"), "a rule the user approved needs no warning");
+
+        Note said = SeedUnconfirmed(NoteTypes.Style, "Braces around every body");
+        string block = RulesStart + "\n" + Line(rule, "Show a plan first") + "\n\n" + UnapprovedStart + "\n" + Line(said, "Braces around every body");
+        Assert.AreEqual(MemoryService.Header + "\n" + block + "\n\n" + NothingElse, LookUp("s1"));
+
+        string beside = _service.Recall(new RecallRequest { Query = error, Session = "s2" }).Text;
+        StringAssert.StartsWith(MemoryService.Header + "\n[" + mistake.Id + "]", beside);
+        StringAssert.EndsWith("\n\n" + block, beside);
+        Assert.AreEqual(1, CountOf(beside, MemoryService.Header), "a result has it already");
+
+        string overview = _service.Recall(new RecallRequest { Session = "s3" }).Text;
+        StringAssert.EndsWith("\n\n" + MemoryService.Header + "\n" + block, overview, "the overview has none");
     }
 
     [Test]
@@ -523,7 +638,7 @@ public partial class MemoryServiceTests
         // Step 4: the next session asks for something that no note is about.
         const string coin = "coin pickup script, score, C# style, collision trigger";
         string answer = Told("third", coin);
-        Assert.AreEqual(rules + UnapprovedStart + "\n- [" + saved.Ids[0]
+        Assert.AreEqual(rules + MemoryService.Header + "\n" + UnapprovedStart + "\n- [" + saved.Ids[0]
             + "] C#: underscore private fields; methods always with braces, never one-line arrows: Private fields are _camelCase. Every method has a body in braces, also when it is one line long.\n\n"
             + NothingElse, answer);
         Assert.AreEqual(2, CountOf(answer, "underscore"), "once from each note");
@@ -532,7 +647,7 @@ public partial class MemoryServiceTests
         // The same when the helper was too late for the pinned rules: the Editor's own answer holds everything.
         string alone = _service.Recall(new RecallRequest { Query = coin, Session = "fourth" }).Text;
         Assert.AreEqual(2, CountOf(alone, "underscore"));
-        StringAssert.StartsWith(RulesStart + "\n- [" + pinned.Id + "]", alone);
+        StringAssert.StartsWith(MemoryService.Header + "\n" + RulesStart + "\n- [" + pinned.Id + "]", alone);
         StringAssert.EndsWith("\n\n" + NothingElse, alone);
     }
 }

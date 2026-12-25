@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Newtonsoft.Json.Linq;
 
 namespace AgenLink.Handover
@@ -114,12 +115,12 @@ namespace AgenLink.Handover
             return string.Join("\n", parts.Where(p => p.Trim().Length > 0));
         }
 
-        /// <summary>A failed step with its reason. Empty when it was refused or stopped, and for commands: the first line of what they print can be anything.</summary>
-        private static string Failure(JObject step)
-        {
-            string tool = Text(step, "tool"), why = tool == "Bash" || tool == "PowerShell" || tool == "AskUserQuestion" ? "" : Text(step, "why");
-            return why.Length == 0 ? "" : Text(step, "label") + ": " + why;
-        }
+        // What a command, code, a web page or another program's tool answers can be anything, also private. The errors of these tools are known.
+        private static readonly Regex KnownErrors = new Regex("^(?:Read|Write|Edit|MultiEdit|NotebookEdit|Patch|Glob|Grep|LS|mcp__agenlink__(?!agen_execute_code$).+)$", RegexOptions.CultureInvariant);
+
+        /// <summary>A failed step with its reason. Empty when it has none (it was refused or stopped), or when the reason must not be kept.</summary>
+        private static string Failure(JObject step) =>
+            KnownErrors.IsMatch(Text(step, "tool")) && Text(step, "why").Length > 0 ? Text(step, "label") + ": " + Text(step, "why") : "";
 
         private static string Unanswered(JObject question) =>
             "(asked the user, no answer yet: " + (Text(question, "question") + " " + string.Join(" / ", Objects(question, "options").Select(o => Text(o, "label")))).Trim() + ")";

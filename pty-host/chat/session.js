@@ -396,6 +396,7 @@ class ChatSession {
     }
   }
   async send(c) {
+    this.news = [this.news, c.news].filter(Boolean).join('\n'); // Unity says once that changes were undone, so it is kept until a message takes it along
     if (this.session.phase === 'paused') return this.out({ t: 'rejected', text: c.text, attachments: c.attachments || [], message: `${this.ai} is paused for an update. Send your message again when it's back.` });
     if (this.session.phase !== 'ready') return this.out({ t: 'rejected', text: c.text, attachments: c.attachments || [], message: `${this.ai} isn't ready yet.` });
     let content;
@@ -405,14 +406,13 @@ class ChatSession {
     const turn = (this.turn = { user: user.id, at: Date.now(), changes: { objects: [], files: [] }, open: [] });
     this.set({ phase: 'working', error: '', title: this.session.title || (c.text || (c.attachments[0] || {}).name || 'New chat').slice(0, 80) });
     // What the user did not write: the last changes were undone, or what was done with another AI (Unity builds and cleans that text).
-    const hand = c.handover && String(c.handover.text || '').trim() ? c.handover : null, news = [this.news, c.news].filter(Boolean).join('\n');
-    const hidden = [news && `[From Agen-Link] ${news}`, hand && hand.text].filter(Boolean).join('\n\n');
-    this.news = '';
+    const hand = c.handover && String(c.handover.text || '').trim() ? c.handover : null;
+    const hidden = [this.news && `[From Agen-Link] ${this.news}`, hand && hand.text].filter(Boolean).join('\n\n');
     if (hidden) {
       const way = await this.tell(content, hidden);
       if (this.turn !== turn) return undefined; // stopped meanwhile, or the program is gone
-      if (!way) this.news = news; // goes with the next message; the summary Unity gives again by itself
-      else if (hand) this.put({ kind: 'handover', from: String(hand.from || ''), text: hand.text, way }); // what Unity goes by: the AI has it
+      if (way) this.news = '';
+      if (way && hand) this.put({ kind: 'handover', from: String(hand.from || ''), text: hand.text, way }); // what Unity goes by: the AI has it. Without it the summary comes again
     }
     return this.deliver(content);
   }

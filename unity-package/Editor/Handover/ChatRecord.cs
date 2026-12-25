@@ -59,7 +59,7 @@ namespace AgenLink.Handover
 
             Work work = Now;
             // An empty list is a new conversation, unless it was empty before: after a recompile, or before the first message.
-            bool begin = work == null || work.Ai != _model.CliId || _model.Cleared != null || _model.Lost || (!messages && work.Turns.Count > 0);
+            bool begin = work == null || work.Ai != _model.CliId || _model.Cleared != null || _model.Lost || (!messages && Seen.Count > 0);
             if (begin)
             {
                 if (!messages) Seen = new Dictionary<string, DateTime>();

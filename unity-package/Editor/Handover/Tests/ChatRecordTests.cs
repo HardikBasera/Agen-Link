@@ -527,6 +527,25 @@ namespace AgenLink.Handover.Tests
             StringAssert.Contains("make a door", _record.Message.Text, "the user can still change their mind");
         }
 
+        // ---- a chat that starts anew, comes back or is taken over ----
+
+        /// <summary>The chat stopped, and Restart brought a helper with an empty list. It counts its items from i1 again.</summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public void ANewHelperAfterDeleting_StartsANewConversation(bool delete)
+        {
+            Snapshot("claude");
+            if (!delete) HandoverHost.On = false;
+            Say("i1", "make a door", "i2");
+            if (delete) HandoverHost.DeleteRecord();
+            string before = Chat.Id;
+            Snapshot("claude");
+            Assert.AreNotEqual(before, Chat.Id);
+            if (!delete) HandoverHost.On = true;
+            Say("i1", "make a wall", "i2");
+            Assert.AreEqual("make a wall", Chat.Turns.Single().Asked);
+        }
+
         // ---- undo ----
 
         private Action _undoChanged;

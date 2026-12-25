@@ -13,12 +13,12 @@ function unwrap(command) {
 // "persistent" keeps going on long tasks by itself. On a Faster-Smarter slider it would look like the smartest choice.
 const effortsOf = (m) => (m.supportedReasoningEfforts || []).map((e) => e.reasoningEffort).filter((e) => e !== 'persistent');
 const looksOnly = (actions) => Array.isArray(actions) && actions.length > 0 && actions.every((a) => ['read', 'listFiles', 'search'].includes(a.type));
-/** Codex names the kind of its error. A connection that got no answer at all has no HTTP status. */
+/** Codex names the kind of its error. Only a connection that was never made is "no connection": it has no HTTP status. */
 function kindOf(info) {
   if (typeof info === 'string') return /limit|budget/i.test(info) ? 'limit' : info === 'unauthorized' ? 'signin' : '';
   if (!info || typeof info !== 'object') return '';
-  const { httpStatusCode: status } = Object.values(info)[0] || {};
-  return !status ? 'offline' : status === 401 ? 'signin' : status === 429 ? 'limit' : '';
+  const [name] = Object.keys(info), { httpStatusCode: status } = info[name] || {};
+  return status === 401 ? 'signin' : status === 429 ? 'limit' : !status && /ConnectionFailed$/.test(name) ? 'offline' : '';
 }
 const patch = (changes) => ({ changes: (changes || []).map((c) => ({ path: c.path, to: (c.kind || {}).move_path || undefined, kind: (c.kind || {}).type, diff: c.diff })) });
 

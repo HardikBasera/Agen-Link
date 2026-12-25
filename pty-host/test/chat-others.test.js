@@ -397,7 +397,11 @@ test('codex: the kind of an error that it names itself counts, whatever its word
   const ended = async (codexErrorInfo, message = 'Something odd') => { c.s.turn = { user: 'i1', at: Date.now(), changes: { objects: [], files: [] }, open: [] }; c.s.onTurnEnd({ id: 'x', status: 'failed', error: { message, codexErrorInfo } }); return c.find('turn').pop(); };
   assert.equal((await ended('organizationSpendLimitExceeded')).why, 'limit');
   assert.equal((await ended({ httpConnectionFailed: { httpStatusCode: null } })).why, 'offline');
+  assert.equal((await ended({ responseStreamConnectionFailed: { httpStatusCode: null } })).why, 'offline');
   assert.equal((await ended({ responseStreamDisconnected: { httpStatusCode: 503 } })).why, undefined);
+  const server = await ended({ responseStreamDisconnected: { httpStatusCode: null } }, 'The server had an error (request ID req_123).');
+  assert.deepEqual([server.why, server.message], [undefined, 'The server had an error (request ID req_123).'], 'there was a connection');
+  assert.equal((await ended({ activeTurnNotSteerable: { turnKind: 'review' } })).why, undefined);
   assert.equal((await ended('contextWindowExceeded')).why, undefined);
   assert.equal((await ended({ httpConnectionFailed: { httpStatusCode: 401 } })).why, 'signin'); assert.equal(c.s.session.phase, 'signedOut');
 });

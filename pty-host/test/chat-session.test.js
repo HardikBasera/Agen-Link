@@ -349,11 +349,12 @@ test('how a reply ended: a limit with its end, no connection, signed out, stoppe
 test('the programs\' own words for a lost connection, a limit and signing in', () => {
   const why = (text) => friendly(text).why;
   for (const text of ['API Error: Connection dropped (ECONNRESET). Check the gateway set in ANTHROPIC_BASE_URL, then try again.', 'API Error: Unable to connect to API (ConnectionRefused)',
-    'stream disconnected before completion: error sending request', 'There was a network issue connecting to the server, please try again.']) assert.equal(why(text), 'offline', text);
+    'stream disconnected before completion: error sending request', 'stream disconnected before completion: Transport error: network error: error decoding response body', 'There was a network issue connecting to the server, please try again.']) assert.equal(why(text), 'offline', text);
   for (const text of ["You've hit your 5-hour limit · resets 11:18am (Asia/Kolkata)", 'API Error: Request rejected (429) · limit', "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro) or try again at 11:19 AM.",
-    'You have exhausted your quota on this model.', 'You exceeded your current quota.', 'Credit balance is too low']) assert.equal(why(text), 'limit', text);
+    'You have exhausted your quota on this model.', 'You exceeded your current quota.', 'Credit balance is too low', 'stream disconnected before completion: Rate limit reached for this model. Please try again in 2s.']) assert.equal(why(text), 'limit', text);
   assert.equal(why('Not logged in · Please run /login'), 'signin');
-  for (const text of ['Prompt is too long', "Codex ran out of room in the model's context window.", 'Something else']) assert.equal(why(text), '', text);
+  for (const text of ['Prompt is too long', "Codex ran out of room in the model's context window.", 'Something else',
+    'stream disconnected before completion: The server had an error while processing your request. (request ID req_123)']) assert.deepEqual(friendly(text), { why: '', text }, 'the connection is fine');
 });
 test('a failed step keeps the first line of its error, a refused one does not', async () => {
   const { c } = await ready();

@@ -201,9 +201,10 @@ namespace AgenLink.Handover
             }
             else if (view == Work.Terminal && kept.Length == 4)
             {
-                // The switch took its record away while it runs. What is said from then on is recorded.
-                DateTime switched = Try(() => HandoverStore.SwitchedAt(Root()), default);
-                if (switched.Ticks > long.Parse(kept[2])) Record(_current[view] = work = new Work { Id = kept[0], Ai = kept[1], View = view, Started = switched });
+                // The switch took its record away while it runs, or "Delete the record" did while its file was in use. What is said from then on is recorded.
+                DateTime switched = Try(() => HandoverStore.SwitchedAt(Root()), default), started = new DateTime(long.Parse(kept[2]), DateTimeKind.Utc);
+                if (switched > started || Try(() => !Store().Has(kept[0]), false))
+                    Record(_current[view] = work = new Work { Id = kept[0], Ai = kept[1], View = view, Started = switched > started ? switched : started });
             }
             return work;
         }
@@ -387,10 +388,11 @@ namespace AgenLink.Handover
                 IAiSessions reader;
                 if (!readers.TryGetValue(work.Ai, out reader)) readers[work.Ai] = reader = Sessions(work.Ai);
                 bool unreadable = false;
-                List<Work> found = Try(() => reader?.Find(ProjectFolder(), work.Started, to, out unreadable, _files), null) ?? new List<Work>();
-                work.Turns = found.SelectMany(w => w.Turns).OrderBy(t => t.At).ToList();
-                work.Unreadable = work.Turns.Count == 0 && unreadable;
-                if (!unreadable) _readAt[work.Id] = now;
+                List<Work> found = Try(() => reader?.Find(ProjectFolder(), work.Started, to, out unreadable, _files), null);
+                work.Turns = (found ?? new List<Work>()).SelectMany(w => w.Turns).OrderBy(t => t.At).ToList();
+                work.Gaps = unreadable || (found == null && reader != null);
+                work.Unreadable = work.Turns.Count == 0 && work.Gaps;
+                if (!work.Gaps) _readAt[work.Id] = now;
             }
         }
 

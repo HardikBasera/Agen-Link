@@ -294,6 +294,51 @@ public class HandoverHostTests
         Assert.AreEqual(looks, _lab.Looks, "a finished one is read once");
     }
 
+    /// <summary>The same at the moment when a message goes out: it says that the words could not be read, and the next one brings them.</summary>
+    [Test]
+    public void ATerminalsFileInUseWhenAMessageGoesOut_IsToldWithTheNextOne()
+    {
+        TerminalHandover.Begin("claude", false);
+        _lab.InTerminal("make a door");
+        HandoverHost.End(Work.Terminal);
+        _lab.Now = _lab.Now.AddMinutes(5);
+        Work chat = _lab.Chat("codex", "hello");
+        chat.Told = default;
+        _lab.InUse = true;
+        HandoverMessage message = HandoverHost.For(chat);
+        StringAssert.Contains("could not be read", message.Text);
+        HandoverHost.Given(chat, message);
+        Assert.AreEqual("", HandoverHost.For(chat).Text);
+        _lab.InUse = false;
+        _lab.Recompile();
+        chat = HandoverHost.Current(Work.Chat);
+        message = HandoverHost.For(chat);
+        StringAssert.Contains("make a door", message.Text);
+        HandoverHost.Given(chat, message);
+        Assert.AreEqual("", HandoverHost.For(chat).Text);
+    }
+
+    /// <summary>"Delete the record" could not write the running Terminal's new start. What is said there from then on is recorded all the same.</summary>
+    [Test]
+    public void DeletedWhileTheRunningTerminalsFileIsInUse_ItsNewWordsAreTold()
+    {
+        TerminalHandover.Begin("claude", false);
+        _lab.InTerminal("old words");
+        string file = Files(HandoverHost.Current(Work.Terminal).Id + ".bin").Single();
+        _lab.Later();
+        using (Reading(file)) Assert.IsTrue(HandoverHost.DeleteRecord());
+        _lab.Later();
+        _lab.InTerminal("new words");
+        _lab.Recompile();
+        Assert.IsNotNull(HandoverHost.Current(Work.Terminal), "on record again");
+        _lab.InTerminal("newer words");
+        string text = Told("codex");
+        StringAssert.Contains("new words", text);
+        StringAssert.Contains("newer words", text);
+        StringAssert.DoesNotContain("old words", text);
+        Assert.IsTrue(File.Exists(file));
+    }
+
     [Test]
     public void ATerminalThatEndedBeforeNewChat_IsNotReadAgain()
     {

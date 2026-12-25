@@ -361,6 +361,132 @@ public class HandoverRulesTests
         Assert.AreEqual("", Told(chat));
     }
 
+    /// <summary>The second "no" reaches back to the first one, over something that was told in between.</summary>
+    [Test]
+    public void LeavingOutTwice_KeepsWaitingForWhatWasToldInBetween()
+    {
+        Say(Start("claude"), 8);
+        Work chat = Start("codex"), terminal = Start("claude", Work.Terminal);
+        HandoverRules.LeaveOut(chat, _line, At(8.5), HandoverRules.Plan(_works, _line, chat).Unfinished);
+        terminal.Running = true;
+        Say(terminal, 9);
+        Send(chat, 10);
+        Say(Start("antigravity"), 11);
+        HandoverRules.LeaveOut(chat, _line, At(12), HandoverRules.Plan(_works, _line, chat).Unfinished);
+        Assert.AreEqual("", Told(chat));
+        Say(Start("antigravity"), 13);
+        Send(chat, 14);
+        terminal.Turns[0].End = TurnEnd.Answered;
+        Assert.AreEqual("claude 9", Told(chat));
+        Send(chat, 15);
+        Assert.AreEqual("", Told(chat));
+    }
+
+    /// <summary>Another program has a file of the Terminal's AI for a moment, for example a backup. <see cref="Free"/> ends that.</summary>
+    /// <param name="words">The messages in that file; none for all.</param>
+    private void Use(Work terminal, params double[] words)
+    {
+        _inUse = terminal.Turns.Where(t => words.Length == 0 || words.Any(w => t.At == At(w))).ToList();
+        terminal.Until = terminal.Turns.Max(t => t.At);
+        terminal.Turns.RemoveAll(_inUse.Contains);
+        terminal.Gaps = true;
+        terminal.Unreadable = terminal.Turns.Count == 0;
+    }
+
+    private void Free(Work terminal)
+    {
+        terminal.Turns = terminal.Turns.Concat(_inUse).OrderBy(t => t.At).ToList();
+        terminal.Gaps = terminal.Unreadable = false;
+    }
+
+    private List<WorkTurn> _inUse;
+
+    [Test]
+    public void WordsThatCouldNotBeRead_AreToldOnceWhenTheyCan()
+    {
+        Work terminal = Start("claude", Work.Terminal), chat = Start("codex");
+        Say(terminal, 9);
+        Send(chat, 10);
+        Say(terminal, 11);
+        Use(terminal);
+        Assert.AreEqual("claude unreadable", Told(chat));
+        Send(chat, 12);
+        Assert.AreEqual("", Told(chat), "said once");
+        Send(chat, 13);
+        Free(terminal);
+        Assert.AreEqual("claude 11", Told(chat));
+        Send(chat, 14);
+        Assert.AreEqual("", Told(chat));
+    }
+
+    [Test]
+    public void OneOfItsFilesCouldNotBeRead_OnlyThoseWordsAreToldLater()
+    {
+        Work terminal = Start("claude", Work.Terminal), chat = Start("codex");
+        Say(terminal, 9, 9.5);
+        Use(terminal, 9.5);
+        Assert.AreEqual("claude 9", Told(chat));
+        Send(chat, 10);
+        Assert.AreEqual("", Told(chat), "still in use");
+        Free(terminal);
+        Assert.AreEqual("claude 9.5", Told(chat));
+        Send(chat, 11);
+        Assert.AreEqual("", Told(chat));
+        Assert.IsEmpty(chat.Unfinished);
+    }
+
+    [Test]
+    public void AFileInUse_KeepsWaitingForTheResult()
+    {
+        Work terminal = Start("claude", Work.Terminal), chat = Start("codex");
+        terminal.Running = true;
+        Say(terminal, 9);
+        Send(chat, 10);
+        Use(terminal);
+        Say(Start("antigravity"), 11);
+        Send(chat, 12);
+        Free(terminal);
+        Assert.AreEqual("", Told(chat), "not done yet");
+        terminal.Turns[0].End = TurnEnd.Answered;
+        Assert.AreEqual("claude 9", Told(chat));
+        Send(chat, 13);
+        Assert.AreEqual("", Told(chat));
+    }
+
+    /// <summary>The "no" holds for words that nobody could read then, and "Tell it after all" brings them too.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public void LeftOutWhileItsFileWasInUse_StaysLeftOut(bool toldBefore)
+    {
+        Work terminal = Start("claude", Work.Terminal), chat = Start("codex");
+        Say(terminal, 9);
+        Use(terminal);
+        if (toldBefore) Send(chat, 10);   // "could not be read"
+        HandoverRules.LeaveOut(chat, _line, At(11), HandoverRules.Plan(_works, _line, chat).Unfinished);
+        Free(terminal);
+        Assert.AreEqual("", Told(chat));
+        Assert.AreEqual("declined", MayRead(chat));
+        Assert.AreEqual("claude 9", Told(chat, true));
+        Say(terminal, 12);
+        Assert.AreEqual("claude 12", Told(chat));
+    }
+
+    [Test]
+    public void ToldAfterAllWhileItsFileWasInUse_TheWordsComeLater()
+    {
+        Work terminal = Start("claude", Work.Terminal), chat = Start("codex");
+        Say(terminal, 9);
+        HandoverRules.LeaveOut(chat, _line, At(10), HandoverRules.Plan(_works, _line, chat).Unfinished);
+        Use(terminal);
+        Send(chat, 11);
+        HandoverPlan plan = HandoverRules.Plan(_works, _line, chat, true);
+        HandoverRules.Accept(chat, At(12), true, plan.Unfinished);
+        Free(terminal);
+        Assert.AreEqual("claude 9", Told(chat));
+        _line = At(13);   // New chat
+        Assert.AreEqual("", Told(chat));
+    }
+
     [Test]
     public void LeftOutWhileTheAiWorksOnIt_StaysLeftOutWhenItIsDone()
     {
@@ -438,7 +564,10 @@ public class HandoverRulesTests
         Assert.AreEqual(At(14), HandoverRules.NextTime(At(14), At(12), _works));
     }
 
-    /// <summary>10,000 random days: after every message the AI knows all the work since New chat, and is never told a message twice.</summary>
+    /// <summary>
+    /// 10,000 random days: after every message the AI knows all the work since New chat, and is never told a message twice. In half of them
+    /// a file of the Terminal is in use at some messages: then its words come with a later one.
+    /// </summary>
     [Test]
     public void RandomDays_NothingIsMissedAndNothingIsToldTwice()
     {
@@ -470,11 +599,14 @@ public class HandoverRulesTests
                         Say(terminal, step);
                         break;
                     default:
-                        List<WorkTurn> told = HandoverRules.Plan(_works, _line, chat).Works.SelectMany(w => w.Turns).ToList();
-                        foreach (WorkTurn turn in told) Assert.IsTrue(known[chat].Add(turn), "told twice on day " + day);
-                        if (told.Count > 0) HandoverRules.Accept(chat, now, false);
+                        bool inUse = day % 2 == 1 && terminal != null && random.Next(3) == 0;
+                        if (inUse) Use(terminal, terminal.Turns.Where(t => random.Next(2) == 0).Select(t => (t.At - At(0)).TotalHours).ToArray());
+                        HandoverPlan plan = HandoverRules.Plan(_works, _line, chat);
+                        foreach (WorkTurn turn in plan.Works.SelectMany(w => w.Turns)) Assert.IsTrue(known[chat].Add(turn), "told twice on day " + day);
+                        if (plan.Waiting) HandoverRules.Accept(chat, now, false, plan.Unfinished);
                         foreach (Work other in _works.Where(w => w != chat))
                             foreach (WorkTurn turn in other.Turns.Where(t => t.At > _line)) Assert.IsTrue(known[chat].Contains(turn), "missed on day " + day);
+                        if (inUse) Free(terminal);
                         Say(chat, step);
                         break;
                 }

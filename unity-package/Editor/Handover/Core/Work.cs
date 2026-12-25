@@ -64,7 +64,7 @@ namespace AgenLink.Handover
         public DateTime Told;
         /// <summary>What the user left out: everything done elsewhere after the first and up to the second. The default values when nothing was left out.</summary>
         public DateTime LeftOutFrom, LeftOutTo;
-        /// <summary>Messages elsewhere that it was told while an AI still worked on them, see <see cref="HandoverRules.Unfinished"/>. They are told once more when they are done.</summary>
+        /// <summary>What it has to be told later although its time is past, see <see cref="HandoverRules.Unfinished"/>.</summary>
         public List<string> Unfinished = new List<string>();
         /// <summary>The text it was given last, for "See it". It is never written to a file.</summary>
         public string Given = "";
@@ -74,6 +74,8 @@ namespace AgenLink.Handover
         public List<string> Notes = new List<string>();
         /// <summary>Terminal: something was done there, but its words could not be read. <see cref="Until"/> says until when it ran.</summary>
         public bool Unreadable;
+        /// <summary>Terminal: a file that may hold words of it could not be read just now, so some or all may be missing.</summary>
+        public bool Gaps;
         public DateTime Until;
         /// <summary>Terminal: the program is still running and may change files.</summary>
         public bool Running;

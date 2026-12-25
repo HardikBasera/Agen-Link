@@ -122,6 +122,14 @@ namespace AgenLink.Handover
             return all || Write(LineName, new JObject { ["at"] = now.Ticks, ["gone"] = now.Ticks });
         }
 
+        /// <summary>Whether a work is kept. One whose file can't be read now is; one that was deleted while its file was in use isn't.</summary>
+        public bool Has(string id)
+        {
+            if (!File.Exists(Path.Combine(_folder, id + ".bin"))) return false;
+            Work work = Find(id);
+            return work == null || work.Started >= Gone();
+        }
+
         /// <summary>What began before this time was deleted; a file that was in use then goes when the works are loaded.</summary>
         private DateTime Gone()
         {

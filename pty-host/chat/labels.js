@@ -89,7 +89,7 @@ function describe(tool, input) {
     case 'Bash': case 'PowerShell': return { key: 'command', text: counted('Running', 'Ran', 'a command', 'commands') };
     case 'WebSearch': return { key: 'web', text: fixed('Searching the web', 'Searched the web') };
     case 'WebFetch': return { key: 'page', text: counted('Reading', 'Read', 'a web page', 'web pages') };
-    case 'TodoWrite': case 'TaskCreate': case 'TaskUpdate': case 'TaskList': case 'TaskGet':
+    case 'TodoWrite': case 'update_steps': case 'TaskCreate': case 'TaskUpdate': case 'TaskList': case 'TaskGet':
       return { key: 'plan', text: fixed('Planning the steps', 'Planned the steps') };
     case 'ToolSearch': return { key: 'tools', text: fixed('Getting its tools ready', 'Got its tools ready') };
     case 'Task': case 'Agent': return { key: 'helper', text: counted('Using', 'Used', 'a helper', 'helpers') };

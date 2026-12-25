@@ -319,6 +319,18 @@ test('Gemini: an odd path into its own settings folder is judged like any other 
   }
 });
 
+test('Gemini: a file that is not there yet is created, whatever it says about overwriting', () => {
+  const { read } = require('../chat/antigravity');
+  const kind = (file, more) => read({ kind: 'edit', name: 'write_file', rawInput: { Path: file, Content: 'x', ...more }, locations: [{ path: file }] })[1].changes[0].kind;
+  assert.equal(kind(path.join(cwd, 'Brand New.cs'), { Overwrite: true }), 'add', 'it says so for new files too');
+  assert.equal(kind(path.join(cwd, 'Brand New.cs')), 'add');
+  assert.equal(kind(__filename), 'update');
+});
+
+test('Gemini: its own list of steps gets plain words', () => {
+  assert.equal(labels.describe('update_steps', {}).text(1, true), 'Planned the steps');
+});
+
 test('a path starting with ~ is outside the project, even though no folder of that name exists', () => {
   const { inside } = require('../chat/policy');
   for (const p of ['~', '~/secret.txt', '~\\secret.txt', '~other/x']) assert.equal(inside(cwd, p), false, p);

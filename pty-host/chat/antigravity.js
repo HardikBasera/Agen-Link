@@ -38,7 +38,7 @@ function read(call) {
   if (call.kind === 'edit' || diffs.length) {
     const changes = diffs.length
       ? diffs.map((d) => ({ path: local(d.path), kind: d.oldText == null ? 'add' : 'update', diff: d.oldText == null ? d.newText || '' : [lines(d.oldText, '- '), lines(d.newText, '+ ')].filter(Boolean).join('\n') }))
-      : (at.length ? at : [a.Path].filter(Boolean)).map((p) => ({ path: p, kind: call.name === 'write_file' && !a.Overwrite && !fs.existsSync(p) ? 'add' : 'update', diff: a.Content || '' }));
+      : (at.length ? at : [a.Path].filter(Boolean)).map((p) => ({ path: p, kind: fs.existsSync(p) ? 'update' : 'add', diff: a.Content || '' }));
     return ['Patch', { changes }];
   }
   if (call.kind === 'read' && place) return ['Read', { file_path: place }];

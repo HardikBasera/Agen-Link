@@ -293,6 +293,14 @@ test('codex: our approval setting comes last, its sandbox follows the mode, and 
   assert.equal(c.state().turn.sandboxPolicy.type, 'dangerFullAccess');
   assert.equal(c.state().turn.approvalPolicy, 'untrusted');
 });
+// ChatGPT's own Terminal gives every message an id, and the handover tells Terminal and Chat apart by it (CodexSessions.cs).
+test('codex: a message from the chat carries no id of its own', async () => {
+  const c = await chat('codex');
+  c.s.handle({ t: 'send', text: 'hi', handover: { from: 'Claude', text: HAND } }); await c.ended();
+  assert.deepEqual(Object.keys(c.state().turn).filter((k) => /id$/i.test(k)), ['threadId']);
+  assert.doesNotMatch(JSON.stringify([c.state().turn, c.state().injected]), /client_?id|message_?id/i);
+});
+
 test('codex: approve for me lets commands that only look go ahead', async () => {
   const c = await chat('codex', { mode: 'auto' });
   c.say('look'); await c.ended();

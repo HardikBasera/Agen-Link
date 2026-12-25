@@ -466,15 +466,35 @@ public class ClaudeSessionsTests
     }
 
     [Test]
-    public void LongTexts_AreCut()
+    public void LongTexts_KeepTheirStartAndEnd()
     {
         Talk talk = Start();
-        talk.Ask(_lab.At(1), string.Concat(Enumerable.Repeat("a few words\n", 5000)));   // one line of this length would be left out as a whole
-        talk.Say(_lab.At(1), string.Concat(Enumerable.Repeat("some more words\n", 5000)));
+        talk.Ask(_lab.At(1), "the log\n" + string.Concat(Enumerable.Repeat("a few words\n", 1000)) + "whats wrong??");
+        talk.Say(_lab.At(1), "my plan\n" + string.Concat(Enumerable.Repeat("some more words\n", 1000)) + "Shall I start?");
         Save(talk);
         WorkTurn turn = _lab.Works("claude", _project, _lab.At(0), _lab.At(60)).Single().Turns.Single();
-        Assert.AreEqual(HandoverStore.MaxAsked, turn.Asked.Length);
-        Assert.AreEqual(HandoverStore.MaxSaid, turn.Said.Length);
+        Assert.That(turn.Asked.Length, Is.InRange(HandoverStore.MaxAsked - 100, HandoverStore.MaxAsked));
+        Assert.That(turn.Said.Length, Is.InRange(HandoverStore.MaxSaid - 100, HandoverStore.MaxSaid));
+        Assert.IsTrue(turn.Asked.StartsWith("the log\na few") && turn.Asked.EndsWith("words\nwhats wrong??"), turn.Asked.Substring(turn.Asked.Length - 40));
+        Assert.IsTrue(turn.Said.StartsWith("my plan\nsome") && turn.Said.EndsWith("words\nShall I start?"), turn.Said.Substring(turn.Said.Length - 40));
+    }
+
+    /// <summary>What it had found out stands in the words before the last ones, and nobody summed it up. A code block that never ends hides only its own text.</summary>
+    [Test]
+    public void AReplyWithoutAnEnd_KeepsAllItsWords()
+    {
+        Talk talk = Start();
+        talk.Ask(_lab.At(1), "the first door does not open anymore");
+        talk.Say(_lab.At(1), "Let me look.", "tool_use");
+        talk.Say(_lab.At(1), "It opens again.");
+        talk.Ask(_lab.At(2), "and the second key?");
+        talk.Say(_lab.At(2), "Found it: KeyRing stores the keys by display name.\n```csharp\nkeys.Add(name);", "tool_use");
+        talk.Edit(_lab.At(2), "Edit", Path.Combine(_project, "Assets", "KeyRing.cs"));
+        talk.Say(_lab.At(2), "Now the console.", "tool_use");
+        Save(talk);
+        List<WorkTurn> turns = _lab.Works("claude", _project, _lab.At(0), _lab.At(60)).Single().Turns;
+        Assert.AreEqual("It opens again. | Found it: KeyRing stores the keys by display name. Now the console.", string.Join(" | ", turns.Select(t => string.Join(" ", t.Said.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries)))));
+        Assert.AreEqual("Assets/KeyRing.cs", turns[1].Changes.Single().Name);
     }
 
     [Test]

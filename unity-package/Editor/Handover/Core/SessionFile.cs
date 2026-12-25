@@ -16,7 +16,6 @@ namespace AgenLink.Handover
     internal abstract class SessionFile
     {
         private static readonly Regex CodeBlock = new Regex(@"^[ \t]*(```|~~~).*?(^[ \t]*\1[ \t]*\r?$|\z)", RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.CultureInvariant);
-        private static readonly Regex EmptyLines = new Regex(@"(\r?\n[ \t]*){3,}", RegexOptions.CultureInvariant);
 
         public readonly string Ai, Id, Source;
         /// <summary>Only what stands before this byte counts.</summary>
@@ -30,7 +29,8 @@ namespace AgenLink.Handover
         private string _project;
         private DateTime _from, _to, _saidAt;
         private WorkTurn _turn = new WorkTurn();   // what the AI did for a message that is not reached yet
-        private string _said, _answer;
+        private List<string> _said = new List<string>();   // the last words first
+        private string _answer;
         private bool _ended, _done;
 
         protected SessionFile(string ai, string id, string source)
@@ -63,7 +63,7 @@ namespace AgenLink.Handover
                     }
                     if (_done) break;
                 }
-                Unclear = Turns.Count == 0 && _said != null && _saidAt >= from && _saidAt <= to;
+                Unclear = Turns.Count == 0 && _said.Count > 0 && _saidAt >= from && _saidAt <= to;
             }
             catch (Exception)
             {
@@ -78,14 +78,14 @@ namespace AgenLink.Handover
         protected void Message(DateTime at, string text)
         {
             WorkTurn turn = _turn;
-            string said = _said;
+            List<string> said = _said;
             Drop();
             _done = at < _from;
             if (_done || at > _to) return;
             turn.Asked = Clean(text, HandoverStore.MaxAsked);
             if (turn.Asked.Length == 0) return;   // or it was only a text of ours
             turn.At = at;
-            turn.Said = Clean(CodeBlock.Replace(AiSessions.WithoutOurs(said ?? ""), ""), HandoverStore.MaxSaid);
+            turn.Said = Clean(string.Join("\n", said.AsEnumerable().Reverse().Select(t => CodeBlock.Replace(AiSessions.WithoutOurs(t), ""))), HandoverStore.MaxSaid);
             Turns.Add(turn);
         }
 
@@ -93,18 +93,18 @@ namespace AgenLink.Handover
         protected void Drop()
         {
             _turn = new WorkTurn();
-            _said = null;
+            _said = new List<string>();
             _ended = false;
         }
 
-        /// <summary>Words of the AI. The last ones count.</summary>
+        /// <summary>Words of the AI. When it answered, the last ones count; else all of them, because nobody summed them up.</summary>
         /// <param name="answer">Its id, when one answer can lie in several records.</param>
         protected void Said(DateTime at, string text, string answer = null)
         {
-            if (string.IsNullOrWhiteSpace(text) || (_said != null && (answer == null || answer != _answer || _said.Length > SecretScrubber.MaxLength))) return;
-            _saidAt = at;
+            if (string.IsNullOrWhiteSpace(text) || (_said.Count > 0 && _turn.End == TurnEnd.Answered && (answer == null || answer != _answer))) return;
+            if (_said.Count == 0) _saidAt = at;
             _answer = answer;
-            _said = _said == null ? text : text + "\n" + _said;
+            _said.Add(text);
         }
 
         /// <summary>How it ended. The last sign counts, also when it says nothing.</summary>
@@ -164,13 +164,6 @@ namespace AgenLink.Handover
 
         protected static DateTime FromSeconds(long seconds) => DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime;
 
-        private static string Clean(string text, int most) =>
-            Cut(EmptyLines.Replace(AiSessions.WithoutSecrets(text.Trim()), "\n\n").Trim(), most);   // more is never shown
-
-        private static string Cut(string text, int most)
-        {
-            if (text.Length <= most) return text;
-            return text.Substring(0, char.IsHighSurrogate(text[most - 4]) ? most - 4 : most - 3) + "...";
-        }
+        private static string Clean(string text, int most) => HandoverText.Shorten(AiSessions.WithoutSecrets(text.Trim()).Trim(), most);   // more is never shown
     }
 }

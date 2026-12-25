@@ -257,7 +257,7 @@ namespace AgenLink.Handover
                 ["outFrom"] = work.LeftOutFrom.Ticks, ["outTo"] = work.LeftOutTo.Ticks, ["given"] = work.Given, ["notes"] = new JArray(work.Notes),
                 ["turns"] = new JArray(turns.Select(t => new JObject
                 {
-                    ["at"] = t.At.Ticks, ["key"] = t.Key, ["asked"] = HandoverText.Start(t.Asked ?? "", MaxAsked), ["said"] = HandoverText.Start(t.Said ?? "", MaxSaid), ["end"] = t.End.ToString(), ["note"] = t.EndNote, ["undone"] = t.Undone,
+                    ["at"] = t.At.Ticks, ["key"] = t.Key, ["asked"] = HandoverText.Shorten(t.Asked ?? "", MaxAsked), ["said"] = HandoverText.Shorten(t.Said ?? "", MaxSaid), ["end"] = t.End.ToString(), ["note"] = t.EndNote, ["undone"] = t.Undone,
                     ["refused"] = new JArray(t.Refused), ["failed"] = new JArray(t.Failed), ["open"] = new JArray(t.Open),
                     ["changes"] = new JArray(t.Changes.Take(MaxChanges).Select(c => new JObject
                     {

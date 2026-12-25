@@ -421,6 +421,26 @@ public class ClaudeSessionsTests
         Assert.AreEqual("", _lab.Works("claude", _project, _lab.At(0), _lab.At(60)).Single().Turns.Single().Said);
     }
 
+    /// <summary>Cut first, a key at the end would lose its second half, and half a key doesn't look like one.</summary>
+    [Test]
+    public void LongTexts_AreCleanedBeforeTheyAreCut()
+    {
+        Func<string, string> secrets = AiSessions.WithoutSecrets;
+        string code = new string('x', AgenLink.UserMemory.SecretScrubber.MaxLength - 6);
+        AiSessions.WithoutSecrets = t => t.Replace("SECRET", "[removed]").Replace(code, "");
+        try
+        {
+            Talk talk = Start();
+            talk.Ask(_lab.At(1), code + " SECRET and more");
+            Save(talk);
+            Assert.AreEqual("[removed] and more", _lab.Works("claude", _project, _lab.At(0), _lab.At(60)).Single().Turns.Single().Asked);
+        }
+        finally
+        {
+            AiSessions.WithoutSecrets = secrets;
+        }
+    }
+
     [Test]
     public void EveryTextIsCleaned_OursFirst()
     {
@@ -449,8 +469,8 @@ public class ClaudeSessionsTests
     public void LongTexts_AreCut()
     {
         Talk talk = Start();
-        talk.Ask(_lab.At(1), new string('a', 50000));
-        talk.Say(_lab.At(1), new string('b', 50000));
+        talk.Ask(_lab.At(1), string.Concat(Enumerable.Repeat("a few words\n", 5000)));   // one line of this length would be left out as a whole
+        talk.Say(_lab.At(1), string.Concat(Enumerable.Repeat("some more words\n", 5000)));
         Save(talk);
         WorkTurn turn = _lab.Works("claude", _project, _lab.At(0), _lab.At(60)).Single().Turns.Single();
         Assert.AreEqual(HandoverStore.MaxAsked, turn.Asked.Length);

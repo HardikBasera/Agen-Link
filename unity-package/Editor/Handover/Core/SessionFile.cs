@@ -165,7 +165,7 @@ namespace AgenLink.Handover
         protected static DateTime FromSeconds(long seconds) => DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime;
 
         private static string Clean(string text, int most) =>
-            Cut(EmptyLines.Replace(AiSessions.WithoutSecrets(Cut(text.Trim(), SecretScrubber.MaxLength)), "\n\n").Trim(), most);   // more is never shown
+            Cut(EmptyLines.Replace(AiSessions.WithoutSecrets(text.Trim()), "\n\n").Trim(), most);   // more is never shown
 
         private static string Cut(string text, int most)
         {

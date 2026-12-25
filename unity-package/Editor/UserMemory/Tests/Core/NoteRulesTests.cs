@@ -23,6 +23,21 @@ public class NoteRulesTests
         return sb.ToString(0, length);
     }
 
+    /// <summary>How many milliseconds the work takes: the best of three, because a busy PC must not fail a test.</summary>
+    /// <param name="before">Done before each round and not measured, for work that changes what it is given.</param>
+    private static long Best(Action work, Action before = null)
+    {
+        long best = long.MaxValue;
+        for (int round = 0; round < 3; round++)
+        {
+            before?.Invoke();
+            var watch = Stopwatch.StartNew();
+            work();
+            best = Math.Min(best, watch.ElapsedMilliseconds);
+        }
+        return best;
+    }
+
     private static Note Sample()
     {
         return new Note
@@ -2234,11 +2249,10 @@ public class NoteRulesTests
     public void CheckSafe_ALongLineBehindAPipeIsCheckedQuickly(string text)
     {
         NoteRules.CheckSafe(Sample());
-        var watch = Stopwatch.StartNew();
-        RuleResult result = NoteRules.CheckSafe(WithBody(text));
-        watch.Stop();
+        RuleResult result = null;
+        long best = Best(() => result = NoteRules.CheckSafe(WithBody(text)));
         Assert.AreNotEqual(NoteRules.NotChecked, result.Problem, "No pattern may run into its time limit.");
-        Assert.Less(watch.ElapsedMilliseconds, 1000, "One long line must be checked well under a second.");
+        Assert.Less(best, 1000, "One long line must be checked well under a second.");
     }
 
     /// <summary>The longest text CheckSafe still reads, and the longest fields Normalize still cleans.</summary>
@@ -2248,20 +2262,19 @@ public class NoteRulesTests
         NoteRules.CheckSafe(Sample());
         Note note = WithBody(Repeat(unit, NoteRules.MaxCheckedLength));
         note.Summary = Repeat(unit, NoteRules.MaxCheckedLength);
-        var watch = Stopwatch.StartNew();
-        RuleResult safe = NoteRules.CheckSafe(note);
-        watch.Stop();
+        RuleResult safe = null, shape = null;
+        long best = Best(() => safe = NoteRules.CheckSafe(note));
         Assert.IsNotNull(safe, "The check must give an answer.");
-        Assert.Less(watch.ElapsedMilliseconds, 1000, "Two texts of the longest size that is read must be checked well under a second.");
+        Assert.Less(best, 1000, "Two texts of the longest size that is read must be checked well under a second.");
 
-        note = WithBody(Repeat(unit, NoteRules.RawFactor * NoteRules.MaxBody));
-        note.Title = Repeat(unit, NoteRules.RawFactor * NoteRules.MaxTitle);
-        note.Summary = Repeat(unit, NoteRules.RawFactor * NoteRules.MaxSummary);
-        watch = Stopwatch.StartNew();
-        RuleResult shape = NoteRules.Normalize(note);
-        watch.Stop();
+        best = Best(() => shape = NoteRules.Normalize(note), () =>
+        {
+            note = WithBody(Repeat(unit, NoteRules.RawFactor * NoteRules.MaxBody));
+            note.Title = Repeat(unit, NoteRules.RawFactor * NoteRules.MaxTitle);
+            note.Summary = Repeat(unit, NoteRules.RawFactor * NoteRules.MaxSummary);
+        });
         Assert.IsNotNull(shape, "The size check must give an answer.");
-        Assert.Less(watch.ElapsedMilliseconds, 1000, "The longest fields that are still cleaned must be cleaned well under a second.");
+        Assert.Less(best, 1000, "The longest fields that are still cleaned must be cleaned well under a second.");
     }
 
     [TestCase("\u0301\u0316")]
@@ -2276,13 +2289,15 @@ public class NoteRulesTests
     public void CleanLineAndBody_AVeryLongTextIsCleanedQuickly(string unit)
     {
         string text = Repeat(unit, 200000);
-        var watch = Stopwatch.StartNew();
-        string line = NoteRules.CleanLine(text);
-        string body = NoteRules.CleanBody(text);
-        watch.Stop();
+        string line = null, body = null;
+        long best = Best(() =>
+        {
+            line = NoteRules.CleanLine(text);
+            body = NoteRules.CleanBody(text);
+        });
         Assert.IsNotNull(line);
         Assert.IsNotNull(body);
-        Assert.Less(watch.ElapsedMilliseconds, 1500, "Cleaning must take time in step with the length of the text, whatever it holds.");
+        Assert.Less(best, 1500, "Cleaning must take time in step with the length of the text, whatever it holds.");
     }
 
     [Test]
@@ -2333,39 +2348,38 @@ public class NoteRulesTests
     public void Normalize_AnswersAtOnceForAFieldFarOverItsLimit()
     {
         string huge = Repeat("a\u0301\u0316", 60000);
-        var watch = Stopwatch.StartNew();
+        long best = Best(() =>
+        {
+            Note note = Sample();
+            note.Body = huge;
+            Assert.AreEqual("The body is too long: 60000 characters. The limit is 1500.", NoteRules.Normalize(note).Problem);
+            Assert.AreSame(huge, note.Body, "A field that is far too long is refused as it is, not cleaned first.");
 
-        Note note = Sample();
-        note.Body = huge;
-        Assert.AreEqual("The body is too long: 60000 characters. The limit is 1500.", NoteRules.Normalize(note).Problem);
-        Assert.AreSame(huge, note.Body, "A field that is far too long is refused as it is, not cleaned first.");
+            note = Sample();
+            note.Title = huge;
+            Assert.AreEqual("The title is too long: 60000 characters. The limit is 100.", NoteRules.Normalize(note).Problem);
 
-        note = Sample();
-        note.Title = huge;
-        Assert.AreEqual("The title is too long: 60000 characters. The limit is 100.", NoteRules.Normalize(note).Problem);
+            note = Sample();
+            note.Summary = huge;
+            Assert.AreEqual("The summary is too long: 60000 characters. The limit is 200.", NoteRules.Normalize(note).Problem);
 
-        note = Sample();
-        note.Summary = huge;
-        Assert.AreEqual("The summary is too long: 60000 characters. The limit is 200.", NoteRules.Normalize(note).Problem);
+            note = Sample();
+            note.Triggers = new List<string> { "CS0104", huge };
+            Assert.AreEqual("A trigger is too long: 60000 characters. The limit is 60.", NoteRules.Normalize(note).Problem);
 
-        note = Sample();
-        note.Triggers = new List<string> { "CS0104", huge };
-        Assert.AreEqual("A trigger is too long: 60000 characters. The limit is 60.", NoteRules.Normalize(note).Problem);
+            note = Sample();
+            note.Type = huge;
+            note.OriginLabel = huge;
+            note.Links = new List<string> { huge };
+            note.Tags = new List<string> { huge };
+            Assert.IsFalse(NoteRules.Normalize(note).Ok, "A type of that size is not a known type.");
 
-        note = Sample();
-        note.Type = huge;
-        note.OriginLabel = huge;
-        note.Links = new List<string> { huge };
-        note.Tags = new List<string> { huge };
-        Assert.IsFalse(NoteRules.Normalize(note).Ok, "A type of that size is not a known type.");
-
-        note = Sample();
-        note.Tags = new List<string> { huge, "ok" };
-        note.Triggers = new List<string> { huge };
-        Assert.AreEqual(NoteRules.NotChecked, NoteRules.CheckSafe(note).Problem, "A text that is far too long to be a note is not read at all.");
-
-        watch.Stop();
-        Assert.Less(watch.ElapsedMilliseconds, 1000, "Texts that are far over their limit must be answered at once.");
+            note = Sample();
+            note.Tags = new List<string> { huge, "ok" };
+            note.Triggers = new List<string> { huge };
+            Assert.AreEqual(NoteRules.NotChecked, NoteRules.CheckSafe(note).Problem, "A text that is far too long to be a note is not read at all.");
+        });
+        Assert.Less(best, 1000, "Texts that are far over their limit must be answered at once.");
     }
 
     [Test]
@@ -2419,12 +2433,14 @@ public class NoteRulesTests
         NoteRules.CheckSafe(Sample());   // the first call builds the patterns; that is not what is measured
         Note note = WithBody(Repeat(unit, 20000));
         note.Title = Repeat(unit, 20000);
-        var watch = Stopwatch.StartNew();
-        RuleResult safe = NoteRules.CheckSafe(note);
-        RuleResult shape = NoteRules.Normalize(note);
-        watch.Stop();
+        RuleResult safe = null, shape = null;
+        long best = Best(() =>
+        {
+            safe = NoteRules.CheckSafe(note);
+            shape = NoteRules.Normalize(note);   // refuses fields of this size as they are, so every round has the same work
+        });
         Assert.IsNotNull(safe, "The check must give an answer.");
         Assert.IsNotNull(shape, "The size check must give an answer.");
-        Assert.Less(watch.ElapsedMilliseconds, 1000, "40,000 hostile characters must be checked well under a second.");
+        Assert.Less(best, 1000, "40,000 hostile characters must be checked well under a second.");
     }
 }

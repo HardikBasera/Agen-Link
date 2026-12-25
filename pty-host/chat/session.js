@@ -36,7 +36,9 @@ const number = (version) => ((/(\d+)\.(\d+)\.(\d+)/.exec(version || '') || []).s
 /** What an error says first. A refusal is no error; its card already says so. */
 function firstLine(text) {
   const line = String(text || '').replace(/<\/?tool_use_error>/g, '').split('\n').map((l) => l.trim()).find(Boolean) || '';
-  return /^(the user did not allow|user rejected|user denied|permission check failed)/i.test(line) ? '' : line.slice(0, 200);
+  if (/^(the user did not allow|user rejected|user denied|permission check failed)/i.test(line)) return '';
+  // Cut between two words: Unity takes passwords out of it later, and half a password doesn't look like one.
+  return line.length > 200 ? line.slice(0, 201).replace(/\S*$/, '').trim() : line;
 }
 /** The steps of a plan that are not done yet. */
 const left = (steps, key) => (Array.isArray(steps) ? steps : []).filter((s) => s && s.status !== 'completed' && s[key]).map((s) => String(s[key]));

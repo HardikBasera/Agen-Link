@@ -176,6 +176,7 @@ public class MemoryCommandsTests
     [TestCase("memory_remember", ExpectedResult = true)]
     [TestCase("memory_hints", ExpectedResult = true)]
     [TestCase("memory_pinned", ExpectedResult = true)]
+    [TestCase("memory_guard", ExpectedResult = true)]
     [TestCase("memory_search", ExpectedResult = false)]
     [TestCase("memory_append", ExpectedResult = false)]
     [TestCase("MEMORY_RECALL", ExpectedResult = false)]
@@ -183,7 +184,7 @@ public class MemoryCommandsTests
     [TestCase("ping", ExpectedResult = false)]
     [TestCase("", ExpectedResult = false)]
     [TestCase(null, ExpectedResult = false)]
-    public bool IsMemoryCommand_KnowsItsFourCommands(string command)
+    public bool IsMemoryCommand_KnowsItsFiveCommands(string command)
     {
         return MemoryCommands.IsMemoryCommand(command);
     }
@@ -210,7 +211,7 @@ public class MemoryCommandsTests
         };
         foreach (JToken token in wrong)
         {
-            foreach (string command in new[] { "memory_recall", "memory_remember", "memory_hints", "memory_pinned" })
+            foreach (string command in new[] { "memory_recall", "memory_remember", "memory_hints", "memory_pinned", "memory_guard" })
             {
                 string response = Handle(LineWith(command, "token", token));
                 Assert.AreEqual("{\"id\":\"r1\",\"ok\":false,\"error\":\"This request may not use the memory.\"}", response, "token " + token.ToString(Formatting.None));
@@ -489,6 +490,58 @@ public class MemoryCommandsTests
         CollectionAssert.AreEqual(new[] { "rules", "ids" }, Names(data));
         CollectionAssert.AreEqual(new[] { "[" + rule.Id + "] Never save the scene without asking: Not after a test either." }, Strings(data["rules"]));
         CollectionAssert.AreEqual(new[] { rule.Id }, Strings(data["ids"]));
+    }
+
+    // ---- is a text for the project notes a copy? -----------------------------------------------------------------------
+
+    private bool IsCopy(string text) { return (bool)Data("memory_guard", new JObject { ["text"] = text })["copy"]; }
+
+    [Test]
+    public void Handle_GuardSaysWhetherATextHoldsWordsOfANoteThatWasLookedUp()
+    {
+        const string copy = "Team rule: two namespaces define Debug, so WRITE UnityEngine.Debug or add an alias.\nlogging";
+        Note note = SeedCs0104();
+        Seed(NoteTypes.Technique, "Pool the enemies of a wave", "", "Warm the pool before the first wave starts, never while the player fights.");
+        Assert.IsFalse(IsCopy(copy), "nobody looked the note up");
+
+        Data("memory_recall", new JObject { ["ids"] = new JArray(note.Id), ["session"] = "the first AI" });
+        Assert.IsFalse(IsCopy(copy), "ten words, but never eight of the note in a row");
+        Assert.AreEqual("{\"id\":\"r1\",\"ok\":true,\"data\":{\"copy\":true}}",
+            Handle(Line("memory_guard", new JObject { ["text"] = copy.Replace("so ", "") })), "yes, and never a word of the note");
+
+        Assert.IsFalse(IsCopy("CombatLog.cs imports System.Diagnostics for its Stopwatch, so every log call there is written in full."), "the project's own words");
+        Assert.IsFalse(IsCopy("Warm the pool before the first wave starts, never while the player fights."), "a note that nobody looked up");
+        Assert.AreEqual("{\"id\":\"r1\",\"ok\":true,\"data\":{\"copy\":false}}", Handle(Line("memory_guard")), "no text");
+        Assert.AreEqual("{\"id\":\"r1\",\"ok\":true,\"data\":{\"copy\":false}}", Handle(Line("memory_guard", new JObject { ["text"] = 5 })), "not a text");
+    }
+
+    [Test]
+    public void Handle_GuardKnowsWhatOtherSessionsLookedUp()
+    {
+        Note first = Seed(NoteTypes.Technique, "Pool the enemies of a wave", "Warm the pool before the first wave starts and never while the player fights");
+        Seed(NoteTypes.Technique, "Pool the bullets of a wave", "Sixty four bullets were enough");
+        Note rule = Seed(NoteTypes.Style, "Braces around every body, also one line", "");
+        Data("memory_recall", new JObject { ["query"] = "pool wave", ["session"] = "the first AI" });
+        int uses = _store.Usage(rule.Id).Uses;
+        const string card = "We warm the pool before the first wave starts and never while the player fights.";
+        const string wholeRule = "Agreed: braces around every body, also one line!";
+        Assert.IsTrue(IsCopy(card), "its card was shown");
+        Assert.IsTrue(IsCopy(wholeRule), "a short note that was told beside it, as a whole");
+
+        // Unity loads the scripts again: a new service gets the ids back.
+        var after = new MemoryService(_store, () => _context, () => _now);
+        after.RestoreRecalledIds(_service.RecalledIds);
+        _service = after;
+        Assert.IsTrue(IsCopy(card), "after a script reload");
+        _context.Mode = "use";
+        Assert.IsTrue(IsCopy(card), "in a project that only reads the memory");
+        _context.Mode = "off";
+        Assert.IsTrue(IsCopy(card), "an AI still has the words when the memory was switched off since");
+
+        _store.Delete(first.Id, "test");
+        Assert.IsFalse(IsCopy(card), "a deleted note is no private note any more");
+        Assert.IsTrue(IsCopy(wholeRule), "the others are still compared: " + rule.Id);
+        Assert.AreEqual(uses, _store.Usage(rule.Id).Uses, "a check is no use of the note");
     }
 
     // ---- lines that are not as they should be -------------------------------------------------------------------------

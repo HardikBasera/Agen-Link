@@ -228,6 +228,26 @@ namespace AgenLink.UserMemory
                 }
         }
 
+        /// <summary>
+        /// True when the text holds a copy of a note an AI was given words of, whichever AI that was: the rule of the check
+        /// before a commit, for a text that is to become a project note. The switches are not asked, for the same reason as
+        /// there: an AI still has the words of a note after the memory was switched off. A note that cannot be read now is
+        /// not compared. The text is not kept.
+        /// </summary>
+        public bool HoldsCopy(string text)
+        {
+            var notes = new List<KeyValuePair<string, string>>();
+            foreach (string id in RecalledIds)
+            {
+                Note note;
+                try { note = _store.Read(id); }
+                catch (Exception) { continue; }
+                if (note == null) continue; // deleted since
+                foreach (string words in LeakCheck.TextsOf(note)) notes.Add(new KeyValuePair<string, string>(id, words));
+            }
+            return LeakCheck.FindInText(text, notes);
+        }
+
         // ---- sessions -------------------------------------------------------------------------------------------------
 
         /// <summary>

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using AgenLink.Handover;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 
@@ -32,6 +33,10 @@ namespace AgenLink.Chat
         private static string Undone { get => SessionState.GetString("AgenLink.Undo.Done", ""); set => SessionState.SetString("AgenLink.Undo.Done", value); }
         private static bool Untold { get => SessionState.GetBool("AgenLink.Undo.Untold", false); set => SessionState.SetBool("AgenLink.Undo.Untold", value); }
 
+        // While Redo can bring back what was undone last: that reply, as "<conversation> <turn>", and how many steps were undone after it.
+        private static string Last { get => SessionState.GetString("AgenLink.Undo.Last", ""); set => SessionState.SetString("AgenLink.Undo.Last", value); }
+        private static int After { get => SessionState.GetInt("AgenLink.Undo.After", 0); set => SessionState.SetInt("AgenLink.Undo.After", value); }
+
         /// <summary>Why undo is off for the latest reply, in words for the user. Empty while it is available.</summary>
         public static string Blocked { get => SessionState.GetString("AgenLink.Undo.Blocked", ""); private set => SessionState.SetString("AgenLink.Undo.Blocked", value); }
 
@@ -39,6 +44,9 @@ namespace AgenLink.Chat
         {
             ObjectChangeEvents.changesPublished += OnChanges;
             Undo.undoRedoPerformed += () => Block("You've used Undo or Redo since this reply. Carry on with Ctrl+Z.");
+#if UNITY_2022_2_OR_NEWER
+            Undo.undoRedoEvent += (in UndoRedoInfo step) => Stepped(step.isRedo);
+#endif
             Undo.postprocessModifications += OnModified;
             EditorSceneManager.sceneOpened += (s, m) => Block("A different scene was opened after this reply.");
             EditorSceneManager.newSceneCreated += (s, a, b) => Block("A different scene was opened after this reply.");
@@ -125,6 +133,28 @@ namespace AgenLink.Chat
             Undo.PerformUndo();
             Undone += (Undone.Length > 0 ? "," : "") + turn;
             Untold = true;
+            Last = HandoverHost.Current(Work.Chat)?.Id + " " + turn;
+            After = 0;
+            Changed?.Invoke();
+        }
+
+        /// <summary>
+        /// A step back or forward in Unity's history. Redo goes over the undone steps in turn, so it brings the reply's changes back when
+        /// none is left that was undone after them. Any new change in between leaves nothing to redo.
+        /// </summary>
+        private static void Stepped(bool redo)
+        {
+            if (Last.Length == 0) return;
+            if (!redo) { After++; return; }
+            if (After > 0) { After--; return; }
+            string[] last = Last.Split(' ');
+            Last = "";
+            ChatRecord.Redone(last[0], last[1]);
+            if (HandoverHost.Current(Work.Chat)?.Id == last[0])   // else another chat is on screen, with undone replies of its own
+            {
+                Undone = string.Join(",", Undone.Split(',').Where(t => t != last[1]));
+                Untold = false;
+            }
             Changed?.Invoke();
         }
 

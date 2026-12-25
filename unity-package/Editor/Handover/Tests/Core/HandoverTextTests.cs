@@ -25,6 +25,21 @@ public class HandoverTextTests
 
     private static string Page(int page, params Work[] works) => HandoverText.Page(works, page, NameOf, Now, Zone);
 
+    /// <summary>Where Unity doesn't tell about Redo, "undid" is only said when nothing that the reply created is in the scene.</summary>
+    [TestCase(true, "", true)]
+    [TestCase(false, "", false)]
+    [TestCase(false, "not in the open scene now", true)]
+    public void AnUndoneReply_IsOnlyToldAsUndone_WhenItIsSure(bool redoIsTold, string door, bool undone)
+    {
+        WorkTurn turn = Turn(1, "make a door");
+        turn.Undone = true;
+        turn.Changes.Add(new WorkChange { Verb = "created", Name = "Door", InScene = true });
+        turn.Changes.Add(new WorkChange { Name = "Wall", InScene = true });
+        string text = Build("codex", new LiveState { RedoIsTold = redoIsTold, Since = (w, c) => c.Name == "Door" ? door : "" }, Made("claude", Work.Chat, turn));
+        StringAssert.Contains(undone ? "\"Door\" in the scene (created, the user undid this)" : "\"Door\" in the scene (created)", text);
+        StringAssert.Contains(undone ? "\"Wall\" in the scene (changed, the user undid this)" : "\"Wall\" in the scene (changed)", text, "it was one step");
+    }
+
     [Test]
     public void OneChat_WordForWord()
     {

@@ -723,11 +723,22 @@ namespace AgenLink.Handover.Tests
         {
             ChatUndo.Changed = _undoChanged;
             ChatUndo.Clear();
+            Make("ChatRecordMine");   // a new step, so that Ctrl+Y brings nothing of the test back
+            foreach (string name in new[] { "ChatRecordMine", "ChatRecordDoor" })
+                for (UnityEngine.GameObject o; (o = UnityEngine.GameObject.Find(name)) != null;) { Undo.ClearUndo(o); UnityEngine.Object.DestroyImmediate(o); }
         }
 
-        /// <summary>Claude makes a door, and the user clicks "Undo scene changes". Wired as the Chat's view does it.</summary>
+        private static void Make(string name)
+        {
+            Undo.IncrementCurrentGroup();
+            Undo.RegisterCreatedObjectUndo(new UnityEngine.GameObject(name), name);
+        }
+
+        /// <summary>The user makes two objects, Claude makes a door, and the user clicks "Undo scene changes". Wired as the Chat's view does it.</summary>
         private void MakeADoor_AndUndoIt()
         {
+            Make("ChatRecordMine");
+            Make("ChatRecordMine");
             ChatUndo.Changed = () => _record.UndoChanged();
             _model.Reset = () => { ChatView.KeepOrClearUndo(_model); _record.Opened(); };
             Snapshot("claude");
@@ -735,7 +746,7 @@ namespace AgenLink.Handover.Tests
             Item(User("i1", "make a door"));
             ChatUndo.Begin("i1");
             ChatUndo.OnCommand("create_gameobject", "");
-            Undo.RegisterCreatedObjectUndo(new UnityEngine.GameObject("ChatRecordDoor"), "door");
+            Make("ChatRecordDoor");
             Item("{'id':'i2','kind':'changes','turn':'i1','objects':[{'verb':'Added','name':'ChatRecordDoor'}],'files':[]}");
             ChatUndo.End();
             Item(End("i3", "i1"));
@@ -762,6 +773,49 @@ namespace AgenLink.Handover.Tests
             Assert.IsTrue(ChatUndo.WasUndone("i1"));
             Assert.AreEqual("", ChatUndo.TakeNews(), "not twice");
         }
+
+#if UNITY_2022_2_OR_NEWER
+        /// <summary>The card says "Ctrl+Y brings them back". What the user undid after it comes back first.</summary>
+        [TestCase(0)]
+        [TestCase(2)]
+        public void Redo_BringsTheChangesBack_AndNobodyIsToldThatTheyWereUndone(int more)
+        {
+            MakeADoor_AndUndoIt();
+            for (int i = 0; i < more; i++) Undo.PerformUndo();
+            for (int i = 0; i < more; i++) Undo.PerformRedo();
+            Assert.IsTrue(ChatUndo.WasUndone("i1") && Chat.Turns.Single().Undone, "only the user's own steps came back");
+            Undo.PerformRedo();
+            Assert.IsFalse(ChatUndo.WasUndone("i1"));
+            Assert.AreEqual("", ChatUndo.TakeNews());
+            Switch("codex");
+            StringAssert.Contains("ChatRecordDoor", _record.Message.Text);
+            StringAssert.DoesNotContain("undid", _record.Message.Text);
+        }
+
+        [Test]
+        public void Redo_OfALaterStep_BringsNothingOfTheReplyBack()
+        {
+            MakeADoor_AndUndoIt();
+            Make("ChatRecordMine");
+            Undo.PerformUndo();
+            Undo.PerformRedo();
+            Assert.IsTrue(ChatUndo.WasUndone("i1") && Chat.Turns.Single().Undone);
+        }
+
+        [Test]
+        public void Redo_WhileAnotherAiIsOnScreen_CountsForTheChatThatWasLeft()
+        {
+            MakeADoor_AndUndoIt();
+            Switch("codex");
+            StringAssert.Contains("the user undid this", _record.Message.Text);
+            Undo.PerformRedo();
+            _record.Look();   // as when the user comes back to the window
+            StringAssert.DoesNotContain("undid", _record.Message.Text);
+            Switch("claude");
+            Assert.IsFalse(ChatUndo.WasUndone("i1"));
+            Assert.AreEqual("", ChatUndo.TakeNews());
+        }
+#endif
 
         // ---- the switch and the menu ----
 

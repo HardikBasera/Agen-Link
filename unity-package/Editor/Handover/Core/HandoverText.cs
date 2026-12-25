@@ -21,6 +21,13 @@ namespace AgenLink.Handover
         /// "not in the open scene now".
         /// </summary>
         public Func<Work, WorkChange, string> Since = (work, change) => "";
+        /// <summary>Unity says when Redo brings something back. Before 2022.2 it doesn't, so what was undone may be there again.</summary>
+        public bool RedoIsTold =
+#if UNITY_2022_2_OR_NEWER
+            true;
+#else
+            false;
+#endif
     }
 
     /// <summary>
@@ -411,17 +418,22 @@ namespace AgenLink.Handover
 
             private string Change(Said s, WorkChange c, bool withTime)
             {
-                string since = "";
+                string since = c.InScene && s.Turn.Undone && !MayBeBack(s) ? "the user undid this" : Since(s.Work, c);
+                return Name(c.Name) + (c.InScene ? " in the scene" : "") + " (" + (c.Verb == "created" || c.Verb == "deleted" ? c.Verb : "changed") + (withTime ? " " + Time(s.Turn.At) : "") + (since.Length > 0 ? ", " + since : "") + ")";
+            }
+
+            private bool MayBeBack(Said s) => !Live.RedoIsTold && s.Turn.Changes.Any(c => c.InScene && c.Verb == "created" && Since(s.Work, c).Length == 0);
+
+            private string Since(Work work, WorkChange change)
+            {
                 try
                 {
-                    since = Live.Since(s.Work, c) ?? "";
+                    return Live.Since(work, change) ?? "";
                 }
                 catch (Exception)
                 {
-                    // Not known then.
+                    return "";   // not known then
                 }
-                if (s.Turn.Undone && c.InScene) since = "the user undid this";
-                return Name(c.Name) + (c.InScene ? " in the scene" : "") + " (" + (c.Verb == "created" || c.Verb == "deleted" ? c.Verb : "changed") + (withTime ? " " + Time(s.Turn.At) : "") + (since.Length > 0 ? ", " + since : "") + ")";
             }
 
             /// <summary>A name from the project in double quotes, so that everybody sees where it ends: one line, no double quotes in it, at most 80 characters.</summary>

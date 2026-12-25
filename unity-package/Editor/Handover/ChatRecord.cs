@@ -120,6 +120,16 @@ namespace AgenLink.Handover
             if (work != null && work.Turns.Any(t => !t.Undone && ChatUndo.WasUndone(t.Key))) { Save(); Look(); }
         }
 
+        /// <summary>Redo brought a reply's scene changes back, maybe while another chat is on screen.</summary>
+        internal static void Redone(string id, string turn)
+        {
+            Work work = HandoverHost.Find(id);
+            WorkTurn reply = work?.Turns.FirstOrDefault(t => t.Key == turn);
+            if (reply == null) return;
+            reply.Undone = false;
+            HandoverHost.Save(work);
+        }
+
         /// <summary>Brings the record up to date. A message that was seen while nothing is kept is not recorded later either.</summary>
         public void Save(bool running = false)
         {

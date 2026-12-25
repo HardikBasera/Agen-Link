@@ -3,7 +3,7 @@
 Bugs and limitations we're aware of and have chosen to defer. If you hit one, you're not seeing
 something new — and fixes are welcome (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
-Last reviewed: 2026-12-16.
+Last reviewed: 2026-12-25.
 
 ## Setup
 
@@ -48,6 +48,25 @@ Last reviewed: 2026-12-16.
   moment, memory requests could reach that program until you open the project again. That makes a new token.
 - **A password written as an ordinary word can get through.** The filter finds keys, tokens and passwords by their
   shape and by the words around them. Check a saved note in the Memory tab and delete it if needed.
+
+## Switching AI
+
+- **In the Terminal the new AI has to look the summary up itself.** It is told to do that before its first answer. Claude and
+  Gemini did so in all of our tests (10 starts each). Gemini asks you first. If an AI doesn't do it, write "look up what I did before".
+- **The same AI started again in the Terminal isn't told anything,** because a restart there usually means a fresh start.
+  In the Chat it is told.
+- **An AI that you start yourself in the project's folder counts too,** while Agen-Link's Terminal runs the same AI: both write
+  into the same history.
+- **Not passed on:** pictures, documents, code blocks, and files that were changed by a command and not by the AI's own editing.
+- **Some Terminal work can't be read.** Then the new AI is told only when the other one worked here. This happens with
+  packed old ChatGPT files, and when the AI was started in a sub-folder or through a linked folder.
+- **"Delete the record" deletes Agen-Link's copy.** What an AI already got stays in that AI's own history.
+
+## History
+
+- **It is empty for projects whose path has letters such as `ë` or `漢`,** and when Claude's settings folder was moved with
+  `CLAUDE_CONFIG_DIR`.
+- **Some of Claude's own notes show up as your words,** for example the summary it writes when a chat gets long.
 
 ## Terminal
 

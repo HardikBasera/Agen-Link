@@ -429,6 +429,25 @@ public class LeakCheckTests
         Assert.AreEqual("@a.md", Show(Find(diff, Note(null, TooltipNote))), "a note without an id is still found");
     }
 
+    [Test]
+    public void TextsOf_HoldsARuleInTheOrderInWhichAnAiIsToldIt()
+    {
+        // An AI is told "- [id] title: body", without the summary that stands between the two in the note.
+        var rule = new AgenLink.UserMemory.Note { Title = "C#: private fields", Summary = "When writing any new script.", Body = "Write _health and never m_health." };
+        var texts = new List<KeyValuePair<string, string>>();
+        foreach (string text in LeakCheck.TextsOf(rule)) texts.Add(Note("rule", text));
+
+        Assert.AreEqual("rule@a.md", Show(Find(NewFile("a.md", "- C#: private fields: Write _health and never m_health."), texts.ToArray())));
+        Assert.AreEqual("rule@a.md", Show(Find(NewFile("a.md", rule.Title, rule.Summary, rule.Body), texts.ToArray())), "the whole note, found once");
+        Assert.AreEqual("", Show(Find(NewFile("a.md", "private fields", rule.Summary), texts.ToArray())), "a part of it that is too short is no copy");
+
+        rule.Body = "";
+        Assert.AreEqual(1, LeakCheck.TextsOf(rule).Count, "a title alone would be found by chance");
+        rule.Body = "Write _health and never m_health.";
+        rule.Summary = " ";
+        Assert.AreEqual(1, LeakCheck.TextsOf(rule).Count, "the same order anyway");
+    }
+
     // ---- short notes ----------------------------------------------------------------------------------------------------
 
     [TestCase("Use URP for mobile projects", "Use URP for mobile", "URP for mobile projects")]

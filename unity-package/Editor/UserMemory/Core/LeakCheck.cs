@@ -71,6 +71,18 @@ namespace AgenLink.UserMemory
         }
 
         /// <summary>
+        /// The texts under which a note is looked for: its title, summary and body, and the title with the body right behind
+        /// it. That second one is how an AI is told a rule, so a copy has it in that order, and with the summary in between
+        /// a short one would not be recognised.
+        /// </summary>
+        public static List<string> TextsOf(Note note)
+        {
+            var texts = new List<string> { note.Title + "\n" + note.Summary + "\n" + note.Body };
+            if (!string.IsNullOrWhiteSpace(note.Summary) && !string.IsNullOrWhiteSpace(note.Body)) texts.Add(note.Title + "\n" + note.Body);
+            return texts;
+        }
+
+        /// <summary>
         /// The numbers that stand for a text: one for every run of eight words in it. A text of five to seven words gives one
         /// number for the whole of it, a shorter one gives none. The same text gives the same numbers in every run and on
         /// every machine.

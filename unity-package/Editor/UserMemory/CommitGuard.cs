@@ -43,7 +43,8 @@ namespace AgenLink.UserMemory
 
         /// <summary>
         /// The text of each of these notes (title, summary and body), with null as the text of a note that cannot be read
-        /// right now. Null as a whole while the memory cannot be read. The switches are not asked: they decide what an AI
+        /// right now. A note may be in the list twice, with its words in another order (see <see cref="LeakCheck.TextsOf"/>).
+        /// Null as a whole while the memory cannot be read. The switches are not asked: they decide what an AI
         /// gets, and a note it got before the memory was switched off may be in a file all the same. The text stays in
         /// this Editor. Uses no Unity API, so a push may call it from its background thread.
         /// </summary>
@@ -55,15 +56,15 @@ namespace AgenLink.UserMemory
             var notes = new List<KeyValuePair<string, string>>();
             foreach (string id in ids)
             {
-                string text = null;
+                var texts = new List<string>();
                 try
                 {
                     Note note = store.Read(id);
                     if (note == null) continue;     // deleted since
-                    text = note.Title + "\n" + note.Summary + "\n" + note.Body;
+                    texts = LeakCheck.TextsOf(note);
                 }
-                catch (Exception) { /* in use: it cannot be compared; the others still are */ }
-                notes.Add(new KeyValuePair<string, string>(id, text));
+                catch (Exception) { texts.Add(null); /* in use: it cannot be compared; the others still are */ }
+                foreach (string text in texts) notes.Add(new KeyValuePair<string, string>(id, text));
             }
             return store.State == StoreState.Ready ? notes : null;   // locked in the meantime: nothing was really read
         };

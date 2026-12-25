@@ -447,12 +447,17 @@ function keep(into: Map<string, Kept>, most: number, given: unknown, lineByLine:
   known = undefined;
 }
 
-/** A rule is told as "- [id] title: text". A copy of it has no id and may be the title or the text alone. */
+/**
+ * A rule is told as "- [id] title: text". A copy of it has no id and may be the title or the text alone. The title may
+ * hold a ": " of its own ("C#: one class per file") and so may the text, so the line is parted at every one of them:
+ * the real title and the real text are always among the parts.
+ */
 function partsOf(line: string): string[] {
   const rule = /^(?:- )?\[[a-z0-9]{10}\] (.+)$/.exec(line)?.[1];
   if (!rule) return [line];
-  const text = rule.indexOf(": ");
-  return text < 0 ? [rule] : [rule, rule.slice(0, text), rule.slice(text + 2)];
+  const parts = [rule];
+  for (let at = rule.indexOf(": "); at >= 0; at = rule.indexOf(": ", at + 1)) parts.push(rule.slice(0, at), rule.slice(at + 2));
+  return parts;
 }
 
 /** Full notes: each one is a private text. */

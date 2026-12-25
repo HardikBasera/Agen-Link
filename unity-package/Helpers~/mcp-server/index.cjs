@@ -37278,8 +37278,9 @@ function keep(into, most, given, lineByLine) {
 function partsOf(line) {
   const rule = /^(?:- )?\[[a-z0-9]{10}\] (.+)$/.exec(line)?.[1];
   if (!rule) return [line];
-  const text = rule.indexOf(": ");
-  return text < 0 ? [rule] : [rule, rule.slice(0, text), rule.slice(text + 2)];
+  const parts = [rule];
+  for (let at = rule.indexOf(": "); at >= 0; at = rule.indexOf(": ", at + 1)) parts.push(rule.slice(0, at), rule.slice(at + 2));
+  return parts;
 }
 function keepBodies(bodies) {
   if (Array.isArray(bodies)) for (const body of bodies) keep(session.bodies, MAX_BODIES, body, false);

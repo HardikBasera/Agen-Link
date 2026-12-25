@@ -50,6 +50,7 @@ namespace AgenLink.Handover.Tests
         public void SetUp()
         {
             foreach (string key in Keys) { _before[key] = SessionState.GetString(key, ""); SessionState.EraseString(key); }
+            SessionState.EraseInt("AgenLink.Handover.Stopped");
             _root = HandoverHost.Root; _project = HandoverHost.ProjectFolder; _clock = HandoverHost.Clock; _protector = HandoverHost.Protector; _sessions = HandoverHost.Sessions;
             _real = _root();
             _realFiles = Files(_real);
@@ -403,6 +404,19 @@ namespace AgenLink.Handover.Tests
             _record.Leave();
             Assert.AreEqual(TurnEnd.CutOff, Chat.Turns.Single().End);
             Assert.AreEqual("the user switched AI", Chat.Turns.Single().EndNote);
+        }
+
+        /// <summary>The reply had written a script, so Unity recompiles between Stop and the switch.</summary>
+        [Test]
+        public void AStopForTheSwitch_IsStillKnownAfterARecompile()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2", "stopped");
+            HandoverHost.Forget();   // what a recompile does to every static
+            Start("claude");
+            Snapshot("claude", User("i1", "make a door"), End("i2", "i1", "stopped"));
+            _record.Leave();
+            Assert.AreEqual(TurnEnd.CutOff, Chat.Turns.Single().End);
         }
 
         [Test]

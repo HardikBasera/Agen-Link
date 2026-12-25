@@ -365,6 +365,15 @@ test('both are given the instructions for the chat', async () => {
   assert.equal((await chat('codex', { prompt: 'be kind' })).state().thread.developerInstructions, 'be kind');
   assert.equal((await chat('antigravity', { prompt: 'be kind' })).state().thread._meta.antigravity.systemPrompt.append, 'be kind');
 });
+test('codex: the kind of an error that it names itself counts, whatever its words', async () => {
+  const c = await chat('codex');
+  const ended = async (codexErrorInfo, message = 'Something odd') => { c.s.turn = { user: 'i1', at: Date.now(), changes: { objects: [], files: [] }, open: [] }; c.s.onTurnEnd({ id: 'x', status: 'failed', error: { message, codexErrorInfo } }); return c.find('turn').pop(); };
+  assert.equal((await ended('organizationSpendLimitExceeded')).why, 'limit');
+  assert.equal((await ended({ httpConnectionFailed: { httpStatusCode: null } })).why, 'offline');
+  assert.equal((await ended({ responseStreamDisconnected: { httpStatusCode: 503 } })).why, undefined);
+  assert.equal((await ended('contextWindowExceeded')).why, undefined);
+  assert.equal((await ended({ httpConnectionFailed: { httpStatusCode: 401 } })).why, 'signin'); assert.equal(c.s.session.phase, 'signedOut');
+});
 test('antigravity: its own errors come as a finished reply; they are shown as the error they are, not as its words', async () => {
   const c = await chat('antigravity');
   c.say('quota'); await c.ended();

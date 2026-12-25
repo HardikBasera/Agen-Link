@@ -33,7 +33,7 @@ async function codexTurn(text, params) {
     note('account/rateLimits/updated', { rateLimits: { limitId: 'codex', primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: state().resetsAt }, secondary: { usedPercent: 40, windowDurationMins: 10080, resetsAt: 9999999999 } } });
     return end('failed', { message: "You've hit your usage limit. Try again at 5 PM.", codexErrorInfo: 'usageLimitExceeded', additionalDetails: null });
   }
-  if (/noserver/.test(text)) return end('failed', { message: 'stream disconnected before completion', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } } });
+  if (/noserver/.test(text)) return end('failed', { message: 'stream disconnected before completion: error sending request', codexErrorInfo: 'other', additionalDetails: null });
   if (/plan/.test(text)) for (const status of ['pending', 'completed']) note('turn/plan/updated', { ...T, turnId: id, explanation: null, plan: [{ step: 'Add a door', status: 'completed' }, { step: 'Make it open', status: 'inProgress' }, { step: 'Add a sound', status }] });
   if (/broken/.test(text)) {
     const item = { type: 'commandExecution', id: 'b' + id, command: 'Get-Content gone.txt', commandActions: [], status: 'inProgress' };
@@ -104,7 +104,7 @@ async function agyTurn(text) {
   if (/crash/.test(text)) process.exit(3);
   if (/fails/.test(text)) throw { code: -32603, message: 'Quota reached. Try again tomorrow.' };
   // Its own errors come as a finished reply: one line with this sign, and no numbers of tokens used.
-  const own = /quota/.test(text) ? 'You have exhausted your quota on this model.' : /noserver/.test(text) ? 'agent executor error: generating and executing: connection error: dial tcp: lookup failed' : '';
+  const own = /quota/.test(text) ? 'You have exhausted your quota on this model.' : /noserver/.test(text) ? 'There was a network issue connecting to the server, please try again.' : '';
   if (own) { if (/before/.test(text)) say('Let me look first. '); update({ sessionUpdate: 'agent_message_chunk', messageId: 'step-' + turns, content: { type: 'text', text: `\n⚠ ${own}\n` } }); return { stopReason: 'end_turn' }; }
   if (/careful/.test(text)) { update({ sessionUpdate: 'agent_message_chunk', messageId: 'c' + turns, content: { type: 'text', text: '\n⚠ This deletes the door.\n' } }); return { stopReason: 'end_turn', usage: { totalTokens: 9 } }; }
   if (/plan/.test(text)) for (const status of ['pending', 'completed']) update({ sessionUpdate: 'plan', entries: [{ content: 'Add a door', priority: 'medium', status: 'completed' }, { content: 'Make it open', priority: 'medium', status: 'in_progress' }, { content: 'Add a sound', priority: 'low', status }] });

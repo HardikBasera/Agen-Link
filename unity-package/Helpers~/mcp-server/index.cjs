@@ -37016,6 +37016,7 @@ var NoEditor = class extends Error {
 };
 var TOKEN_REFUSED = "This request may not use the memory.";
 var TOOL_TIMEOUT_MS = 8e3;
+var RELOAD_WAIT_MS = 2e4;
 var QUICK_MS = 1500;
 var PAUSE_MS = 3e4;
 var MAX_HINTS_PER_RESULT = 2;
@@ -37081,9 +37082,22 @@ function readToken(port) {
     const token = lines[0].trim();
     const editor = (lines[1] ?? "").trim();
     if (token === "" || token.length > 512 || editor !== "" && !isRunning(editor)) return "";
+    lastEditor = editor;
     return token;
   } catch {
     return "";
+  }
+}
+var lastEditor = "";
+function noteEditor(port) {
+  if (memoryMode() !== "off") readToken(port);
+}
+async function tokenInTime(port) {
+  const until = Date.now() + RELOAD_WAIT_MS;
+  for (; ; ) {
+    const token = readToken(port);
+    if (token !== "" || lastEditor === "" || !isRunning(lastEditor) || Date.now() >= until) return token;
+    await new Promise((r) => setTimeout(r, 200));
   }
 }
 function isRunning(id) {
@@ -37108,8 +37122,8 @@ function makePause(now = Date.now) {
 }
 var pause = makePause();
 async function ask(port, command, params, quick = false) {
-  const send = () => {
-    const token = readToken(port);
+  const send = async () => {
+    const token = quick ? readToken(port) : await tokenInTime(port);
     if (!token) throw new NoEditor();
     return agenLinkRequest(port, command, params, quick ? QUICK_MS : TOOL_TIMEOUT_MS, {
       top: { token },
@@ -37308,7 +37322,7 @@ function cameFromMemory(args) {
   return false;
 }
 async function recall(port, a) {
-  if (!readToken(port)) throw new MemorySays(whatNow(NEEDS_EDITOR));
+  if (!await tokenInTime(port)) throw new MemorySays(whatNow(NEEDS_EDITOR));
   const rules = await takePinned(port);
   const above = pinnedBlock(rules);
   let data;
@@ -37802,6 +37816,7 @@ addUserMemory(tools);
 // src/index.ts
 var PORT = Number.parseInt(process.env.AGEN_LINK_PORT ?? "6577", 10);
 var instructions = memoryInstructions();
+noteEditor(PORT);
 var server = new McpServer(
   {
     name: "agen-link",

@@ -13,7 +13,7 @@ public class ProjectKeyTests
     [TestCase("d:/UnityProjects/My Game", ExpectedResult = "d:/unityprojects/my game")]
     [TestCase("D:/UnityProjects/My Game/", ExpectedResult = "d:/unityprojects/my game")]
     [TestCase("C:\\Users\\Zo\u00eb\\Projects\\Spiel", ExpectedResult = "c:/users/zo\u00eb/projects/spiel")]
-    [TestCase("D:\\Anti\\Agen-Link-memory-test\\unity\\dev-6000", ExpectedResult = "d:/anti/agen-link-memory-test/unity/dev-6000")]
+    [TestCase("E:\\Games\\Space-Miner-demo\\unity\\dev-6000", ExpectedResult = "e:/games/space-miner-demo/unity/dev-6000")]
     public string Normalize_FixedValues(string path)
     {
         return ProjectKey.Normalize(path);
@@ -22,7 +22,7 @@ public class ProjectKeyTests
     [TestCase("D:\\UnityProjects\\My Game\\", ExpectedResult = "fb57711293e4d5d1")]
     [TestCase("d:/UnityProjects/My Game", ExpectedResult = "fb57711293e4d5d1")]
     [TestCase("C:\\Users\\Zo\u00eb\\Projects\\Spiel", ExpectedResult = "e73a272bbbd19504")]
-    [TestCase("D:\\Anti\\Agen-Link-memory-test\\unity\\dev-6000", ExpectedResult = "1d3f9f01fcca771e")]
+    [TestCase("E:\\Games\\Space-Miner-demo\\unity\\dev-6000", ExpectedResult = "9327b7b745da819b")]
     public string Of_FixedValues(string folder)
     {
         return ProjectKey.Of(folder);

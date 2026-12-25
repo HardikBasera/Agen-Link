@@ -49,6 +49,7 @@ class NoEditor extends Error {
 // What the Editor answers to a token it does not know. It may just have started its bridge again, with a new token.
 const TOKEN_REFUSED = "This request may not use the memory.";
 const TOOL_TIMEOUT_MS = 8000; // the two tools
+const RELOAD_WAIT_MS = 20000; // how long the two tools wait for an open Editor that is loading its scripts again
 const QUICK_MS = 1500; // hints and pinned rules ride on other tools and may not hold them up for longer
 const PAUSE_MS = 30000; // how long hints and pinned rules are not asked for after the memory failed to answer in time
 const MAX_HINTS_PER_RESULT = 2;
@@ -150,10 +151,31 @@ function readToken(port) {
         const editor = (lines[1] ?? "").trim();
         if (token === "" || token.length > 512 || (editor !== "" && !isRunning(editor)))
             return "";
+        lastEditor = editor;
         return token;
     }
     catch {
         return "";
+    }
+}
+let lastEditor = ""; // the process id of the Editor whose token was read last
+/** Looks once which Editor is open, so that the first request already knows whether waiting for it makes sense. */
+export function noteEditor(port) {
+    if (memoryMode() !== "off")
+        readToken(port);
+}
+/**
+ * The token for one of the two tools. The Editor takes its token away before it loads its scripts again, and that is
+ * just when an AI has finished a script and saves what it learned. So while the Editor seen last still runs, its new
+ * token is waited for. No waiting when that Editor was closed, or when none was seen.
+ */
+async function tokenInTime(port) {
+    const until = Date.now() + RELOAD_WAIT_MS;
+    for (;;) {
+        const token = readToken(port);
+        if (token !== "" || lastEditor === "" || !isRunning(lastEditor) || Date.now() >= until)
+            return token;
+        await new Promise((r) => setTimeout(r, 200));
     }
 }
 /**
@@ -200,8 +222,8 @@ const pause = makePause();
  * sent a second time, never a third: a refused request was not carried out, so sending it again is safe.
  */
 async function ask(port, command, params, quick = false) {
-    const send = () => {
-        const token = readToken(port);
+    const send = async () => {
+        const token = quick ? readToken(port) : await tokenInTime(port);
         if (!token)
             throw new NoEditor();
         return agenLinkRequest(port, command, params, quick ? QUICK_MS : TOOL_TIMEOUT_MS, {
@@ -498,7 +520,7 @@ function cameFromMemory(args) {
 // The two tools. Their result is the Editor's own text, passed on as it is: short plain lines, not JSON.
 // A call that did not work throws MemorySays: the same plain sentence, marked as a failure.
 async function recall(port, a) {
-    if (!readToken(port))
+    if (!(await tokenInTime(port)))
         throw new MemorySays(whatNow(NEEDS_EDITOR));
     // Before the search and not beside it: the Editor has to know which rules stand above its answer, and how long they
     // are. Rules that came too late are not named, so the Editor tells them itself.

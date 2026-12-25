@@ -309,6 +309,12 @@ namespace AgenLink.UserMemory
         // The list.
         internal const string NoMatch = "Nothing found in titles, summaries and tags.";
         internal const string NothingHere = "No notes here yet.";
+        /// <summary>The name of the tab. The number says how many notes wait for the user: only an approved one counts everywhere.</summary>
+        internal static string TabTitle(int waiting)
+        {
+            return waiting <= 0 ? "Memory" : waiting > 99 ? "Memory (99+)" : "Memory (" + waiting + ")";
+        }
+
         internal const string NothingToReview = "Nothing to review. Notes that an AI saves show up here.";
         internal const string ReviewTip = "Notes you have not approved yet. Check them, then press Approve or delete them.";
         internal const string NothingArchived = "No archived notes.";

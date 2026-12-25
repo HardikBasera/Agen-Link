@@ -167,6 +167,8 @@ async function start({ answers = {}, flag = false, mode, modeFor, token = 'writt
       connections: () => connections,
       /** What the Editor does when its bridge starts again: a new token in the same file. Returns the new one. */
       newToken: () => { const next = made(); fs.writeFileSync(tokenFile, `${next}\r\n`); return next; },
+      /** What the Editor does when it is closed, and also before it loads its scripts again. */
+      dropToken: () => fs.rmSync(tokenFile),
       instructions: init.result.instructions,
       stderr: () => stderr,
       /** Every request the stand-in Editor got for one command, oldest first. */
@@ -206,7 +208,7 @@ const timed = async (work) => {
 };
 
 // Every test has its own Editor stand-in, folders and server process, so they can run side by side.
-// The two tests that wait for a real timeout (8 and 10 seconds) then cost no extra time.
+// The three tests that wait for a real timeout (8, 10 and 20 seconds) then cost little extra time.
 describe('the personal memory tools of the shipped MCP server', { concurrency: 6 }, () => {
   test('both tools are listed by default, with one sentence of instructions for the AI', async () => {
     await scene({}, async (w) => {
@@ -925,6 +927,55 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
     }
   });
 
+  test('while Unity loads its scripts again there is no token: the two tools wait, so a lesson is not lost', async () => {
+    const answers = {
+      memory_remember: { text: 'Saved.', ids: [], wrote: true }, memory_recall: { text: CARDS, ids: [], bodies: [], chars: 1 },
+      memory_pinned: { rules: [] }, get_compile_errors: ERRORS, memory_hints: { lines: [HINT_A], ids: ['k7m2q9x4bt'] },
+    };
+    await scene({ answers, token: 'two lines' }, async (w) => {
+      w.dropToken();
+      const save = timed(() => w.call('agen_remember', { type: 'note', title: 'A note' }));
+      const search = w.call('agen_recall', { query: 'anything' });
+      const [errors, ms] = await timed(() => w.call('agen_get_compile_errors'));
+      assert.equal(errors.text, pretty(ERRORS), 'a hint is an extra: nothing waits for it');
+      assert.ok(ms < 1400, `only the two memory tools wait (took ${ms} ms)`);
+      await new Promise((r) => setTimeout(r, 1500));
+      assert.deepEqual([w.sent('memory_remember'), w.sent('memory_recall')], [[], []], 'nothing is sent without a token');
+      const next = w.newToken();
+      const [answer, waited] = await save;
+      assert.deepEqual(answer, { text: 'Saved.', isError: false });
+      assert.ok(waited >= 1500 && waited < 6000, `the save goes on as soon as the Editor is back (took ${waited} ms)`);
+      assert.deepEqual(await search, { text: CARDS, isError: false });
+      assert.deepEqual([...w.sent('memory_remember'), ...w.sent('memory_recall')].map((r) => r.token), [next, next], 'each is sent once, with the new token');
+    });
+  });
+
+  test('an Editor that was closed is not waited for', async () => {
+    const editor = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+    try {
+      await scene({ token: 'two lines', pid: editor.pid }, async (w) => {
+        w.dropToken();
+        editor.kill();
+        await new Promise((r) => editor.once('exit', r));
+        const [answer, ms] = await timed(() => w.call('agen_remember', { type: 'note', title: 'A note' }));
+        assert.deepEqual(answer, failed(EDITOR_NOT_SAVED));
+        assert.ok(ms < 1400, `took ${ms} ms`);
+        assert.equal(w.connections(), 0);
+      });
+    } finally {
+      editor.kill();
+    }
+  });
+
+  test('an open Editor whose memory stays away is given 20 seconds', async () => {
+    await scene({ token: 'two lines' }, async (w) => {
+      w.dropToken();
+      const [answer, ms] = await timed(() => w.call('agen_recall', { query: 'anything' }));
+      assert.deepEqual(answer, failed(NEEDS_EDITOR));
+      assert.ok(ms >= 19000 && ms < 26000, `took ${ms} ms`);
+    });
+  });
+
   test('a refused token is read again and the request is sent once more, never twice', async () => {
     const REFUSED = 'This request may not use the memory.';
     let world, next;
@@ -1183,7 +1234,7 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
     assert.equal(built.projectKey('D:\\UnityProjects\\My Game\\'), 'fb57711293e4d5d1');
     assert.equal(built.projectKey('d:/UnityProjects/My Game'), 'fb57711293e4d5d1');
     assert.equal(built.projectKey('C:\\Users\\Zo\u00eb\\Projects\\Spiel'), 'e73a272bbbd19504');
-    assert.equal(built.projectKey('D:\\Anti\\Agen-Link-memory-test\\unity\\dev-6000'), '1d3f9f01fcca771e');
+    assert.equal(built.projectKey('E:\\Games\\Space-Miner-demo\\unity\\dev-6000'), '9327b7b745da819b');
     assert.notEqual(built.projectKey('C:\\\u00d6l\\Proj'), built.projectKey('C:\\\u00f6l\\Proj'), 'only A to Z are lower-cased, as in C#');
     assert.equal(built.projectKey(''), '');
     assert.equal(built.projectKey(undefined), '');

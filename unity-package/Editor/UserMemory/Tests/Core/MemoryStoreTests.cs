@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 using AgenLink.UserMemory;
@@ -776,6 +777,41 @@ public class MemoryStoreTests
     }
 
     // ---- status -------------------------------------------------------------------------------------------------------
+
+    [Test]
+    public void WaitingForReview_CountsWhatTheUserHasNotApprovedAndNeverWaits()
+    {
+        MemoryStore store = _bed.Open();
+        Assert.AreEqual(0, store.WaitingForReview(), "an empty memory");
+        Note first = store.Save(Bed.NewNote("Saved by an AI"), "claude"), second = store.Save(Bed.NewNote("Another one"), "claude");
+        store.Save(Bed.NewNote("Written by the user"), "user");
+        store.SetStatus(first.Id, NoteStatus.Candidate, "claude");
+        store.SetStatus(second.Id, NoteStatus.Candidate, "claude");
+        Assert.AreEqual(2, store.WaitingForReview());
+        store.SetStatus(first.Id, NoteStatus.Active, "user");
+        store.Delete(second.Id, "user");
+        Assert.AreEqual(0, store.WaitingForReview());
+
+        object gate = typeof(MemoryStore).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(store);
+        int whileBusy = 0;
+        lock (gate)
+        {
+            var other = new Thread(() => whileBusy = store.WaitingForReview());
+            other.Start();
+            Assert.IsTrue(other.Join(5000), "a label must not wait for a long restore");
+        }
+        Assert.AreEqual(-1, whileBusy);
+    }
+
+    [TestCase(0, ExpectedResult = "Memory")]
+    [TestCase(-1, ExpectedResult = "Memory")]
+    [TestCase(3, ExpectedResult = "Memory (3)")]
+    [TestCase(99, ExpectedResult = "Memory (99)")]
+    [TestCase(907, ExpectedResult = "Memory (99+)")]
+    public string TabTitle_SaysHowManyNotesWait(int waiting)
+    {
+        return MemoryTexts.TabTitle(waiting);
+    }
 
     [Test]
     public void SetStatus_ArchivesAndBringsBack()

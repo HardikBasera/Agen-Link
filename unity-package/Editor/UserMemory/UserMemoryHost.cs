@@ -209,6 +209,16 @@ namespace AgenLink.UserMemory
             }
         }
 
+        /// <summary>How many notes wait for the user's approval, or -1 when that cannot be told at this moment. Builds and reads nothing: before the first use of the memory it is 0.</summary>
+        internal static int WaitingForReview
+        {
+            get
+            {
+                MemoryStore store = _store;
+                return store == null ? 0 : store.WaitingForReview();
+            }
+        }
+
         /// <summary>One plain sentence saying why the memory cannot be used here, or null when it can.</summary>
         internal static string Problem
         {

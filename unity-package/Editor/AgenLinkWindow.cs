@@ -18,6 +18,7 @@ namespace AgenLink
     {
         private static readonly string[] Tabs = { "Terminal", "History", "Analysis", "GitHub", "Neuron", "Memory", "Settings" };
         private const int MemoryTab = 5, SettingsTab = 6;
+        private double _nextCount;   // when to count the notes that wait for the user again
 
         // ----- persisted across domain reloads -----
         [SerializeField] private int _tab;
@@ -166,6 +167,7 @@ namespace AgenLink
         private void SyncMemory()
         {
             UserMemory.UserMemoryHost.LookAtPipeline();
+            CountWaitingNotes();
             bool show = _tab == MemoryTab;
             if (_memory == null)
             {
@@ -177,6 +179,19 @@ namespace AgenLink
             _memoryShown = show;
             _memory.style.display = show ? UnityEngine.UIElements.DisplayStyle.Flex : UnityEngine.UIElements.DisplayStyle.None;
             if (show) _memory.Activate();
+            Repaint();
+        }
+
+        /// <summary>Writes "Memory (3)" on the tab while notes an AI saved wait for the user's approval.</summary>
+        private void CountWaitingNotes()
+        {
+            if (EditorApplication.timeSinceStartup < _nextCount) return;
+            _nextCount = EditorApplication.timeSinceStartup + 1;
+            int waiting = UserMemory.MemorySettings.Enabled ? UserMemory.UserMemoryHost.WaitingForReview : 0;
+            if (waiting < 0) return;   // busy: the next look tells
+            string title = UserMemory.MemoryTexts.TabTitle(waiting);
+            if (Tabs[MemoryTab] == title) return;
+            Tabs[MemoryTab] = title;
             Repaint();
         }
 

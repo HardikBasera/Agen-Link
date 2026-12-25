@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in `%APPDATA%\AgenLink\memory`, outside every project, encrypted and tied to your Windows account. No note is loaded
   when a session starts. Keys, tokens and passwords are filtered out before a note is saved. Windows only.
 - **Memory tab.** See, search, edit, pin, approve and delete every note. What an AI saves stays unconfirmed until you
-  approve it here. Deleted notes stay in the Trash for 30 days.
+  approve it here; the tab's name shows how many notes wait, for example **Memory (3)**. Deleted notes stay in the
+  Trash for 30 days.
   Each project has its own switch (**Use and learn**, **Use only**, **Off**), and Settings has a main switch.
 - **Two tools for the AI:** `agen_recall` (search the memory, then read a few notes in full) and `agen_remember` (save
   or correct a note, or report that one helped or was wrong). When a compile error or a Console error matches a trigger

@@ -202,7 +202,7 @@ It is not the project notes (`AGENTS.md` and the `agen_memory_*` tools). Those l
 
 Everything in the memory is yours to see and change.
 
-![The Memory tab: a style note an AI saved, waiting for your approval](docs/images/memory.png)
+<p align="center"><img src="docs/images/memory.png" alt="The Memory tab with a style note an AI saved, waiting for approval" width="640"></p>
 
 - **See and search.** The notes the AI would find come first, then every other note whose title, summary or tags hold what you typed. Filter by **To review**, **Style**, **Workflow**, **Mistakes**, **Techniques**, **Notes**, **Archived** or **Trash**.
 - **Edit** a note, or write one of your own.

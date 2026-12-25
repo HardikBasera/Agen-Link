@@ -163,7 +163,7 @@ namespace AgenLink
                 if (!show) return;
                 rootVisualElement.Add(_chat = new Chat.ChatView());
             }
-            _chat.style.display = show ? UnityEngine.UIElements.DisplayStyle.Flex : UnityEngine.UIElements.DisplayStyle.None;
+            _chat.Show(show);
             if (show) _chat.EnsureStarted();
         }
 

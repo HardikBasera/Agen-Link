@@ -78,7 +78,7 @@ namespace AgenLink.Chat
 
         private void Draw(ChatItem item)
         {
-            bool atEnd = verticalScroller.value >= verticalScroller.highValue - 40 || item.Kind == "user";
+            bool atEnd = AtEnd || item.Kind == "user";
             Place(item);
             if (item.Kind == "turn") FinishTurn();
             if (atEnd) ToEnd();
@@ -86,9 +86,21 @@ namespace AgenLink.Chat
 
         public void RefreshChanges() { foreach (ChatItem i in _model.Items) if (i.Kind == "changes") Place(i); }
 
-        // Twice, because new text is only measured on the next layout pass.
-        private void ToEnd() { schedule.Execute(End).ExecuteLater(20); schedule.Execute(End).ExecuteLater(90); }
+        private float _place;
+        private bool _wasAtEnd;
+
+        /// <summary>Another tab is about to cover the chat. While it is hidden, a scroll view forgets where it stood.</summary>
+        public void KeepPlace() { _place = verticalScroller.value; _wasAtEnd = AtEnd; }
+
+        /// <summary>The chat is shown again.</summary>
+        public void BackToPlace() { if (_wasAtEnd) ToEnd(); else Soon(() => verticalScroller.value = _place); }
+
+        private bool AtEnd => verticalScroller.value >= verticalScroller.highValue - 40;
+        private void ToEnd() => Soon(End);
         private void End() => verticalScroller.value = verticalScroller.highValue;
+
+        // Twice and one after the other, because new text is only measured on the next layout pass.
+        private void Soon(Action scroll) => schedule.Execute(() => { scroll(); schedule.Execute(scroll).ExecuteLater(70); }).ExecuteLater(20);
 
         private void Place(ChatItem item)
         {

@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - If an AI has lost the chat after **Restart** or **Stop**, the chat says so instead of going on as if nothing had happened.
 - A chat that comes back is no longer lost when the AI's program fails to start at that moment, and it keeps its title.
 - While the History tab read a chat, Claude could not write to it.
+- The chat no longer jumps to its beginning when you come back from another tab.
 
 ### Changed
 - An approval card in the Chat names what it asks about, for example "Delete A.cs, B.cs, C.cs and 2 more?" or "Run a command:

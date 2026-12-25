@@ -146,6 +146,15 @@ namespace AgenLink.Chat
             return model.Conversation.Length > 0 ? UpdateStep.Continue : UpdateStep.AskFirst;
         }
 
+        /// <summary>Its tab was chosen, or another one.</summary>
+        public void Show(bool show)
+        {
+            bool hidden = style.display == DisplayStyle.None;
+            if (!show && !hidden) _thread.KeepPlace();
+            style.display = show ? DisplayStyle.Flex : DisplayStyle.None;
+            if (show && hidden) _thread.BackToPlace();
+        }
+
         /// <summary>Called whenever the tab is visible. Connects once, and not again after a failure until asked.</summary>
         public void EnsureStarted()
         {

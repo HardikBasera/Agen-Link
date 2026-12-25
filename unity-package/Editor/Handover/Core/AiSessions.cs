@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using AgenLink.UserMemory;
 
@@ -15,8 +16,9 @@ namespace AgenLink.Handover
         /// already cleaned. Three facts per turn: the message with its time, the AI's last answer, the files it edited; and a reached
         /// limit where one plain field says so. Never throws.
         /// </summary>
-        /// <param name="unreadable">True when files of that folder and time are there but no message came out of them.</param>
-        List<Work> Find(string projectFolder, DateTime from, DateTime to, out bool unreadable);
+        /// <param name="unreadable">True when a file of that folder and time could not be read, or shows no message although the AI answered.</param>
+        /// <param name="read">What earlier calls read, kept by the caller: a file that did not change since is not read again.</param>
+        List<Work> Find(string projectFolder, DateTime from, DateTime to, out bool unreadable, IDictionary<string, SessionFile> read = null);
     }
 
     internal static class AiSessions
@@ -47,10 +49,11 @@ namespace AgenLink.Handover
         }
     }
 
-    /// <summary>What the three readers share: which files, how many, and what is made of them.</summary>
+    /// <summary>What the three readers share: which files, how many, and what is made of them. A reader serves one look: it lists a folder only once.</summary>
     internal abstract class SessionReader : IAiSessions
     {
         private const int MostFiles = 20;
+        private readonly Dictionary<string, FileInfo[]> _lists = new Dictionary<string, FileInfo[]>();
 
         /// <summary>A file of that time is there, but nobody can say what is in it.</summary>
         protected bool Unread;
@@ -59,7 +62,14 @@ namespace AgenLink.Handover
         /// <param name="project">The project's folder as <see cref="ProjectKey.Normalize"/> gives it.</param>
         protected abstract IEnumerable<SessionFile> Files(string project, DateTime from, DateTime to);
 
-        public List<Work> Find(string projectFolder, DateTime from, DateTime to, out bool unreadable)
+        protected FileInfo[] List(string folder, string pattern, SearchOption depth = SearchOption.TopDirectoryOnly)
+        {
+            FileInfo[] files;
+            if (!_lists.TryGetValue(folder, out files)) _lists[folder] = files = Directory.Exists(folder) ? new DirectoryInfo(folder).GetFiles(pattern, depth) : new FileInfo[0];
+            return files;
+        }
+
+        public List<Work> Find(string projectFolder, DateTime from, DateTime to, out bool unreadable, IDictionary<string, SessionFile> read = null)
         {
             var works = new List<Work>();
             var told = new HashSet<string>();   // a branched conversation begins with a copy of the old one
@@ -67,9 +77,14 @@ namespace AgenLink.Handover
             try
             {
                 string project = ProjectKey.Normalize(projectFolder);
-                foreach (SessionFile file in Files(project, from, to).Take(MostFiles))
+                foreach (SessionFile found in Files(project, from, to).Take(MostFiles))
                 {
-                    file.Read(project, from, to);
+                    SessionFile file = found, before;
+                    string key = file.Source + " " + from.Ticks;
+                    file.Stamp = JsonLines.Stamp(file.Source);
+                    if (read != null && read.TryGetValue(key, out before) && before.Stamp == file.Stamp && before.End == file.End) file = before;
+                    else file.Read(project, from, to);
+                    if (read != null) read[key] = file;
                     Unread |= file.Unclear;
                     List<WorkTurn> turns = Enumerable.Reverse(file.Turns).Where(t => told.Add(t.At.Ticks + t.Asked)).ToList();
                     if (turns.Count > 0) works.Add(new Work { Id = file.Id.Replace("-", ""), Ai = file.Ai, View = Work.Terminal, Started = turns[0].At, Turns = turns });
@@ -79,7 +94,7 @@ namespace AgenLink.Handover
             {
                 Unread = true;
             }
-            unreadable = Unread && works.Count == 0;
+            unreadable = Unread;
             return works.OrderByDescending(HandoverRules.LastOf).ToList();
         }
     }

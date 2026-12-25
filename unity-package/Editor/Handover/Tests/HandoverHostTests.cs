@@ -1,7 +1,10 @@
+using System;
 using System.IO;
 using System.Linq;
 using System.Text;
 using AgenLink.Handover;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 
 /// <summary>The record of a project as a whole: the switch, also when another open Unity uses it, deleting, and files that cannot be read or written.</summary>
@@ -108,5 +111,103 @@ public class HandoverHostTests
         StringAssert.Contains("purple", message.Text);
         HandoverHost.Given(chat, message);
         StringAssert.DoesNotContain("purple", Kept(chat));
+    }
+
+    // ---- files that cannot be read, and files that need not be ----
+
+    /// <summary>In doubt nothing is told: New chat's file is there, but says nothing.</summary>
+    [Test]
+    public void NewChatsFileCannotBeRead_NothingIsTold()
+    {
+        _lab.Chat("claude", "before New chat");
+        _lab.Later();
+        HandoverHost.DrawLine();
+        string line = Files("line.bin").Single();
+        using (new FileStream(line, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) Assert.AreEqual("", Told("codex"), "in use");
+        _lab.Chat("claude", "after New chat");
+        StringAssert.Contains("after New chat", Told("codex"));
+        File.WriteAllText(line, "damaged");
+        Assert.AreEqual("", Told("codex"), "damaged");
+        _lab.Chat("claude", "new work");
+        string text = Told("codex");
+        StringAssert.Contains("new work", text, "the line is whole again");
+        StringAssert.DoesNotContain("New chat", text);
+    }
+
+    /// <summary>A backup or a virus scanner has the AI's file for a moment, just when it is read for the first time.</summary>
+    [Test]
+    public void ATerminalsFileInUseForAMoment_IsReadAtTheNextQuestion()
+    {
+        TerminalHandover.Begin("claude", false);
+        _lab.InTerminal("make a door");
+        HandoverHost.End(Work.Terminal);
+        _lab.Now = _lab.Now.AddMinutes(5);
+        _lab.InUse = true;
+        StringAssert.DoesNotContain("make a door", Told("codex"));
+        _lab.InUse = false;
+        StringAssert.Contains("make a door", Told("codex"));
+        int looks = _lab.Looks;
+        StringAssert.Contains("make a door", Told("codex"));
+        Assert.AreEqual(looks, _lab.Looks, "a finished one is read once");
+    }
+
+    [Test]
+    public void ATerminalThatEndedBeforeNewChat_IsNotReadAgain()
+    {
+        TerminalHandover.Begin("claude", false);
+        _lab.InTerminal("before New chat");
+        HandoverHost.End(Work.Terminal);
+        _lab.Later();
+        HandoverHost.DrawLine();
+        _lab.Recompile();
+        int looks = _lab.Looks;
+        Assert.AreEqual("", Told("codex"));
+        Assert.AreEqual(looks, _lab.Looks);
+    }
+
+    /// <summary>Each message in the Chat asks again while a Terminal runs beside it, and the file there can have many megabytes.</summary>
+    [Test]
+    public void TheFileOfARunningTerminal_IsReadAgainOnlyWhenItChanged()
+    {
+        Func<string, string> setting = AiSessions.Setting;
+        AiSessions.Setting = name => null;
+        HandoverHost.Sessions = ai => AiSessions.For(ai, _lab.Home);
+        try
+        {
+            TerminalHandover.Begin("claude", false);
+            string file = Path.Combine(_lab.Home, ".claude", "projects", ClaudeSessions.FolderName(HandoverHost.ProjectFolder()), Guid.NewGuid().ToString("D") + ".jsonl");
+            Directory.CreateDirectory(Path.GetDirectoryName(file));
+            string words = Typed("a purple door");
+            DateTime at = Write(file, words);
+            StringAssert.Contains("a purple door", Told("codex"));
+            Write(file, words.Replace("door", "roof"), at);
+            StringAssert.Contains("a purple door", Told("codex"), "the same size and time: nobody read it");
+            Write(file, words.Replace("door", "roof") + Typed("a green wall"));
+            string text = Told("codex");
+            StringAssert.Contains("a purple roof", text);
+            StringAssert.Contains("a green wall", text);
+        }
+        finally
+        {
+            AiSessions.Setting = setting;
+        }
+    }
+
+    /// <summary>A message in the form in which Claude writes it into its own file.</summary>
+    private string Typed(string text) => new JObject
+    {
+        ["type"] = "user", ["message"] = new JObject { ["role"] = "user", ["content"] = text }, ["promptSource"] = "typed", ["turnOrigin"] = "human", ["uuid"] = Guid.NewGuid().ToString(),
+        ["parentUuid"] = Guid.NewGuid().ToString(), ["timestamp"] = _lab.Later().ToString("yyyy-MM-ddTHH:mm:ss.fffZ"), ["entrypoint"] = "cli", ["cwd"] = HandoverHost.ProjectFolder(),
+    }.ToString(Formatting.None) + "\n";
+
+    /// <summary>The Terminal's program wrote this file; the terminal host keeps our own one current.</summary>
+    private DateTime Write(string file, string lines, DateTime? at = null)
+    {
+        DateTime time = at ?? _lab.Later();
+        File.WriteAllText(file, lines);
+        File.SetCreationTimeUtc(file, time);
+        File.SetLastWriteTimeUtc(file, time);
+        File.SetLastWriteTimeUtc(HandoverHost.LiveFile(HandoverHost.Current(Work.Terminal)), _lab.Now.AddMinutes(1));
+        return time;
     }
 }

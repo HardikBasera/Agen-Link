@@ -22,6 +22,22 @@ namespace AgenLink.Handover
         public static FileStream Open(string path) => new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
         /// <summary>
+        /// Another text when something was written to the file; empty when it cannot be opened. Codex keeps its file open, and Windows tells
+        /// the new size of such a file only to somebody who opens it too.
+        /// </summary>
+        public static string Stamp(string path)
+        {
+            try
+            {
+                using (FileStream file = Open(path)) return file.Length + " " + File.GetLastWriteTimeUtc(path).Ticks;
+            }
+            catch (Exception)
+            {
+                return "";
+            }
+        }
+
+        /// <summary>
         /// The whole lines before the byte <paramref name="end"/>, the last one first, without empty ones. What follows the last line
         /// break is still being written and left out. A line is valid until the next one is asked for.
         /// </summary>

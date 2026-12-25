@@ -309,6 +309,30 @@ public class CodexSessionsTests
         Assert.AreEqual("one", Found(to: _lab.At(4.5)), "What was taken back later stays taken back.");
     }
 
+    /// <summary>Every start of a Terminal looks through this folder. Opening hundreds of files, of all projects and of later days, takes seconds.</summary>
+    [Test]
+    public void AFileMadeLater_IsOpenedOnlyWhereItContinuesAnEarlierOne()
+    {
+        var first = new Talk(_lab.At(0), _project);
+        first.Ask(_lab.At(1), "one");
+        int afterOne = first.Records.Count;
+        first.Ask(_lab.At(2), "two, wrong");
+        Talk back = GoneBack(first, afterOne, _lab.At(20), first.Thread), other = new Talk(_lab.At(21), _project);
+        back.Ask(_lab.At(20), "instead");
+        other.Ask(_lab.At(21), "something else");
+        Save(first);
+        File.SetCreationTimeUtc(Save(back), _lab.At(20));
+        string later = Save(other);
+        File.SetCreationTimeUtc(later, _lab.At(21));
+        Assert.AreEqual("one", Found(to: _lab.At(10)), "what was taken back later stays taken back");
+        using (new FileStream(later, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            bool unreadable;
+            Assert.AreEqual(0, AiSessions.For("codex", _lab.Home).Find(_project, _lab.At(-10), _lab.At(-5), out unreadable).Count);
+            Assert.IsFalse(unreadable, "the later conversation is not opened");
+        }
+    }
+
     [Test]
     public void AForkedConversation_LeavesTheOldOneWhole()
     {

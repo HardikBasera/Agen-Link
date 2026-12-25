@@ -33,10 +33,8 @@ namespace AgenLink.Handover
 
         protected override IEnumerable<SessionFile> Files(string project, DateTime from, DateTime to)
         {
-            var folder = new DirectoryInfo(Path.Combine(_projects, FolderName(project)));
-            if (!folder.Exists) return new SessionFile[0];
             // Beside them lie copies that Claude set aside, with longer names.
-            return folder.GetFiles("*.jsonl").Where(f => Guid.TryParseExact(Path.GetFileNameWithoutExtension(f.Name), "D", out _) && f.LastWriteTimeUtc >= from && f.CreationTimeUtc <= to)
+            return List(Path.Combine(_projects, FolderName(project)), "*.jsonl").Where(f => Guid.TryParseExact(Path.GetFileNameWithoutExtension(f.Name), "D", out _) && f.LastWriteTimeUtc >= from && f.CreationTimeUtc <= to)
                 .OrderByDescending(f => f.LastWriteTimeUtc).Select(f => (SessionFile)new Conversation(f));
         }
 

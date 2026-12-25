@@ -26,10 +26,8 @@ namespace AgenLink.Handover
 
         protected override IEnumerable<SessionFile> Files(string project, DateTime from, DateTime to)
         {
-            var folder = new DirectoryInfo(_sessions);
             var found = new List<Conversation>();
-            if (!folder.Exists) return found;
-            foreach (FileInfo file in folder.GetFiles("rollout-*", SearchOption.AllDirectories).Where(f => f.LastWriteTimeUtc >= from))
+            foreach (FileInfo file in List(_sessions, "rollout-*", SearchOption.AllDirectories).Where(f => f.LastWriteTimeUtc >= from).OrderBy(f => f.CreationTimeUtc > to))
             {
                 Match name = Name.Match(file.Name);
                 if (!name.Success) continue;
@@ -41,6 +39,8 @@ namespace AgenLink.Handover
                     Unread |= start >= from && start <= to;
                     continue;
                 }
+                // One that was made later only says what was taken back in a conversation of that time. The others stay closed: there can be thousands.
+                if (file.CreationTimeUtc > to && found.All(c => c.Thread != thread)) continue;
                 try
                 {
                     var head = (JObject)JsonLines.First(file.FullName)["payload"];

@@ -57,9 +57,9 @@ namespace AgenLink.Handover
         public Work Find(string id)
         {
             if (!ValidId(id)) return null;
-            JObject o = Read(id + ".bin");
             try
             {
+                JObject o = Open(id + ".bin");
                 Work work = o == null ? null : FromJson(o);
                 return work != null && work.Id == id ? work : null;
             }
@@ -73,10 +73,24 @@ namespace AgenLink.Handover
         public bool DrawLine(DateTime at) => Write(LineName, new JObject { ["at"] = at.Ticks });
 
         /// <summary>Nothing done up to here is told: the last New chat, or the last use of the switch. The default value when there was neither.</summary>
-        public DateTime Line()
+        /// <param name="now">Taken when New chat's file is there but says nothing: in doubt nothing is told.</param>
+        public DateTime Line(DateTime now)
         {
-            JObject o = Read(LineName);
-            DateTime line = o == null ? default : Time(o, "at"), switched = SwitchedAt(_root);
+            DateTime line = default, switched = SwitchedAt(_root);
+            try
+            {
+                JObject o = Open(LineName);
+                if (o != null) line = Time(o, "at");
+            }
+            catch (IOException)
+            {
+                line = now;   // in use for a moment
+            }
+            catch (Exception)
+            {
+                line = now;   // damaged: it is drawn again
+                DrawLine(now);
+            }
             return line > switched ? line : switched;
         }
 
@@ -176,22 +190,15 @@ namespace AgenLink.Handover
         }
 
         /// <summary>
-        /// Null for a file that is missing, damaged, from another project that once lay at this path, or from a newer Agen-Link.
-        /// Such files are left alone; they go when they are too old.
+        /// Null for a file that is missing, from another project that once lay at this path, or from a newer Agen-Link; it throws for one that
+        /// is in use or damaged. Such files are left alone; they go when they are too old.
         /// </summary>
-        private JObject Read(string name)
+        private JObject Open(string name)
         {
-            try
-            {
-                byte[] bytes;
-                if (!MemoryFiles.TryReadShared(Path.Combine(_folder, name), out bytes)) return null;
-                JObject o = JObject.Parse(new UTF8Encoding(false, true).GetString(_protector.Unprotect(bytes)));
-                return (long?)o["made"] == _made && (int?)o["v"] == Format ? o : null;
-            }
-            catch (Exception)
-            {
-                return null;
-            }
+            string path = Path.Combine(_folder, name);
+            if (!File.Exists(path)) return null;   // the shared reader would wait a moment for it
+            JObject o = JObject.Parse(new UTF8Encoding(false, true).GetString(_protector.Unprotect(MemoryFiles.ReadShared(path))));
+            return (long?)o["made"] == _made && (int?)o["v"] == Format ? o : null;
         }
 
         private static string[] Files(string folder)

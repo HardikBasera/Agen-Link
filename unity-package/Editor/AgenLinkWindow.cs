@@ -49,7 +49,7 @@ namespace AgenLink
 
         // the line over the terminal: what its AI is told about work with other AIs. Made when something changed, not while drawing
         private Handover.TerminalLine _handover;
-        private bool _handoverChanged = true, _handoverOpen, _handoverSure;
+        private bool _handoverChanged = true, _handoverShown, _handoverOpen, _handoverSure;
         private Vector2 _handoverScroll;
 
         // history tab
@@ -299,7 +299,7 @@ namespace AgenLink
                 if (GUILayout.Button("Open Agen-Link Setup", GUILayout.Width(170))) Setup.SetupWindow.Open();
             }
 
-            if (alive && DrawHandover()) return;
+            if (DrawHandover(alive)) return;
 
             if (Setup.HelperStore.TerminalHost == null)
             {
@@ -333,22 +333,23 @@ namespace AgenLink
         /// The line about the handover. True while "See it" is open: the text then takes the terminal's place, because the terminal keeps the
         /// keyboard to itself and nothing could be selected beside it.
         /// </summary>
-        private bool DrawHandover()
+        private bool DrawHandover(bool alive)
         {
-            // Only at the start of a round of drawing: every later step of it expects the same controls.
-            if (_handoverChanged && Event.current.type == EventType.Layout)
+            // Decided at the start of a round of drawing: every later step of it expects the same controls.
+            if (Event.current.type == EventType.Layout)
             {
+                if (_handoverChanged) _handover = Handover.TerminalHandover.Line();
                 _handoverChanged = false;
-                _handover = Handover.TerminalHandover.Line();
-                if (_handover == null || _handover.Given.Length == 0) _handoverOpen = _handoverSure = false;
+                _handoverShown = alive && _handover != null;
+                if (!_handoverShown || _handover.Given.Length == 0) _handoverOpen = _handoverSure = false;
             }
-            if (_handover == null) return false;
+            if (!_handoverShown) return false;
 
             bool open = _handoverOpen, given = _handover.Given.Length > 0, delete = false;
             EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
             GUILayout.Label(_handover.Text, EditorStyles.wordWrappedLabel);
             bool act = GUILayout.Button(!given ? "Restart without it" : open ? "Hide" : "See it", GUILayout.ExpandWidth(false));
-            bool close = GUILayout.Button(new GUIContent("✕", "Close this line"), GUILayout.ExpandWidth(false));
+            bool close = GUILayout.Button(new GUIContent("×", "Close this line"), GUILayout.ExpandWidth(false));
             EditorGUILayout.EndHorizontal();
             if (open)
             {

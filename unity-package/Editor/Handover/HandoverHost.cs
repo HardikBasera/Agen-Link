@@ -401,7 +401,7 @@ namespace AgenLink.Handover
             HashSet<string> names = null;
             return new LiveState
             {
-                Scene = scene.name ?? "", SceneUnsaved = scene.isDirty, Playing = EditorApplication.isPlaying, Compiling = EditorApplication.isCompiling,
+                Scene = string.IsNullOrEmpty(scene.name) ? "" : ChatTurns.OneName(scene.name, SecretScrubber.CleanWords), SceneUnsaved = scene.isDirty, Playing = EditorApplication.isPlaying, Compiling = EditorApplication.isCompiling,
                 CompileErrors = CompileWatcher.Snapshot().Where(m => m.Type == "Error").Select(m => OneLine(SecretScrubber.CleanWords(m.Message), 300)).ToList(),
                 Since = (work, change) => change.InScene ? (!known || change.Verb == "deleted" || work.Scene != scene.name || (names ?? (names = NamesIn(scene))).Contains(change.Name) ? "" : "not in the open scene now") : FileSince(change),
             };
@@ -409,6 +409,7 @@ namespace AgenLink.Handover
 
         private static string FileSince(WorkChange change)
         {
+            if (change.Name.Contains("[removed: ")) return "";   // cleaned: nobody can look for that file
             return Try(() =>
             {
                 var file = new FileInfo(Path.Combine(ProjectFolder(), change.Name));
@@ -432,8 +433,7 @@ namespace AgenLink.Handover
 
         private static string OneLine(string text, int most)
         {
-            string line = string.Join(" ", (text ?? "").Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
-            return line.Length <= most ? line : line.Substring(0, most - 3).TrimEnd() + "...";
+            return HandoverText.Shorten(string.Join(" ", (text ?? "").Split((char[])null, StringSplitOptions.RemoveEmptyEntries)), most);
         }
 
         /// <summary>"Claude", "Claude and Gemini", "Claude, ChatGPT and Gemini".</summary>

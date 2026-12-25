@@ -518,6 +518,29 @@ public class ClaudeSessionsTests
     }
 
     [Test]
+    public void TheNamesOfFilesAreCleanedToo()
+    {
+        Func<string, string> ours = AiSessions.WithoutOurs, secrets = AiSessions.WithoutSecrets;
+        AiSessions.WithoutSecrets = t => t.Replace("SECRET", "[removed]");
+        try
+        {
+            Talk talk = Start();
+            talk.Ask(_lab.At(1), "x");
+            talk.Edit(_lab.At(1), "Write", Path.Combine(_project, "Assets", "SECRET", "Door.cs"), creates: true);
+            talk.Edit(_lab.At(1), "Edit", Path.Combine(_project, "Assets", "SECRET", "Door.cs"));
+            talk.Say(_lab.At(1), "done");
+            Save(talk);
+            WorkChange change = _lab.Works("claude", _project, _lab.At(0), _lab.At(60)).Single().Turns.Single().Changes.Single();
+            Assert.AreEqual("created Assets/[removed]/Door.cs", change.Verb + " " + change.Name);
+        }
+        finally
+        {
+            AiSessions.WithoutOurs = ours;
+            AiSessions.WithoutSecrets = secrets;
+        }
+    }
+
+    [Test]
     public void LongTexts_KeepTheirStartAndEnd()
     {
         Talk talk = Start();

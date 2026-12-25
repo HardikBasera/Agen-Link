@@ -11,7 +11,7 @@ namespace AgenLink.Handover
 {
     /// <summary>
     /// The works of one project, one protected file each, in %LOCALAPPDATA%\AgenLink\handover\[project key]. Never throws for a
-    /// missing, damaged or locked file: such a work is simply not there. Safe to use from several threads.
+    /// missing, damaged or locked file: such a work is simply not there.
     /// </summary>
     internal sealed class HandoverStore
     {
@@ -23,7 +23,6 @@ namespace AgenLink.Handover
         private const int Format = 1;
         private const string LineName = "line.bin", OffName = "off.flag", SwitchedName = "switched.flag";
 
-        private readonly object _gate = new object();
         private readonly string _root, _folder;
         private readonly long _made;
         private readonly IKeyProtector _protector;
@@ -202,7 +201,7 @@ namespace AgenLink.Handover
                 o["v"] = Format;
                 o["made"] = _made;
                 byte[] bytes = _protector.Protect(new UTF8Encoding(false).GetBytes(o.ToString(Formatting.None)));
-                lock (_gate) MemoryFiles.WriteAtomic(Path.Combine(_folder, name), bytes, once: true);
+                MemoryFiles.WriteAtomic(Path.Combine(_folder, name), bytes, once: true);
                 return true;
             }
             catch (Exception)

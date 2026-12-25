@@ -49,7 +49,10 @@ namespace AgenLink.Handover
             DateTime newest = plan.Works.Max(w => HandoverRules.LastOf(w));
             List<Work> works = plan.Works.Where(w => newest - HandoverRules.LastOf(w) <= OldAfter).ToList();
             List<Said> turns = InOrder(works);
-            Said last = turns.LastOrDefault(), before = last == null || SaysSomething(last.Turn) ? null : turns.LastOrDefault(s => SaysSomething(s.Turn));
+            Said last = turns.LastOrDefault();
+            // "continue" and "thanks" need the request before them. In other languages that is a message that is short, was answered and changed nothing.
+            bool alone = last == null || (SaysSomething(last) && (Clean(last.Turn.Asked).Length > 25 || last.Turn.Changes.Count > 0 || last.Turn.End != TurnEnd.Answered));
+            Said before = alone ? null : turns.LastOrDefault(s => s != last && SaysSomething(s));
             Said spoke = turns.LastOrDefault(s => Clean(s.Turn.Said).Length > 0);
 
             string frame = say.Frame(plan.Works), more = "More of it, word for word, newest first: the tool agen_handover with page 1. Use it when something is unclear, before you ask the user again.\n";
@@ -61,7 +64,7 @@ namespace AgenLink.Handover
             string refused = room.Take(say.Refused(turns, last, 700));
             string changed = last == null ? "" : room.Take(say.Changed("That request changed: ", new[] { last }, 600, false));
             string words = spoke == before ? "" : room.Take(say.LastWords(spoke, last, Math.Min(1100, room.Left - 700)));
-            string steps = last == null ? "" : room.Take(say.Steps(turns, last, 450));
+            string steps = last == null ? "" : room.Take(say.Steps(turns, last, Math.Max(450, Math.Min(1500, room.Left - 2000))));
             string now = room.Take(say.UnityNow(Math.Min(650, room.Left)));
             if (before != null) order = room.Take(say.Before(before, Math.Min(2400, room.Free(order))));   // now it may take what the others left
             Func<int, string> changes = most => room.Take(say.Changed("Changed by earlier requests: ", turns.Where(t => t != last).Reverse(), Math.Min(most, room.Left), true));
@@ -76,22 +79,16 @@ namespace AgenLink.Handover
         public static WorkTurn LastAsked(HandoverPlan plan, out Work work)
         {
             List<Said> turns = InOrder(plan.Works);
-            Said last = turns.LastOrDefault(s => SaysSomething(s.Turn)) ?? turns.LastOrDefault();
+            Said last = turns.LastOrDefault(SaysSomething) ?? turns.LastOrDefault();
             work = last == null ? plan.Works[0] : last.Work;
             return last?.Turn;
         }
 
         private static List<Said> InOrder(List<Work> works) => works.SelectMany(w => w.Turns.Select(t => new Said(w, t))).OrderBy(s => s.Turn.At).ToList();
 
-        // A message made of such words only. In other languages it is one that is short, was answered and changed nothing.
-        private static readonly Regex GoOn = new Regex(@"^(?:\W*\b(?:please|pls|ok|okay|yes|yeah|yep|sure|thanks?|thx|you|great|nice|cool|good|perfect|awesome|looks?|it|that|this|with|now|go|on|ahead|continue|keep|going|carry|proceed|resume|do|again|try|next|and)\b)+\W*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly Regex GoOn = new Regex(@"^(?:\W*\b(?:please|pls|ok|okay|yes|yeah|yep|sure|thanks?|thx|you|great|nice|cool|good|perfect|awesome|looks?|it|that|this|with|now|go|on|ahead|continue|keep|going|carry|proceed|resume|do|again|try|next|and)\b)*\W*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-        /// <summary>False for "continue" and "thanks": the request before has to be told with it.</summary>
-        private static bool SaysSomething(WorkTurn turn)
-        {
-            string asked = Clean(turn.Asked);
-            return !GoOn.IsMatch(asked) && (asked.Length > 25 || turn.Changes.Count > 0 || turn.End != TurnEnd.Answered);
-        }
+        private static bool SaysSomething(Said s) => !GoOn.IsMatch(Clean(s.Turn.Asked));
 
         // ---- the longer record ----
 

@@ -150,6 +150,17 @@ namespace AgenLink.Handover.Tests
             Assert.AreEqual("next", Chat.Turns.Single().Asked);
         }
 
+        /// <summary>"thanks" reminds nobody of what the work was about.</summary>
+        [Test]
+        public void TheEmptyChat_ShowsTheLastRequestThatSaysSomething()
+        {
+            Snapshot("claude");
+            Say("i1", "make the door open", "i2");
+            Say("i3", "thanks", "i4");
+            Switch("codex");
+            Assert.AreEqual("Claude: make the door open", _record.Message.LastAi + ": " + _record.Message.LastAsked);
+        }
+
         [Test]
         public void GoingBack_BringsTheChatBack_AndTellsOnlyWhatHappenedMeanwhile()
         {

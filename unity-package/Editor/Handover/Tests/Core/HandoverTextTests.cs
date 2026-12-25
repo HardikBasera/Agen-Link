@@ -148,21 +148,32 @@ public class HandoverTextTests
     [TestCase("continue", false)]
     [TestCase("thanks!! looks great", true)]
     [TestCase("danke, sieht super aus", true)]
+    [TestCase("", true)]
     public void AMessageThatSaysNothingAlone_BringsTheRequestBeforeIt(string asked, bool answered)
     {
         string order = "add a crafting system:\n" + string.Join("\n", Enumerable.Range(1, 9).Select(i => i + ". requirement " + i + " with all that belongs to it, and never touch the slots directly").ToArray());
         string answer = "I built the list. " + string.Join(" ", Enumerable.Range(1, 90).Select(i => "part" + i).ToArray()) + " Shall I go on with the fuel?";
-        Work claude = Made("claude", Work.Chat, Turn(30, "a small island"), Turn(2, order, answer, TurnEnd.Limit)), chatGpt = Made("codex", Work.Chat, Turn(1, asked, "", answered ? TurnEnd.Answered : TurnEnd.Limit)), work;
+        Work claude = Made("claude", Work.Chat, Turn(30, "a small island"), Turn(2, order, answer, TurnEnd.Limit)), chatGpt = Made("codex", Work.Chat, Turn(1, asked, "", answered ? TurnEnd.Answered : TurnEnd.Limit));
         string text = Build("antigravity", null, chatGpt, claude);
-        StringAssert.Contains("The user's last request, today 13:00, to ChatGPT:\n> user: " + asked + "\n", text);
+        StringAssert.Contains("The user's last request, today 13:00, to ChatGPT:\n> user: " + (asked.Length > 0 ? asked : "(no words)") + "\n", text);
         StringAssert.Contains("\nWhat the user had asked before that, today 12:00, to Claude:\n> user: " + order.Replace("\n", "\n> ") + "\nNot finished: Claude reached its usage limit.\n> Claude: " + answer + "\n", text);
         Assert.AreEqual(1, Times(text, "1. requirement"));
         Assert.AreEqual(1, Times(text, "part90"));
         StringAssert.Contains("Earlier requests to Claude, oldest first:\n> user, yesterday 08:00: a small island\n", text);
-        // The empty chat shows the same request.
-        Assert.AreEqual(order, HandoverText.LastAsked(new HandoverPlan { Works = { chatGpt, claude } }, out work).Asked);
-        Assert.AreSame(claude, work);
+    }
+
+    /// <summary>"Last you asked": only words that say nothing are passed over, never a short request.</summary>
+    [TestCase("Please go on with this.", "make the door open")]
+    [TestCase("thanks!! looks great", "make the door open")]
+    [TestCase("", "make the door open")]
+    [TestCase("why is it pink?", "why is it pink?")]
+    public void TheEmptyChat_ShowsTheLastRequestThatSaysSomething(string asked, string shown)
+    {
+        Work claude = Made("claude", Work.Chat, Turn(3, "build a castle with four towers and a gate"), Turn(2, "make the door open")), chatGpt = Made("codex", Work.Chat, Turn(1, asked)), work;
+        Assert.AreEqual(shown, HandoverText.LastAsked(new HandoverPlan { Works = { chatGpt, claude } }, out work).Asked);
+        Assert.AreSame(shown == asked ? chatGpt : claude, work);
         Assert.AreEqual(asked, HandoverText.LastAsked(new HandoverPlan { Works = { chatGpt } }, out work).Asked);
+        Assert.IsNull(HandoverText.LastAsked(new HandoverPlan { Works = { Made("codex", Work.Chat) } }, out work));
     }
 
     [TestCase("too fast", true, true)]
@@ -172,9 +183,7 @@ public class HandoverTextTests
     {
         WorkTurn turn = Turn(1, asked, "ok", answered ? TurnEnd.Answered : TurnEnd.Limit);
         if (changed) turn.Changes.Add(new WorkChange { Name = "Assets/Coin.cs" });
-        Work work = Made("claude", Work.Chat, Turn(2, "make a door that opens when the player comes near"), turn), found;
-        StringAssert.DoesNotContain("had asked before that", Build("codex", null, work));
-        Assert.AreSame(turn, HandoverText.LastAsked(new HandoverPlan { Works = { work } }, out found));
+        StringAssert.DoesNotContain("had asked before that", Build("codex", null, Made("claude", Work.Chat, Turn(2, "make a door that opens when the player comes near"), turn)));
     }
 
     /// <summary>Without the answers the next AI would try the same again.</summary>
@@ -223,9 +232,12 @@ public class HandoverTextTests
     public void FailedSteps_StandOnlyWhereNoAnswerCame_TheLastOneFirst()
     {
         WorkTurn turn = Turn(1, "why does it not work?", "x", TurnEnd.Stopped);
-        turn.Failed.AddRange(Enumerable.Range(1, 9).Select(i => "Changed Water" + i + ".cs: " + new string('e', 60)));
+        turn.Failed.AddRange(Enumerable.Range(1, 9).Select(i => "Changed Water" + i + ".cs: " + new string('e', 40)));
         Work work = Made("claude", Work.Chat, turn);
         StringAssert.Contains("Steps that failed, the last one first:\n> Changed Water9.cs", Build("codex", null, work));
+        StringAssert.Contains("Water1.cs", Build("codex", null, work));
+        turn.Failed.AddRange(Enumerable.Range(10, 11).Select(i => "Changed Sand" + i + ".cs: " + new string('e', 40)));
+        StringAssert.Contains("Steps that failed, the last one first:\n> Changed Sand20.cs", Build("codex", null, work));
         StringAssert.DoesNotContain("Water1.cs", Build("codex", null, work));
         turn.End = TurnEnd.Answered;
         StringAssert.DoesNotContain("Water", Build("codex", null, work));

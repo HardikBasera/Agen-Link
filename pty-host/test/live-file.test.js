@@ -33,17 +33,21 @@ async function withHost(live, body) {
   }
 }
 
-test('the file gets the current time again and again, and is written when it is missing', async () => {
-  await withHost((dir) => path.join(dir, 'work.live'), async (dir, child, port) => {
-    const file = path.join(dir, 'work.live');
-    await until(() => exists(file), 'the missing file is written');
+test('the file gets the current time again and again; once it is deleted it stays away until Unity writes it again', async () => {
+  const old = new Date(Date.now() - 3600 * 1000);
+  const write = (file) => { fs.writeFileSync(file, ''); fs.utimesSync(file, old, old); return file; }; // as Unity does when a Terminal starts
+  await withHost((dir) => write(path.join(dir, 'work.live')), async (dir, child, port) => {
+    const file = path.join(dir, 'work.live'), current = () => Date.now() - fs.statSync(file).mtimeMs < 5000;
+    await until(current, 'its time is current');
     assert.strictEqual(fs.readFileSync(file, 'utf8'), '', 'only its time says something');
-
-    const old = new Date(Date.now() - 3600 * 1000);
     fs.utimesSync(file, old, old);
-    await until(() => Date.now() - fs.statSync(file).mtimeMs < 5000, 'its time is current');
-    fs.rmSync(file); // the user deleted the record while this Terminal runs
-    await until(() => exists(file), 'it is written again');
+    await until(current, 'its time is current again');
+
+    fs.rmSync(file); // the user deleted the record or switched the feature off: nothing may be kept
+    await wait(4000); // the timer has run
+    assert.deepStrictEqual([fs.readdirSync(dir), child.exitCode], [[], null]);
+    write(file); // on again, while the same Terminal runs
+    await until(current, 'it is kept current again');
 
     // The program inside, and everything it starts, learns nothing about it.
     const sock = net.connect(port, '127.0.0.1'), dec = new Decoder();

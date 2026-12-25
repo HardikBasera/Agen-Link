@@ -90,6 +90,22 @@ test('the program in the terminal does not receive the terminal\'s secret', asyn
   } finally { c.sock.destroy(); child.kill(); }
 });
 
+test('a Claude in the terminal is not taken for a part of the Claude that started Unity', async () => {
+  // The Claude desktop app and scripts leave these names to what they start. Claude would write the second into every record of the
+  // terminal's session, and Unity would not find the session any more. The user's own settings stay.
+  const childScript = 'const n=Object.keys(process.env),h=(k)=>n.includes(k);'
+    + 'console.log("REPORT:"+JSON.stringify([h("CLAUDECODE"),h("CLAUDE_CODE_ENTRYPOINT"),h("CLAUDE_CONFIG_DIR")]));setInterval(()=>{},1000);';
+  const { child, port } = await startHost({
+    UBPTY_TOKEN: 'secret', UBPTY_CMD: process.execPath, UBPTY_ARGS: JSON.stringify(['-e', childScript]),
+    CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', CLAUDE_CONFIG_DIR: 'kept',
+  });
+  const c = connectTo(port, 'secret');
+  try {
+    assert.ok(await until(() => /REPORT:(\[.*\])/.test(c.out)), 'no report, got: ' + JSON.stringify(c.out));
+    assert.deepStrictEqual(JSON.parse(c.out.match(/REPORT:(\[.*\])/)[1]), [false, false, true]);
+  } finally { c.sock.destroy(); child.kill(); }
+});
+
 test('a connection that has not signed in leaves the terminal connected', async () => {
   const childScript = 'process.stdin.setRawMode(true);process.stdin.on("data",d=>process.stdout.write("ECHO:"+d));setInterval(()=>{},1000);';
   const { child, port } = await startHost({

@@ -110,7 +110,7 @@ test('stop works mid-reply and while an approval is open, and the chat carries o
   c.say('slow'); await c.until(() => c.find('text').length === 1, 'text');
   c.cmd({ t: 'stop' }); await ended(c); assert.equal(c.find('turn')[0].status, 'stopped');
   c.say('write'); await c.phase('waiting');
-  c.cmd({ t: 'stop' }); await ended(c, 2); assert.equal(c.find('ask')[0].status, 'denied');
+  c.cmd({ t: 'stop' }); await ended(c, 2); assert.equal(c.find('ask')[0].status, 'closed', 'the user never said no');
   await c.phase('ready'); c.say('hi'); await ended(c, 3); assert.equal(c.find('turn')[2].status, 'ok');
 });
 test('new chat during an approval clears everything', async () => {
@@ -198,7 +198,7 @@ test('restored questions that were still open are closed, and a running step has
     { id: 'i4', kind: 'ask', title: 'Delete it?', status: 'open' },
   ]));
   const { c } = await ready({ config: { resume: 'old-chat', restore: file } });
-  assert.deepEqual(c.items.map((i) => i.status), [undefined, 'fail', 'denied', 'denied']);
+  assert.deepEqual(c.items.map((i) => i.status), [undefined, 'fail', 'closed', 'closed']);
   assert.equal(c.items[1].running, 0);
   assert.equal(c.session.phase, 'ready');
   c.close();
@@ -226,7 +226,13 @@ test('restarting in the middle of a reply closes that reply', async () => {
   const { c } = await ready();
   c.say('write'); await c.phase('waiting');
   c.cmd({ t: 'restart' }); await c.phase('ready');
-  assert.equal(c.find('turn')[0].status, 'error'); assert.equal(c.find('step')[0].status, 'fail'); assert.equal(c.find('ask')[0].status, 'denied');
+  assert.equal(c.find('turn')[0].status, 'error'); assert.equal(c.find('step')[0].status, 'fail'); assert.equal(c.find('ask')[0].status, 'closed');
+});
+test('only a click on No is a refusal: a card that a pause or the program itself closes is not', async () => {
+  const { c } = await ready();
+  c.say('write'); await c.phase('waiting'); c.cmd({ t: 'pause' }); await c.phase('paused'); assert.equal(c.find('ask')[0].status, 'closed');
+  c.cmd({ t: 'restart' }); await c.phase('ready');
+  c.say('withdraw'); await ended(c, 2); assert.equal(c.find('ask')[1].status, 'closed');
 });
 test('the account cannot be switched in the middle of a reply', async () => {
   const { c } = await ready();
@@ -319,6 +325,18 @@ test('only the empty result of the held message is skipped, not one of the user\
   begin(); s.onMessage({ type: 'assistant', message: { content: [{ type: 'text', text: 'Hi' }] } }); s.onMessage({ ...empty, num_turns: 1 }); assert.equal(s.turn, null);
   assert.equal(s.held, null, 'forgotten when the reply begins');
 });
+test('a stop that only met the held message is sent again for the user\'s own', () => {
+  const s = new ChatSession({ cwd, exe: process.execPath }, () => {}), sent = [];
+  s.child = { stdin: { write: (line) => sent.push(JSON.parse(line).request.subtype), end() {} }, kill() {} };
+  s.turn = { user: 'i1', at: Date.now(), changes: { objects: [], files: [] }, open: [] }; s.held = 'u1';
+  s.stop(); assert.deepEqual(sent, ['interrupt']);
+  const empty = { type: 'result', is_error: false, num_turns: 0, result: '' };
+  s.onMessage({ ...empty, user_message_uuid: 'u1' }); // Claude had not come to the user's words yet
+  assert.deepEqual(sent, ['interrupt', 'interrupt']); assert.ok(s.turn, 'it goes on until Claude says that it stopped');
+  s.onMessage({ ...empty, user_message_uuid: 'u2' }); assert.equal(s.turn, null); assert.equal(s.items[s.items.length - 1].status, 'stopped');
+  assert.deepEqual(sent, ['interrupt', 'interrupt']);
+  s.resetRun(); // its timers
+});
 test('a message that is refused leaves no trace of the handover', async () => {
   const { h, c } = await ready();
   c.cmd({ t: 'send', text: 'look', attachments: [{ kind: 'file', name: 'x.txt', path: 'gone.txt' }], handover: { from: 'ChatGPT', text: HAND } });
@@ -338,16 +356,18 @@ test('how a reply ended: a limit with its end, no connection, signed out, stoppe
   c.say('noserver'); await ended(c, 2); assert.equal(c.find('turn')[1].why, 'offline'); assert.match(c.find('turn')[1].message, /can't be reached/);
   c.say('slow'); await c.until(() => c.find('text').length === 1, 'text'); c.cmd({ t: 'stop' }); await ended(c, 3); assert.equal(c.find('turn')[2].why, 'stopped');
   c.say('hi'); await ended(c, 4); assert.equal(c.find('turn')[3].why, undefined);
-  c.say('signedout'); await c.phase('signedOut'); assert.equal(c.find('turn')[4].why, 'signin');
+  c.say('limit'); await ended(c, 5); assert.deepEqual([c.find('turn')[4].why, c.find('turn')[4].until], ['limit', limit.until], 'Claude says the time only once');
+  c.say('signedout'); await c.phase('signedOut'); assert.equal(c.find('turn')[5].why, 'signin');
 });
 test('the programs\' own words for a lost connection, a limit and signing in', () => {
   const why = (text) => friendly(text).why;
   for (const text of ['API Error: Connection dropped (ECONNRESET). Check the gateway set in ANTHROPIC_BASE_URL, then try again.', 'API Error: Unable to connect to API (ConnectionRefused)',
-    'stream disconnected before completion: error sending request', 'There was a network issue connecting to the server, please try again.']) assert.equal(why(text), 'offline', text);
+    'stream disconnected before completion: error sending request', 'stream disconnected before completion: Transport error: network error: error decoding response body', 'There was a network issue connecting to the server, please try again.']) assert.equal(why(text), 'offline', text);
   for (const text of ["You've hit your 5-hour limit · resets 11:18am (Asia/Kolkata)", 'API Error: Request rejected (429) · limit', "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro) or try again at 11:19 AM.",
-    'You have exhausted your quota on this model.', 'You exceeded your current quota.', 'Credit balance is too low']) assert.equal(why(text), 'limit', text);
+    'You have exhausted your quota on this model.', 'You exceeded your current quota.', 'Credit balance is too low', 'stream disconnected before completion: Rate limit reached for this model. Please try again in 2s.']) assert.equal(why(text), 'limit', text);
   assert.equal(why('Not logged in · Please run /login'), 'signin');
-  for (const text of ['Prompt is too long', "Codex ran out of room in the model's context window.", 'Something else']) assert.equal(why(text), '', text);
+  for (const text of ['Prompt is too long', "Codex ran out of room in the model's context window.", 'Something else',
+    'stream disconnected before completion: The server had an error while processing your request. (request ID req_123)']) assert.deepEqual(friendly(text), { why: '', text }, 'the connection is fine');
 });
 test('a failed step keeps the first line of its error, a refused one does not', async () => {
   const { c } = await ready();
@@ -370,6 +390,27 @@ test('a conversation that is gone is said, and the first snapshot after it says 
   c.close();
   const again = connect(h.port); await again.phase('ready'); assert.deepEqual(again.lost, [false], 'said once');
   again.say('hi'); await ended(again, 2); assert.equal(again.find('turn')[1].status, 'ok');
+});
+test('a message that Claude never took, because it was ended first, is a lost chat: said once, not in an empty chat', async () => {
+  const { h, c } = await ready({ config: { stopTimeout: 300 } });
+  const notes = () => c.find('turn').filter((t) => t.status === 'note').map((t) => t.message);
+  const restart = async () => { const n = h.state().starts + 1; c.cmd({ t: 'restart' }); await c.until(() => h.state().starts === n && c.session.phase === 'ready', 'start ' + n); };
+  await restart(); assert.deepEqual(c.items, [], 'nothing was said yet');
+  c.cmd({ t: 'send', text: 'toolserver', handover: { from: 'ChatGPT', text: HAND } }); await c.until(() => c.find('handover').length === 1, 'sent');
+  c.cmd({ t: 'stop' }); await c.until(() => h.state().starts === 3 && c.session.phase === 'ready', 'a new Claude');
+  assert.ok(!h.state().args.includes('--resume'), 'it had not named the conversation yet');
+  assert.deepEqual(notes(), ['Claude lost this chat and starts without the earlier messages.']);
+  assert.deepEqual([c.kinds(), c.lost], [['user', 'handover', 'turn', 'turn'], [false, true]]);
+  await restart(); assert.equal(notes().length, 1, 'said once');
+  c.say('hi'); await ended(c, 3); await restart(); assert.equal(notes().length, 1, 'this one goes on');
+  c.cmd({ t: 'newChat' }); await c.until(() => c.items.length === 0 && c.session.phase === 'ready', 'fresh chat'); await restart(); assert.deepEqual(c.items, []);
+});
+test('a chat that came back without its messages is called lost too when it is gone, and once', async () => {
+  const { h, c } = await ready({ config: { resume: 'gone-1', restore: restoreFile('[{"id":').file }, state: { gone: 'gone-1' } });
+  const lost = () => c.find('turn').filter((t) => /lost this chat/.test(t.message)).length;
+  await c.until(() => lost() === 1, 'the note'); await c.phase('ready');
+  const n = h.state().starts + 1; c.cmd({ t: 'restart' }); await c.until(() => h.state().starts === n && c.session.phase === 'ready', 'start ' + n);
+  assert.equal(lost(), 1);
 });
 test('why the chat was emptied', async () => {
   const { c } = await ready();

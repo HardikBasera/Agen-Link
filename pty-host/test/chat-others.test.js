@@ -73,6 +73,7 @@ for (const cli of Object.keys(CLIS)) {
     assert.equal(c.find('ask')[0].title, 'Create hi.txt?');
     assert.match(c.find('ask')[0].code, /hi/);
     c.answer(false); await c.ended();
+    assert.equal(c.find('ask')[0].status, 'denied');
     assert.ok(!fs.existsSync(hi));
     assert.equal(c.find('changes').length, 0);
     assert.equal(c.find('step')[0].status, 'fail');
@@ -111,7 +112,7 @@ for (const cli of Object.keys(CLIS)) {
     assert.equal(c.find('turn')[0].status, 'stopped');
     c.say('write'); await c.phase('waiting');
     c.s.handle({ t: 'stop' }); await c.ended(2);
-    assert.equal(c.find('ask')[0].status, 'denied');
+    assert.equal(c.find('ask')[0].status, 'closed', 'the user never said no');
     c.say('hi'); await c.ended(3);
     assert.equal(c.find('turn')[2].status, 'ok');
     assert.equal(c.state().starts, 1);
@@ -248,6 +249,8 @@ for (const cli of Object.keys(CLIS)) {
     assert.deepEqual([note.status, note.message], ['note', `${cli} lost this chat and starts without the earlier messages.`]);
     assert.deepEqual(c.lost, [true]); assert.equal(c.s.snapshot().lost, undefined);
     assert.equal(c.state().resumed, undefined);
+    await c.s.handle({ t: 'restart' }); await c.phase('ready');
+    assert.equal(c.find('turn').length, 2, 'nothing was said since, so nothing more is lost'); assert.deepEqual(c.lost, [true]);
     c.say('hi'); await c.ended(3); assert.equal(c.find('user').length, 2, 'the messages stay on screen');
     c.s.handle({ t: 'newChat' }); await c.until(() => !c.s.items.length && c.s.session.phase === 'ready', 'new chat');
     c.s.handle({ t: 'signOut' }); await c.phase('signedOut');
@@ -338,6 +341,14 @@ test('codex: a model from its settings that this account cannot use says so once
   c.say('hi'); await c.ended(1);
   assert.equal(notes(c).length, 0);
 });
+test('codex: a lost chat is said although a note about the model came after the last message', async () => {
+  const c = await chat('codex', { state: { configured: 'too-new' } });
+  c.say('hi'); await c.ended(2);
+  c.s.kill(); await gone(c.state().pid);
+  fs.writeFileSync(process.env.FAKE_STATE, JSON.stringify({ ...c.state(), gone: c.s.sid }));
+  await c.s.handle({ t: 'restart' }); await c.phase('ready');
+  assert.match(notes(c)[1], /lost this chat/);
+});
 test('codex: a saved model that is gone is mentioned', async () => {
   const c = await chat('codex', { model: 'retired' });
   assert.equal(c.s.session.model, 'big');
@@ -386,7 +397,11 @@ test('codex: the kind of an error that it names itself counts, whatever its word
   const ended = async (codexErrorInfo, message = 'Something odd') => { c.s.turn = { user: 'i1', at: Date.now(), changes: { objects: [], files: [] }, open: [] }; c.s.onTurnEnd({ id: 'x', status: 'failed', error: { message, codexErrorInfo } }); return c.find('turn').pop(); };
   assert.equal((await ended('organizationSpendLimitExceeded')).why, 'limit');
   assert.equal((await ended({ httpConnectionFailed: { httpStatusCode: null } })).why, 'offline');
+  assert.equal((await ended({ responseStreamConnectionFailed: { httpStatusCode: null } })).why, 'offline');
   assert.equal((await ended({ responseStreamDisconnected: { httpStatusCode: 503 } })).why, undefined);
+  const server = await ended({ responseStreamDisconnected: { httpStatusCode: null } }, 'The server had an error (request ID req_123).');
+  assert.deepEqual([server.why, server.message], [undefined, 'The server had an error (request ID req_123).'], 'there was a connection');
+  assert.equal((await ended({ activeTurnNotSteerable: { turnKind: 'review' } })).why, undefined);
   assert.equal((await ended('contextWindowExceeded')).why, undefined);
   assert.equal((await ended({ httpConnectionFailed: { httpStatusCode: 401 } })).why, 'signin'); assert.equal(c.s.session.phase, 'signedOut');
 });
@@ -395,10 +410,26 @@ test('antigravity: its own errors come as a finished reply; they are shown as th
   c.say('quota'); await c.ended();
   assert.deepEqual(c.s.items.map((i) => i.kind), ['user', 'turn']);
   assert.deepEqual([c.find('turn')[0].status, c.find('turn')[0].why, c.find('turn')[0].message], ['error', 'limit', 'You have exhausted your quota on this model.']);
+  const end = () => { const { status, why, message } = c.find('turn').pop(); return [status, why, message]; };
+  // The usual moment: after some steps, whose tokens were counted.
   c.say('quota before'); await c.ended(2);
-  assert.deepEqual([c.find('text').map((t) => t.text), c.find('turn')[1].why], [['Let me look first. '], 'limit'], 'what it had said stays');
-  c.say('careful'); await c.ended(3);
-  assert.deepEqual([c.find('text')[1].text, c.find('turn')[2].status], ['\n⚠ This deletes the door.\n', 'ok'], 'a line that only looks like it is a reply');
+  assert.deepEqual(c.find('text').map((t) => t.text), ['Let me look first. '], 'what it had said stays');
+  assert.deepEqual(end(), ['error', 'limit', 'You have exhausted your quota on this model.']);
+  c.say('noserver before'); await c.ended(3); assert.deepEqual(end().slice(0, 2), ['error', 'offline']);
+  c.say('overloaded before'); await c.ended(4); assert.deepEqual(end(), ['error', undefined, 'The model is overloaded.']);
+  c.say('careful'); await c.ended(5);
+  assert.deepEqual([c.find('text').pop().text, end()[0]], ['\n⚠ This deletes the door.\n', 'ok'], 'a line that only looks like it is a reply');
+});
+test('antigravity: a command that it carries out itself goes alone, and what is hidden goes with the next message', async () => {
+  const c = await chat('antigravity'), handover = { from: 'Claude', text: HAND };
+  const send = async (text, more) => { const n = c.find('turn').length + 1; c.s.handle({ t: 'send', text, ...more }); await c.ended(n); return c.state().turn.prompt.map((p) => p.text || p.resource.text); };
+  assert.deepEqual(await send('/usage', { handover, news: 'Undone.' }), ['/usage']); // with anything beside it, it would be a question to the model
+  assert.equal(c.find('handover').length, 0, 'so Unity gives it again');
+  assert.deepEqual(await send(' /compact\n', { handover }), [' /compact\n']);
+  assert.deepEqual(await send('/plan a door', { handover, news: 'Undone again.' }), ['/plan a door', '[From Agen-Link] Undone.\nUndone again.\n\n' + HAND], 'this one is work for the model');
+  assert.deepEqual(await send('hi'), ['hi'], 'once'); assert.equal(c.find('handover').length, 1);
+  await send('/usage', { news: 'Undone.' }); c.s.handle({ t: 'newChat' }); await c.until(() => c.s.items.length === 0 && c.s.session.phase === 'ready', 'fresh chat');
+  assert.deepEqual(await send('hi'), ['hi'], 'it was about the old chat');
 });
 test('antigravity: a conversation that could not be opened at once is tried again', async () => {
   const c = await chat('antigravity', { state: { busyOnce: true } });

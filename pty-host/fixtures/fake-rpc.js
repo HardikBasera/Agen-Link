@@ -88,7 +88,9 @@ const CODEX = {
 const options = () => [{ id: 'model', options: [{ value: 'gem', name: 'Gem' }], currentValue: 'gem' }, { id: 'thought_level', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }], currentValue: level }];
 const update = (u) => note('session/update', { sessionId: 's1', update: u });
 async function agyTurn(text) {
-  const say = (t) => { for (const w of t.match(/\S+\s*/g)) update({ sessionUpdate: 'agent_message_chunk', messageId: 'm' + turns, content: { type: 'text', text: w } }); };
+  let usage; // all tokens of this reply, counted after each request that went through
+  const counted = () => { usage = { inputTokens: 12, outputTokens: 5, totalTokens: 17 }; update({ sessionUpdate: 'usage_update', used: 17, size: 1048576, _meta: { antigravity: { turnUsage: usage } } }); };
+  const say = (t) => { for (const w of t.match(/\S+\s*/g)) update({ sessionUpdate: 'agent_message_chunk', messageId: 'm' + turns, content: { type: 'text', text: w } }); counted(); };
   const call = async (c, needsAsk, work) => {
     const base = { toolCallId: 'k' + n++, kind: 'execute', ...c };
     update({ sessionUpdate: 'tool_call', ...base, status: 'in_progress' });
@@ -103,10 +105,11 @@ async function agyTurn(text) {
   turns++;
   if (/crash/.test(text)) process.exit(3);
   if (/fails/.test(text)) throw { code: -32603, message: 'Quota reached. Try again tomorrow.' };
-  // Its own errors come as a finished reply: one line with this sign, and no numbers of tokens used.
-  const own = /quota/.test(text) ? 'You have exhausted your quota on this model.' : /noserver/.test(text) ? 'There was a network issue connecting to the server, please try again.' : '';
-  if (own) { if (/before/.test(text)) say('Let me look first. '); update({ sessionUpdate: 'agent_message_chunk', messageId: 'step-' + turns, content: { type: 'text', text: `\n⚠ ${own}\n` } }); return { stopReason: 'end_turn' }; }
-  if (/careful/.test(text)) { update({ sessionUpdate: 'agent_message_chunk', messageId: 'c' + turns, content: { type: 'text', text: '\n⚠ This deletes the door.\n' } }); return { stopReason: 'end_turn', usage: { totalTokens: 9 } }; }
+  // Its own errors come as a finished reply: one line with this sign, after which nothing is counted. The numbers at the end are those of the requests before.
+  const own = /quota/.test(text) ? 'You have exhausted your quota on this model.' : /noserver/.test(text) ? 'There was a network issue connecting to the server, please try again.'
+    : /overloaded/.test(text) ? 'agent executor error: generating and executing: Error 503, Message: The model is overloaded., Status: UNAVAILABLE, Details: []' : '';
+  if (own) { if (/before/.test(text)) say('Let me look first. '); update({ sessionUpdate: 'agent_message_chunk', messageId: 'step-' + turns, content: { type: 'text', text: `\n⚠ ${own}\n` } }); return { stopReason: 'end_turn', usage }; }
+  if (/careful/.test(text)) { update({ sessionUpdate: 'agent_message_chunk', messageId: 'c' + turns, content: { type: 'text', text: '\n⚠ This deletes the door.\n' } }); counted(); return { stopReason: 'end_turn', usage }; }
   if (/plan/.test(text)) for (const status of ['pending', 'completed']) update({ sessionUpdate: 'plan', entries: [{ content: 'Add a door', priority: 'medium', status: 'completed' }, { content: 'Make it open', priority: 'medium', status: 'in_progress' }, { content: 'Add a sound', priority: 'low', status }] });
   if (/slow/.test(text)) { for (let i = 0; i < 200 && !stopped; i++) { say('word '); await wait(20); } if (stopped) return { stopReason: 'cancelled' }; }
   if (/write/.test(text)) {
@@ -120,7 +123,7 @@ async function agyTurn(text) {
   if (/odd/.test(text)) await call({ name: 'brand_new_tool', rawInput: { x: 1 } }, true, () => 'ok');
   if (/broken/.test(text)) { const base = { toolCallId: 'k' + n++, kind: 'execute', name: 'run_command', rawInput: { CommandLine: 'type gone.txt' } }; update({ sessionUpdate: 'tool_call', ...base, status: 'in_progress' }); update({ sessionUpdate: 'tool_call_update', ...base, status: 'failed', rawOutput: 'The system cannot find the file.\nMore about it.' }); }
   say('Hello there friend');
-  return { stopReason: 'end_turn', usage: { inputTokens: 12, outputTokens: 5, totalTokens: 17 } };
+  return { stopReason: 'end_turn', usage };
 }
 const AGY = {
   initialize: () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: true, embeddedContext: !state().noEmbed } } }),

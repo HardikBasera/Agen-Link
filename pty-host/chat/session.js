@@ -24,7 +24,7 @@ function friendly(text, ai = 'Claude', hint = '') {
   text = String(text || '').trim();
   if (text.startsWith('{')) try { const o = JSON.parse(text); text = String((o.error || {}).message || o.message || text); } catch (_) { /* not JSON after all */ }
   const why = hint || (/not logged in|\/login|authenticat|unauthorized|oauth token|\b401\b/i.test(text) ? 'signin'
-    : /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|fetch failed|unable to connect|connection (error|dropped|refused|reset)|ECONNRESET|network (issue|error)|error sending request|stream disconnected/i.test(text) ? 'offline'
+    : /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|fetch failed|unable to connect|connection (error|dropped|refused|reset)|ECONNRESET|network (issue|error)|error sending request/i.test(text) ? 'offline'
     : LIMIT.test(text) ? 'limit' : '');
   if (why === 'signin') return { why, signedOut: true, text: 'You need to sign in again.' };
   if (why === 'offline') return { why, text: ai + " can't be reached. Check your internet connection, then try again." };
@@ -72,7 +72,7 @@ class ChatSession {
   resetRun() {
     clearTimeout(this.stopTimer); // it must never fire at the next run
     for (const done of (this.ctl || new Map()).values()) done({ subtype: 'error' });
-    this.child = null; this.ctl = new Map(); this.open = new Map(); this.tools = new Map(); this.turn = null; this.live = null; this.stopping = false; this.held = null;
+    this.child = null; this.ctl = new Map(); this.open = new Map(); this.tools = new Map(); this.turn = null; this.live = null; this.stopping = false; this.held = null; this.resets = 0;
   }
 
   /**
@@ -90,7 +90,7 @@ class ChatSession {
       return;
     }
     for (const i of items) {
-      if ((i.kind === 'ask' || i.kind === 'question') && i.status === 'open') i.status = 'denied'; // the old helper took its answer with it
+      if ((i.kind === 'ask' || i.kind === 'question') && i.status === 'open') i.status = 'closed'; // the old helper took its answer with it
       if (i.kind === 'step' && i.status === 'run') { i.running = 0; i.failed = i.count; i.status = 'fail'; } // as when a reply ends early
       const n = /^i(\d+)$/.exec(i.id);
       if (n) this.nextId = Math.max(this.nextId, Number(n[1]) + 1);
@@ -101,10 +101,16 @@ class ChatSession {
 
   // ---- telling Unity ----
   snapshot() { return { t: 'snapshot', session: this.session, items: this.items, ...(this.lost ? { lost: true } : {}) }; }
-  /** The AI's own conversation is gone (deleted, or cleaned up). Unity is told once, so that it counts what follows as a new one. */
+  /**
+   * Every start without the AI's own conversation comes here: it is gone (deleted, or cleaned up), or never began, because the program
+   * was ended first. Unity is told once, so that it counts what follows as a new one.
+   */
   lose() {
-    if (!this.unseen && !this.items.some((i) => i.kind === 'user')) return; // nothing was said, so nothing is lost: ChatGPT keeps no file of an empty chat
-    this.put({ kind: 'turn', status: 'note', message: `${this.ai} lost this chat and starts without the earlier messages.` });
+    const message = `${this.ai} lost this chat and starts without the earlier messages.`;
+    const since = this.items.slice(this.items.findLastIndex((i) => i.message === message) + 1);
+    if (!this.unseen && !since.some((i) => i.kind === 'user')) return; // nothing was said, so nothing is lost: ChatGPT keeps no file of an empty chat
+    this.unseen = false;
+    this.put({ kind: 'turn', status: 'note', message });
     this.lost = true;
     if (this.out(this.snapshot()) !== false) this.lost = false; // false: nobody is connected, so the next snapshot says it
   }
@@ -140,7 +146,7 @@ class ChatSession {
       '--include-partial-messages', '--permission-prompt-tool', 'stdio', ...(this.cfg.args || [])];
     if (s.model && s.model !== 'default') args.push('--model', s.model);
     if (s.effort) args.push('--effort', s.effort);
-    if (resume) { args.push('--resume', resume); this.sid = resume; }
+    if (resume) { args.push('--resume', resume); this.sid = resume; } else this.lose();
     const child = this.spawnCli(args);
     this.resuming = !!resume;
     const init = await this.control({ subtype: 'initialize' });
@@ -185,7 +191,7 @@ class ChatSession {
     });
     const gone = (why) => {
       if (this.child !== child) return;
-      if (this.resuming && /no conversation found/i.test(err)) { this.child = null; this.resetRun(); this.sid = null; this.lose(); this.start(); return; }
+      if (this.resuming && /no conversation found/i.test(err)) { this.child = null; this.resetRun(); this.sid = null; this.start(); return; }
       const f = friendly(why || (this.quietErrors ? '' : err), this.ai), stopped = this.stopping;
       this.child = null;
       this.closeAsks();
@@ -230,7 +236,7 @@ class ChatSession {
       const us = (m.mcp_servers || []).find((x) => x.name === 'agenlink');
       const unity = !us || us.status === 'failed' ? 'missing' : 'ok';
       if (unity !== this.session.unity) this.set({ unity });
-    } else if (m.type === 'rate_limit_event') { const r = m.rate_limit_info || {}; if (this.turn) this.turn.resets = r.status === 'rejected' ? r.resetsAt : 0; }
+    } else if (m.type === 'rate_limit_event') { const r = m.rate_limit_info || {}; this.resets = r.status === 'rejected' ? r.resetsAt : 0; } // only sent when it changes
     else if (m.parent_tool_use_id) { /* a helper's inner work: its own step already shows */ }
     else if (m.type === 'stream_event') { this.held = null; this.onStream(m.event || {}); }
     else if (m.type === 'assistant') {
@@ -288,7 +294,11 @@ class ChatSession {
   onResult(m) {
     if (this.resuming) return undefined; // only a conversation that is gone answers now; how the program ends says so too
     // The held message (see tell) gets an empty result of its own, before the user's reply has begun.
-    if (this.held && m.num_turns === 0 && !m.is_error && (m.user_message_uuid ? m.user_message_uuid === this.held : !m.result)) { this.held = null; return undefined; }
+    if (this.held && m.num_turns === 0 && !m.is_error && (m.user_message_uuid ? m.user_message_uuid === this.held : !m.result)) {
+      this.held = null;
+      if (this.stopping) this.interrupt(); // the first one may have met only the held message
+      return undefined;
+    }
     if (this.stopping) return this.finishStop();
     if (!m.is_error) {
       if (this.turn && this.turn.unshown) this.put({ kind: 'text', text: this.turn.unshown });
@@ -296,7 +306,7 @@ class ChatSession {
       return this.set({ phase: 'ready' });
     }
     const limited = m.api_error === 'usage_limit_reached' || m.api_error_status === 429;
-    return this.failTurn(m.result || (m.errors || []).join('\n'), limited ? 'limit' : '', limited && this.turn ? iso(this.turn.resets) : '');
+    return this.failTurn(m.result || (m.errors || []).join('\n'), limited ? 'limit' : '', limited ? iso(this.resets) : '');
   }
   failTurn(text, hint, until) {
     const f = friendly(text, this.ai, hint);
@@ -346,7 +356,8 @@ class ChatSession {
     act(a);
     if (!this.open.size && this.turn && !this.stopping) this.set({ phase: 'working' });
   }
-  closeAsks(request) { for (const [id, a] of [...this.open]) if (!request || a.request === request) this.settle(id, 'denied', (x) => { if (!request) x.no(NO); }); }
+  /** Not 'denied': that is only a click on No, and the next AI is told what the user refused. */
+  closeAsks(request) { for (const [id, a] of [...this.open]) if (!request || a.request === request) this.settle(id, 'closed', (x) => { if (!request) x.no(NO); }); }
 
   // ---- commands from Unity ----
   async handle(c) {
@@ -394,18 +405,20 @@ class ChatSession {
     const turn = (this.turn = { user: user.id, at: Date.now(), changes: { objects: [], files: [] }, open: [] });
     this.set({ phase: 'working', error: '', title: this.session.title || (c.text || (c.attachments[0] || {}).name || 'New chat').slice(0, 80) });
     // What the user did not write: the last changes were undone, or what was done with another AI (Unity builds and cleans that text).
-    const hand = c.handover && String(c.handover.text || '').trim() ? c.handover : null;
-    const hidden = [c.news && `[From Agen-Link] ${c.news}`, hand && hand.text].filter(Boolean).join('\n\n');
+    const hand = c.handover && String(c.handover.text || '').trim() ? c.handover : null, news = [this.news, c.news].filter(Boolean).join('\n');
+    const hidden = [news && `[From Agen-Link] ${news}`, hand && hand.text].filter(Boolean).join('\n\n');
+    this.news = '';
     if (hidden) {
       const way = await this.tell(content, hidden);
       if (this.turn !== turn) return undefined; // stopped meanwhile, or the program is gone
-      if (hand) this.put({ kind: 'handover', from: String(hand.from || ''), text: hand.text, way }); // what Unity goes by: the AI has it
+      if (!way) this.news = news; // goes with the next message; the summary Unity gives again by itself
+      else if (hand) this.put({ kind: 'handover', from: String(hand.from || ''), text: hand.text, way }); // what Unity goes by: the AI has it
     }
     return this.deliver(content);
   }
   /**
    * Gives the AI a text that is not the user's words, without breaking their @file and /command. Claude keeps such a message for its
-   * next request and does not answer it. @returns how it went, for the item Unity keeps
+   * next request and does not answer it. @returns how it went, for the item Unity keeps; empty when it can't go with this message
    */
   async tell(content, text) {
     if (number(this.version) < number(HOLDS)) return this.behind(content, text);
@@ -444,7 +457,7 @@ class ChatSession {
   }
   refusePaused() { this.set({ error: `${this.ai} is paused for an update. Try again when it's back.` }); }
   /** @param why 'new' for New chat, 'account' when the account changes: Unity keeps the two apart */
-  clear(why = 'new') { clearTimeout(this.stopTimer); this.kill(); this.resetRun(); this.items = []; this.unseen = false; this.allowed.clear(); this.sid = null; this.session.title = ''; this.out({ t: 'clear', why }); }
+  clear(why = 'new') { clearTimeout(this.stopTimer); this.kill(); this.resetRun(); this.items = []; this.unseen = false; this.news = ''; this.allowed.clear(); this.sid = null; this.session.title = ''; this.out({ t: 'clear', why }); }
   fresh(why) { this.clear(why); return this.start(); }
   signIn(c) {
     if (this.turn || this.session.phase === 'starting') return; // the menu is off then too

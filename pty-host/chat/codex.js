@@ -13,12 +13,12 @@ function unwrap(command) {
 // "persistent" keeps going on long tasks by itself. On a Faster-Smarter slider it would look like the smartest choice.
 const effortsOf = (m) => (m.supportedReasoningEfforts || []).map((e) => e.reasoningEffort).filter((e) => e !== 'persistent');
 const looksOnly = (actions) => Array.isArray(actions) && actions.length > 0 && actions.every((a) => ['read', 'listFiles', 'search'].includes(a.type));
-/** Codex names the kind of its error. A connection that got no answer at all has no HTTP status. */
+/** Codex names the kind of its error. Only a connection that was never made is "no connection": it has no HTTP status. */
 function kindOf(info) {
   if (typeof info === 'string') return /limit|budget/i.test(info) ? 'limit' : info === 'unauthorized' ? 'signin' : '';
   if (!info || typeof info !== 'object') return '';
-  const { httpStatusCode: status } = Object.values(info)[0] || {};
-  return !status ? 'offline' : status === 401 ? 'signin' : status === 429 ? 'limit' : '';
+  const [name] = Object.keys(info), { httpStatusCode: status } = info[name] || {};
+  return status === 401 ? 'signin' : status === 429 ? 'limit' : !status && /ConnectionFailed$/.test(name) ? 'offline' : '';
 }
 const patch = (changes) => ({ changes: (changes || []).map((c) => ({ path: c.path, to: (c.kind || {}).move_path || undefined, kind: (c.kind || {}).type, diff: c.diff })) });
 
@@ -49,12 +49,12 @@ class CodexSession extends RpcSession {
     const params = { cwd: this.cfg.cwd, model, ...(this.cfg.prompt ? { developerInstructions: this.cfg.prompt } : {}), ...this.safety(true) };
     let thread = resume ? await this.request('thread/resume', { threadId: resume, ...params }) : { error: true };
     if (stale()) return;
-    const lost = resume && thread.error;
-    if (thread.error) thread = await this.request('thread/start', params);
+    const anew = thread.error;
+    if (anew) thread = await this.request('thread/start', params);
     if (stale()) return;
     if (thread.error) { this.kill(); return this.set({ phase: 'error', error: thread.error.message || `${this.ai} couldn't start a chat.` }); }
     this.sid = thread.thread.id;
-    if (lost) this.lose();
+    if (anew) this.lose();
     // Codex's own settings may name a model this account can't use; every message would then fail.
     const usable = !models.length || models.some((m) => m.id === thread.model);
     const picked = usable ? thread.model : ((list.data || []).find((m) => m.isDefault) || { model: models[0].id }).model;

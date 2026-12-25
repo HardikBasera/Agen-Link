@@ -28,7 +28,7 @@ function main() {
   }
   const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
   const pending = new Map();
-  let n = 0, busy = false, interrupted = null, dieOnStop = false;
+  let n = 0, busy = false, interrupted = null, dieOnStop = false, refused = false;
   const result = (o) => { busy = false; out({ type: 'result', subtype: 'success', is_error: false, result: '', ...o }); };
   const say = (text) => {
     out({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'text' } } });
@@ -48,15 +48,18 @@ function main() {
   });
   async function turn(text) {
     interrupted = null; dieOnStop = /stopcrash/.test(text);
+    if (/toolserver/.test(text)) { busy = false; return; } // still waits for one of the user's tool servers: the conversation has no name yet, and Stop ends nothing
     out({ type: 'system', subtype: 'init', session_id: 'sess-1', mcp_servers: [{ name: 'agenlink', status: 'connected' }] });
     if (/create/.test(text)) { for (const name of ['A', 'B', 'C']) await use('mcp__agenlink__agen_create_gameobject', { name }); say('Made three.'); }
     else if (/write/.test(text)) { const a = await use('Write', { file_path: 'Assets/One.cs', content: 'one' }); if (a.behavior === 'allow') await use('Write', { file_path: 'Assets/Two.cs', content: 'two' }); say(a.behavior === 'allow' ? 'Wrote it.' : 'Okay.'); }
     else if (/question/.test(text)) { const a = await use('AskUserQuestion', { questions: [{ question: 'Which colour?', header: 'Colour', options: [{ label: 'Red' }, { label: 'Blue' }] }] }); say('You chose ' + a.updatedInput.answers['Which colour?']); }
+    else if (/withdraw/.test(text)) { use('Write', { file_path: 'Assets/One.cs', content: 'one' }); out({ type: 'control_cancel_request', request_id: 'r' + n }); }
     else if (/slow/.test(text)) { say('Working on it'); return; }
     else if (/crash/.test(text)) process.exit(1);
     else if (/limit/.test(text)) { // as with a subscription: names the limit and when it ends, and repeats its sentence as if it were a reply
       const words = "You've hit your 5-hour limit · resets 11:18am (Asia/Kolkata)";
-      out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: state().resetsAt, rateLimitType: 'five_hour' } });
+      if (!refused) out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: state().resetsAt, rateLimitType: 'five_hour' } });
+      refused = true; // only said when it changes
       out({ type: 'assistant', is_api_error_message: true, api_error: 'usage_limit_reached', message: { model: '<synthetic>', content: [{ type: 'text', text: words }] } });
       return result({ is_error: true, num_turns: 1, api_error_status: 429, api_error: 'usage_limit_reached', result: words });
     }

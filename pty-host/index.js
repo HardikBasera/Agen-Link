@@ -18,7 +18,9 @@ let client = null;
 let cols = COLS, rows = ROWS;
 
 // The terminal's secret and settings are for this helper only; the program inside (and everything it starts) must not see them.
-for (const name of Object.keys(process.env)) if (/^(UBPTY_|AGEN_LINK_LIVE$)/i.test(name)) delete process.env[name];
+// The last two are there when Claude's desktop app or a script of it started Unity. With them the Claude in here would write its
+// session down as theirs, and Unity would not find what was done in this terminal.
+for (const name of Object.keys(process.env)) if (/^(UBPTY_|(AGEN_LINK_LIVE|CLAUDECODE|CLAUDE_CODE_ENTRYPOINT)$)/i.test(name)) delete process.env[name];
 
 const term = pty.spawn(CMD, ARGS, {
   name: 'xterm-256color', cols, rows, cwd: CWD,
@@ -73,8 +75,7 @@ server.listen(0, '127.0.0.1', () => {
 function touchLive() {
   if (!LIVE) return;
   const now = new Date();
-  try { fs.utimesSync(LIVE, now, now); }
-  catch (_) { try { fs.writeFileSync(LIVE, ''); } catch (_) {} } // deleted with the record; it is written again
+  try { fs.utimesSync(LIVE, now, now); } catch (_) {} // deleted with the record, or because nothing may be kept: only Unity writes it
 }
 
 if (PARENT_PID) {

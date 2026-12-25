@@ -279,10 +279,10 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
 
   // ChatGPT (codex) asks the user before every call of a tool that does not say it only reads. A lookup has to come
   // without a question; saving may ask.
-  test('only the lookup says that it reads and changes nothing', async () => {
+  test('only the two lookups say that they read and change nothing', async () => {
     await scene({}, async (w) => {
       const hints = Object.fromEntries((await w.tools()).filter((t) => t.annotations).map((t) => [t.name, t.annotations]));
-      assert.deepEqual(hints, { agen_recall: { readOnlyHint: true } });
+      assert.deepEqual(hints, { agen_recall: { readOnlyHint: true }, agen_handover: { readOnlyHint: true } });
     });
   });
 

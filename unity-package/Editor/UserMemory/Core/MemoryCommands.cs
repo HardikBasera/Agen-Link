@@ -181,7 +181,7 @@ namespace AgenLink.UserMemory
         }
 
         /// <summary>Compares all bytes of both tokens whatever they hold, so the time it takes tells nothing about the token.</summary>
-        private static bool TokenFits(JToken sent, string expected)
+        internal static bool TokenFits(JToken sent, string expected)
         {
             if (string.IsNullOrEmpty(expected)) return false;
             if (sent == null || sent.Type != JTokenType.String) return false;
@@ -191,7 +191,7 @@ namespace AgenLink.UserMemory
         }
 
         /// <summary>True when the request names the project that is open here. A request that names none, or names it by a path that is not complete, is refused.</summary>
-        private static bool SameProject(JToken sent, string openProjectFolder)
+        internal static bool SameProject(JToken sent, string openProjectFolder)
         {
             if (sent == null || sent.Type != JTokenType.String) return false;
             string project = (string)sent;

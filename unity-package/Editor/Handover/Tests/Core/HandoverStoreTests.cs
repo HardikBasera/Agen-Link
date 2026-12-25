@@ -56,6 +56,7 @@ public class HandoverStoreTests
         Assert.AreEqual(HandoverStore.ToJson(Example()).ToString(), HandoverStore.ToJson(loaded).ToString());
         Assert.AreEqual(DateTimeKind.Utc, loaded.Turns[0].At.Kind);
         Assert.AreEqual(812, loaded.Turns[0].Changes[0].FileSize);
+        Assert.AreEqual("", loaded.Given, "other works' words, which go with those works");
     }
 
     [Test]
@@ -183,10 +184,10 @@ public class HandoverStoreTests
         System.Threading.Tasks.Parallel.For(0, 200, i =>
         {
             Work work = Example();
-            work.Given = new string((char)('a' + i % 26), 3000);
+            work.Scene = new string((char)('a' + i % 26), 3000);
             (i % 2 == 0 ? one : two).Save(work);
             Work read = (i % 3 == 0 ? one : two).Find(work.Id);
-            if (read != null && (read.Turns.Count != 1 || (read.Given.Length != 3000 && read.Given != "earlier text") || read.Given.Distinct().Count() > 11)) System.Threading.Interlocked.Increment(ref wrong);
+            if (read != null && (read.Turns.Count != 1 || (read.Scene != "Level1" && (read.Scene.Length != 3000 || read.Scene.Distinct().Count() != 1)))) System.Threading.Interlocked.Increment(ref wrong);
         });
         Assert.AreEqual(0, wrong);
         Assert.IsNotNull(Store().Find("abcdefgh1234"));

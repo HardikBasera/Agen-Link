@@ -156,9 +156,16 @@ namespace AgenLink.Handover
             Work before = Current(work.View);
             if (before != null && before != work && before.View == Work.Chat && Empty(before)) _works?.Remove(before);
             _current[work.View] = work;
-            SessionState.SetString(KeyOf(work.View), work.Id + " " + work.Ai + " " + work.Started.Ticks);
+            Remember(work);
             if (!Works().Contains(work)) Works().Add(work);
         }
+
+        /// <summary>
+        /// What a recompile must not forget. The text that the Terminal's AI got stays in the Editor's memory for "See it": in the work's file
+        /// it would outlive the works that it tells of.
+        /// </summary>
+        private static void Remember(Work work) =>
+            SessionState.SetString(KeyOf(work.View), work.Id + " " + work.Ai + " " + work.Started.Ticks + " " + (work.View == Work.Terminal ? work.Given : ""));
 
         /// <summary>The Terminal was stopped. From now on its AI is not at work any more, whatever the time of its file says.</summary>
         public static void End(string view)
@@ -177,10 +184,14 @@ namespace AgenLink.Handover
             Obey();
             Work work;
             if (_current.TryGetValue(view, out work)) return work;
-            string[] kept = SessionState.GetString(KeyOf(view), "").Split(' ');
+            string[] kept = SessionState.GetString(KeyOf(view), "").Split(new[] { ' ' }, 4);   // see Remember
             work = kept[0].Length == 0 ? null : Works().FirstOrDefault(w => w.Id == kept[0]);
-            if (work != null) _current[view] = work;
-            else if (view == Work.Terminal && kept.Length == 3)
+            if (work != null)
+            {
+                _current[view] = work;
+                work.Given = kept.Last();
+            }
+            else if (view == Work.Terminal && kept.Length == 4)
             {
                 // The switch took its record away while it runs. What is said from then on is recorded.
                 DateTime switched = Try(() => HandoverStore.SwitchedAt(Root()), default);
@@ -251,6 +262,7 @@ namespace AgenLink.Handover
             HandoverRules.Accept(self, message.ReadAt, message.AfterAll, message.Unfinished);
             // Deleted or switched off while the text was on its way: it was told, but none of it is kept again.
             self.Given = On && message.ReadAt > self.Started ? message.Text : "";
+            if (self.View == Work.Terminal) Remember(self);
             Guard(message);
             Save(self);
             Raise();
@@ -278,7 +290,7 @@ namespace AgenLink.Handover
                 ReadTerminals();
                 bool declined;
                 List<Work> works = HandoverRules.MayRead(Works(), Store().Line(), self, out declined);
-                if (works.Count == 0) return declined ? DeclinedSentence : NothingSentence;
+                if (works.Count == 0) return !declined ? NothingSentence : view == Work.Terminal ? DeclinedInTerminal : DeclinedSentence;
                 if (page > 0) return HandoverText.Page(works, page, NameOf, Clock(), TimeZoneInfo.Local);
                 string text = HandoverText.Build(new HandoverPlan { Works = works }, self.Ai, NameOf, Live(), Clock(), TimeZoneInfo.Local);
                 Given(self, new HandoverMessage { Text = text, ReadAt = NextTime(), Unfinished = HandoverRules.Unfinished(Works(), Store().Line(), self), Notes = works.SelectMany(w => w.Notes).Distinct().ToList() });
@@ -287,6 +299,7 @@ namespace AgenLink.Handover
         }
 
         internal const string DeclinedSentence = "The user has not shared earlier work in this conversation. They can do that with one click in Unity.";
+        internal const string DeclinedInTerminal = "The user has not shared earlier work in this conversation. They can share it by restarting the Terminal.";
         internal const string NothingSentence = "There is no earlier work here.";
 
         // ---- names ----

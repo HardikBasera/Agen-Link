@@ -266,7 +266,7 @@ namespace AgenLink.Handover
             return new JObject
             {
                 ["id"] = work.Id, ["ai"] = work.Ai, ["view"] = work.View, ["scene"] = work.Scene, ["started"] = work.Started.Ticks, ["told"] = work.Told.Ticks,
-                ["outFrom"] = work.LeftOutFrom.Ticks, ["outTo"] = work.LeftOutTo.Ticks, ["unfinished"] = new JArray(work.Unfinished), ["given"] = work.Given, ["notes"] = new JArray(work.Notes),
+                ["outFrom"] = work.LeftOutFrom.Ticks, ["outTo"] = work.LeftOutTo.Ticks, ["unfinished"] = new JArray(work.Unfinished), ["notes"] = new JArray(work.Notes),
                 ["turns"] = new JArray(turns.Select(t => new JObject
                 {
                     ["at"] = t.At.Ticks, ["key"] = t.Key, ["asked"] = HandoverText.Shorten(t.Asked ?? "", MaxAsked), ["said"] = HandoverText.Shorten(t.Said ?? "", MaxSaid), ["end"] = t.End.ToString(), ["note"] = t.EndNote, ["undone"] = t.Undone,
@@ -284,7 +284,7 @@ namespace AgenLink.Handover
             var work = new Work
             {
                 Id = Text(o, "id"), Ai = Text(o, "ai"), View = Text(o, "view"), Scene = Text(o, "scene"), Started = Time(o, "started"), Told = Time(o, "told"),
-                LeftOutFrom = Time(o, "outFrom"), LeftOutTo = Time(o, "outTo"), Unfinished = Texts(o, "unfinished"), Given = Text(o, "given"), Notes = Texts(o, "notes"),
+                LeftOutFrom = Time(o, "outFrom"), LeftOutTo = Time(o, "outTo"), Unfinished = Texts(o, "unfinished"), Notes = Texts(o, "notes"),
             };
             foreach (JObject t in Objects(o, "turns"))
             {

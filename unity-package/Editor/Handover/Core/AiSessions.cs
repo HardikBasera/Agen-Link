@@ -9,9 +9,11 @@ namespace AgenLink.Handover
         /// <summary>
         /// The conversations whose working folder is <paramref name="projectFolder"/> and in which the user wrote something between
         /// <paramref name="from"/> and <paramref name="to"/> (UTC), the one with the newest message first, each with the turns of that time only,
-        /// already cleaned. <paramref name="conversation"/>: the AI's own id when known, looked at first; may be empty. Never throws.
+        /// already cleaned. Three facts per turn: the message with its time, the AI's last answer, the files it edited; and a reached
+        /// limit where one plain field says so. Never throws.
         /// </summary>
-        List<Work> Find(string projectFolder, DateTime from, DateTime to, string conversation);
+        /// <param name="unreadable">True when files of that folder and time are there but no message came out of them.</param>
+        List<Work> Find(string projectFolder, DateTime from, DateTime to, out bool unreadable);
     }
 
     internal static class AiSessions

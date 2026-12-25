@@ -286,7 +286,11 @@ namespace AgenLink.UserMemory
         /// Cleans words of an old conversation: cuts out what looks secret and keeps the rest, however much that is. Unlike
         /// <see cref="Scrub"/> it never refuses a text; when it could not be checked, the answer is empty. Any length.
         /// </summary>
-        public static string CleanWords(string text) => throw new NotImplementedException();
+        public static string CleanWords(string text)
+        {
+            ScrubResult result = Scrub(text);   // provisional: lane 1 writes the real one, which refuses nothing
+            return result.Refuse ? "" : result.Text;
+        }
 
         /// <summary>
         /// Cleans every text field of a note in place and sets <see cref="Note.Scrub"/>. A tag, trigger or scope item with a

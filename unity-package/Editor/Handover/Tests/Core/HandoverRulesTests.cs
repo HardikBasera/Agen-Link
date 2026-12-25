@@ -1,0 +1,323 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using AgenLink.Handover;
+using NUnit.Framework;
+
+/// <summary>
+/// The one rule, told as stories. A small stand-in for a project plays them: "c10" means a message in Claude's chat at 10 o'clock.
+/// </summary>
+public class HandoverRulesTests
+{
+    private static DateTime At(double hour) => new DateTime(2026, 12, 25, 0, 0, 0, DateTimeKind.Utc).AddHours(hour);
+
+    private readonly List<Work> _works = new List<Work>();
+    private DateTime _line;
+
+    [SetUp]
+    public void Clean()
+    {
+        _works.Clear();
+        _line = default;
+    }
+
+    private Work Start(string ai, string view = Work.Chat)
+    {
+        var work = new Work { Id = "work" + (_works.Count + 1000), Ai = ai, View = view };
+        _works.Add(work);
+        return work;
+    }
+
+    private static void Say(Work work, params double[] hours)
+    {
+        foreach (double hour in hours) work.Turns.Add(new WorkTurn { At = At(hour), Asked = work.Ai + " " + hour });
+    }
+
+    /// <summary>What it would be told now, as "ai hour" of every turn, newest work first.</summary>
+    private string Told(Work self, bool afterAll = false) =>
+        string.Join(" | ", HandoverRules.Plan(_works, _line, self, afterAll).Works.Select(w => string.Join(", ", w.Turns.Select(t => t.Asked)) + (w.Unreadable ? w.Ai + " unreadable" : "")));
+
+    /// <summary>The user sends a message there: what is waiting arrives with it.</summary>
+    private void Send(Work self, double hour)
+    {
+        if (Told(self).Length > 0) HandoverRules.Accept(self, At(hour), false);
+        Say(self, hour);
+    }
+
+    private string MayRead(Work self)
+    {
+        bool declined;
+        string text = string.Join(" | ", HandoverRules.MayRead(_works, _line, self, out declined).Select(w => string.Join(", ", w.Turns.Select(t => t.Asked))));
+        return declined ? "declined" : text;
+    }
+
+    [Test]
+    public void Switch_TellsTheOtherAiEverythingSinceNewChat()
+    {
+        Work claude = Start("claude");
+        Say(claude, 9, 10);
+        Assert.AreEqual("claude 9, claude 10", Told(Start("codex")));
+    }
+
+    [Test]
+    public void AfterTheMessage_NothingIsToldTwice()
+    {
+        Say(Start("claude"), 9);
+        Work chatgpt = Start("codex");
+        Send(chatgpt, 10);
+        Assert.AreEqual("", Told(chatgpt));
+    }
+
+    [Test]
+    public void ThreeAis_TheThirdKnowsBoth()
+    {
+        Say(Start("claude"), 9);
+        Send(Start("codex"), 10);
+        Assert.AreEqual("codex 10 | claude 9", Told(Start("antigravity")));
+    }
+
+    [Test]
+    public void GoingBack_TellsOnlyWhatHappenedMeanwhile()
+    {
+        Work claude = Start("claude"), chatgpt = Start("codex");
+        Say(claude, 9);
+        Send(chatgpt, 10);
+        Send(chatgpt, 11);
+        Assert.AreEqual("codex 10, codex 11", Told(claude));
+        Send(claude, 12);
+        Assert.AreEqual("claude 12", Told(chatgpt));
+    }
+
+    [Test]
+    public void SwitchByMistakeAndBack_TellsNothing()
+    {
+        Work claude = Start("claude");
+        Say(claude, 9);
+        Start("codex");
+        Assert.AreEqual("", Told(claude));
+    }
+
+    [Test]
+    public void SameAiAfterUnityWasClosed_IsToldInTheChatButNotInTheTerminal()
+    {
+        Say(Start("claude"), 9);
+        Assert.AreEqual("claude 9", Told(Start("claude")));
+        Assert.AreEqual("", Told(Start("claude", Work.Terminal)));
+        Assert.AreEqual("claude 9", Told(Start("antigravity", Work.Terminal)));
+    }
+
+    [Test]
+    public void Terminal_IsToldEverythingWhenAnotherAiWorkedLast()
+    {
+        Say(Start("claude"), 9);
+        Say(Start("codex"), 10);
+        Assert.AreEqual("codex 10 | claude 9", Told(Start("claude", Work.Terminal)));
+        Assert.AreEqual("", Told(Start("codex", Work.Terminal)));
+    }
+
+    [Test]
+    public void TerminalReadLate_IsNotCalledTheNewest()
+    {
+        // The Terminal was used at 9, the chat at 10; the Terminal's words are read only now.
+        Work chat = Start("claude"), terminal = Start("antigravity", Work.Terminal);
+        Say(chat, 10);
+        Say(terminal, 9);
+        Assert.AreEqual("claude 10 | antigravity 9", Told(Start("codex")));
+    }
+
+    [Test]
+    public void RunningChat_HearsAboutTheTerminalBesideIt()
+    {
+        Work chat = Start("claude"), terminal = Start("antigravity", Work.Terminal);
+        Send(chat, 9);
+        Say(terminal, 10);
+        Assert.AreEqual("antigravity 10", Told(chat));
+        Send(chat, 11);
+        Assert.AreEqual("", Told(chat));
+        Say(terminal, 12);
+        Assert.AreEqual("antigravity 12", Told(chat));
+    }
+
+    [Test]
+    public void OtherAiInTheTerminalHidesNothingInTheChat()
+    {
+        // The critics' case: ChatGPT in the chat, Claude in the Terminal had the last message, the user picks Claude in the chat.
+        Say(Start("codex"), 9);
+        Say(Start("claude", Work.Terminal), 10);
+        Assert.AreEqual("claude 10 | codex 9", Told(Start("claude")));
+    }
+
+    [Test]
+    public void NewChat_DrawsALine()
+    {
+        Work claude = Start("claude"), terminal = Start("codex", Work.Terminal);
+        Say(claude, 9);
+        Say(terminal, 9.5);
+        _line = At(10);
+        Assert.AreEqual("", Told(Start("claude")));
+        Assert.AreEqual("", Told(Start("antigravity")));
+        Assert.AreEqual("", MayRead(Start("antigravity")));
+        Say(terminal, 11);
+        Assert.AreEqual("codex 11", Told(Start("antigravity")), "Work after New chat counts again, the part before it does not.");
+    }
+
+    [Test]
+    public void NewChatThenWorkThenSwitch_TellsOnlyTheNewWork()
+    {
+        Say(Start("claude"), 9);
+        _line = At(10);
+        Say(Start("claude"), 11);
+        Assert.AreEqual("claude 11", Told(Start("codex")));
+    }
+
+    [Test]
+    public void LeftOut_IsNotToldAndNotShownByTheTool()
+    {
+        Say(Start("claude"), 9);
+        Work chatgpt = Start("codex");
+        HandoverRules.LeaveOut(chatgpt, _line, At(10));
+        Assert.AreEqual("", Told(chatgpt));
+        Assert.AreEqual("declined", MayRead(chatgpt));
+        Say(chatgpt, 11);
+        Assert.AreEqual("declined", MayRead(chatgpt));
+    }
+
+    [Test]
+    public void LeftOut_NewWorkElsewhereIsToldWithoutIt()
+    {
+        Say(Start("claude"), 9);
+        Work chatgpt = Start("codex");
+        HandoverRules.LeaveOut(chatgpt, _line, At(10));
+        Send(chatgpt, 11);
+        Say(Start("antigravity", Work.Terminal), 12);
+        Assert.AreEqual("antigravity 12", Told(chatgpt));
+        Send(chatgpt, 13);
+        Assert.AreEqual("antigravity 12", MayRead(chatgpt));
+    }
+
+    [Test]
+    public void TellItAfterAll_TellsWhatWasLeftOut()
+    {
+        Say(Start("claude"), 9);
+        Work chatgpt = Start("codex");
+        HandoverRules.LeaveOut(chatgpt, _line, At(10));
+        Say(chatgpt, 11);
+        Assert.AreEqual("claude 9", Told(chatgpt, afterAll: true));
+        HandoverRules.Accept(chatgpt, At(12), afterAll: true);
+        Assert.AreEqual("", Told(chatgpt, afterAll: true));
+        Assert.AreEqual("claude 9", MayRead(chatgpt));
+    }
+
+    [Test]
+    public void LeftOutTwice_TellItAfterAllTellsBoth()
+    {
+        Say(Start("claude"), 9);
+        Work chatgpt = Start("codex"), terminal = Start("antigravity", Work.Terminal);
+        HandoverRules.LeaveOut(chatgpt, _line, At(10));
+        Say(chatgpt, 11);
+        Say(terminal, 12);
+        HandoverRules.LeaveOut(chatgpt, _line, At(13));
+        Assert.AreEqual("antigravity 12 | claude 9", Told(chatgpt, afterAll: true));
+    }
+
+    [Test]
+    public void LeftOutThere_IsStillToldElsewhere()
+    {
+        Say(Start("claude"), 9);
+        Work chatgpt = Start("codex");
+        HandoverRules.LeaveOut(chatgpt, _line, At(10));
+        Say(chatgpt, 11);
+        Assert.AreEqual("codex 11 | claude 9", Told(Start("antigravity")));
+    }
+
+    [Test]
+    public void ARefusedMessage_ChangesNothing()
+    {
+        Say(Start("claude"), 9);
+        Work chatgpt = Start("codex");
+        Assert.AreEqual("claude 9", Told(chatgpt));
+        Assert.AreEqual("claude 9", Told(chatgpt));
+    }
+
+    [Test]
+    public void UnreadableTerminal_IsNamed()
+    {
+        Work terminal = Start("codex", Work.Terminal);
+        terminal.Unreadable = true;
+        terminal.Until = At(9);
+        Assert.AreEqual("codex unreadable", Told(Start("claude")));
+        _line = At(10);
+        Assert.AreEqual("", Told(Start("claude")));
+    }
+
+    [Test]
+    public void TheTool_NeverShowsTheAskingConversation()
+    {
+        Work claude = Start("claude");
+        Say(claude, 9, 10);
+        Assert.AreEqual("", MayRead(claude));
+    }
+
+    [Test]
+    public void TheTool_ShowsWhatWasToldBefore()
+    {
+        Say(Start("claude"), 9);
+        Work chatgpt = Start("codex");
+        Send(chatgpt, 10);
+        Assert.AreEqual("claude 9", MayRead(chatgpt));
+    }
+
+    [Test]
+    public void ClockPutBack_TheNextMessageIsStillTheNewest()
+    {
+        Work claude = Start("claude");
+        Say(claude, 9);
+        Assert.AreEqual(At(9).AddMilliseconds(1), HandoverRules.NextTime(At(3), default, _works));
+        Assert.AreEqual(At(12).AddMilliseconds(1), HandoverRules.NextTime(At(3), At(12), _works));
+        Assert.AreEqual(At(14), HandoverRules.NextTime(At(14), At(12), _works));
+    }
+
+    /// <summary>10,000 random days: after every message the AI knows all the work since New chat, and is never told a message twice.</summary>
+    [Test]
+    public void RandomDays_NothingIsMissedAndNothingIsToldTwice()
+    {
+        var random = new Random(4711);
+        string[] ais = { "claude", "codex", "antigravity" };
+        for (int day = 0; day < 10000; day++)
+        {
+            Clean();
+            var known = new Dictionary<Work, HashSet<WorkTurn>>();
+            Work chat = Start(ais[random.Next(3)]), terminal = null;
+            known[chat] = new HashSet<WorkTurn>();
+            for (int step = 1; step < 14; step++)
+            {
+                DateTime now = At(step);
+                switch (random.Next(5))
+                {
+                    case 0:
+                        chat = Start(ais[random.Next(3)]);
+                        known[chat] = new HashSet<WorkTurn>();
+                        break;
+                    case 1:
+                        if (random.Next(3) > 0) break;
+                        _line = now;
+                        chat = Start(chat.Ai);
+                        known[chat] = new HashSet<WorkTurn>();
+                        break;
+                    case 2:
+                        if (terminal == null || random.Next(2) == 0) terminal = Start(ais[random.Next(3)], Work.Terminal);
+                        Say(terminal, step);
+                        break;
+                    default:
+                        List<WorkTurn> told = HandoverRules.Plan(_works, _line, chat).Works.SelectMany(w => w.Turns).ToList();
+                        foreach (WorkTurn turn in told) Assert.IsTrue(known[chat].Add(turn), "told twice on day " + day);
+                        if (told.Count > 0) HandoverRules.Accept(chat, now, false);
+                        foreach (Work other in _works.Where(w => w != chat))
+                            foreach (WorkTurn turn in other.Turns.Where(t => t.At > _line)) Assert.IsTrue(known[chat].Contains(turn), "missed on day " + day);
+                        Say(chat, step);
+                        break;
+                }
+            }
+        }
+    }
+}

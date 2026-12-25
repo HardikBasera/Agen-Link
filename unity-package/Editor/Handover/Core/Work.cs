@@ -23,8 +23,10 @@ namespace AgenLink.Handover
     /// <summary>One message of the user and what came of it. Every text in here is already free of recognised secrets.</summary>
     internal sealed class WorkTurn
     {
-        /// <summary>When the user sent it (UTC). The default value when unknown.</summary>
+        /// <summary>When the user sent it (UTC).</summary>
         public DateTime At;
+        /// <summary>Chat: the id of the user's item, to find the turn again after a recompile. Empty for the Terminal.</summary>
+        public string Key = "";
         /// <summary>The user's own words; attachments only by name, for example "(with door.png)".</summary>
         public string Asked = "";
         /// <summary>The AI's last words in this turn, without code blocks. An error sentence of the program is not the AI's words.</summary>
@@ -54,19 +56,32 @@ namespace AgenLink.Handover
         public string Ai = "";
         /// <summary><see cref="Chat"/> or <see cref="Terminal"/>.</summary>
         public string View = Chat;
-        /// <summary>The AI's own id for the conversation; empty when unknown.</summary>
-        public string Conversation = "";
         /// <summary>The scene that was open when the last change was made; empty when unknown.</summary>
         public string Scene = "";
-        /// <summary>UTC. For the Terminal, <see cref="Stopped"/> is the default value while it runs or when Unity went away.</summary>
-        public DateTime Started, Stopped, Last;
-        /// <summary>Which work of this project had the newest message of the user; see <see cref="HandoverStore"/>.</summary>
-        public long Order;
+        /// <summary>UTC.</summary>
+        public DateTime Started;
+        /// <summary>It knows everything done elsewhere up to here (UTC), or was left without it. The default value when nothing was waiting yet.</summary>
+        public DateTime Told;
+        /// <summary>What the user left out: everything done elsewhere after the first and up to the second. The default values when nothing was left out.</summary>
+        public DateTime LeftOutFrom, LeftOutTo;
+        /// <summary>The text it was given last, for "See it" after a recompile.</summary>
+        public string Given = "";
         /// <summary>Oldest first. For the Terminal empty in the store: read from the AI's own files when they are needed.</summary>
         public List<WorkTurn> Turns = new List<WorkTurn>();
         /// <summary>Ids of the personal notes that the AI had looked up in this conversation.</summary>
         public List<string> Notes = new List<string>();
-        /// <summary>Terminal: the conversation exists but could not be read.</summary>
+        /// <summary>Terminal: something was done there, but its words could not be read. <see cref="Until"/> says until when it ran.</summary>
         public bool Unreadable;
+        public DateTime Until;
+        /// <summary>Terminal: the program is still running and may change files.</summary>
+        public bool Running;
+
+        /// <summary>A copy that holds these turns instead.</summary>
+        public Work With(List<WorkTurn> turns)
+        {
+            var copy = (Work)MemberwiseClone();
+            copy.Turns = turns;
+            return copy;
+        }
     }
 }

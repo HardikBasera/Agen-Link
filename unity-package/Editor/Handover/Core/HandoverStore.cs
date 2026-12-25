@@ -1,48 +1,311 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
 using AgenLink.UserMemory;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace AgenLink.Handover
 {
-    /// <summary>The user drew a line under everything done so far: "new" (New chat) or "account" (Sign out, Switch account).</summary>
-    internal sealed class Closing
-    {
-        public long Order;
-        public string Reason = "";
-        public DateTime At;
-    }
-
     /// <summary>
     /// The works of one project, one protected file each, in %LOCALAPPDATA%\AgenLink\handover\[project key]. Never throws for a
-    /// missing, damaged or locked file: such a work is simply not there.
+    /// missing, damaged or locked file: such a work is simply not there. Safe to use from several threads.
     /// </summary>
     internal sealed class HandoverStore
     {
+        /// <summary>A work is deleted this many days after it was last written.</summary>
         public const int KeepDays = 30;
+        /// <summary>Of one project, only this many works are kept, the newest.</summary>
+        public const int KeepWorks = 50;
+        public const int MaxTurns = 200, FirstTurnsKept = 5, MaxAsked = 4000, MaxSaid = 6000, MaxChanges = 200;
+        private const int Format = 1;
+        private const string LineName = "line.bin", OffName = "off.flag";
+
+        private readonly object _gate = new object();
+        private readonly string _folder;
+        private readonly long _made;
+        private readonly IKeyProtector _protector;
 
         /// <param name="root">%LOCALAPPDATA%\AgenLink\handover; another folder in tests.</param>
-        public HandoverStore(string root, string projectFolder, IKeyProtector protector, Func<DateTime> clock)
+        public HandoverStore(string root, string projectFolder, IKeyProtector protector)
         {
+            _folder = Path.Combine(root, ProjectKey.Of(projectFolder));
+            _made = MadeAt(projectFolder);
+            _protector = protector;
+        }
+
+        /// <summary>Writes a work. False when it could not be written.</summary>
+        public bool Save(Work work) => ValidId(work.Id) && Write(work.Id + ".bin", ToJson(work));
+
+        /// <summary>All works kept for this project, any order. Terminal works have no turns yet.</summary>
+        public List<Work> Load()
+        {
+            var works = new List<Work>();
+            foreach (string file in Files(_folder))
+            {
+                if (!file.EndsWith(".bin", StringComparison.OrdinalIgnoreCase)) continue;
+                Work work = Find(Path.GetFileNameWithoutExtension(file));
+                if (work != null) works.Add(work);
+            }
+            return works;
+        }
+
+        /// <summary>The work with this id, or null.</summary>
+        public Work Find(string id)
+        {
+            if (!ValidId(id)) return null;
+            JObject o = Read(id + ".bin");
+            try
+            {
+                Work work = o == null ? null : FromJson(o);
+                return work != null && work.Id == id ? work : null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>New chat: draws the line under everything done up to <paramref name="at"/> (UTC).</summary>
+        public bool DrawLine(DateTime at) => Write(LineName, new JObject { ["at"] = at.Ticks });
+
+        /// <summary>Time of the last New chat; the default value when there was none.</summary>
+        public DateTime Line()
+        {
+            JObject o = Read(LineName);
+            return o == null ? default : Time(o, "at");
+        }
+
+        /// <summary>The file whose time the terminal host keeps current while that Terminal runs.</summary>
+        public string LiveFile(string id) => Path.Combine(_folder, id + ".live");
+
+        /// <summary>Until when that Terminal ran (UTC); the default value when nothing says so.</summary>
+        public DateTime LiveUntil(string id)
+        {
+            try
+            {
+                var file = new FileInfo(LiveFile(id));
+                return file.Exists ? file.LastWriteTimeUtc : default;
+            }
+            catch (Exception)
+            {
+                return default;
+            }
+        }
+
+        /// <summary>"Delete the record": every work of this project goes. The line of New chat stays.</summary>
+        public void DeleteProject()
+        {
+            foreach (string file in Files(_folder))
+                if (Path.GetFileName(file) != LineName) TryDelete(file);
+        }
+
+        /// <summary>In every project: removes works that are too old or too many, and folders without any.</summary>
+        public static void DeleteOld(string root, DateTime now)
+        {
+            foreach (string folder in Folders(root))
+            {
+                List<string> files = Files(folder).Where(f => Path.GetFileName(f) != LineName).OrderByDescending(WrittenAt).ToList();
+                int works = 0, left = 0;
+                foreach (string file in files)
+                {
+                    bool tooMany = file.EndsWith(".bin", StringComparison.OrdinalIgnoreCase) && ++works > KeepWorks;
+                    if (tooMany || now - WrittenAt(file) > TimeSpan.FromDays(KeepDays)) TryDelete(file);
+                    else left++;
+                }
+                if (left > 0) continue;
+                TryDelete(Path.Combine(folder, LineName));   // a line under nothing
+                try
+                {
+                    Directory.Delete(folder);
+                }
+                catch (Exception)
+                {
+                    // Something else lies in it: not ours to delete.
+                }
+            }
+        }
+
+        /// <summary>The switch: off.flag in the root. Switching off deletes every record of every project.</summary>
+        public static bool IsOff(string root) => File.Exists(Path.Combine(root, OffName));
+
+        public static void SetOff(string root, bool off)
+        {
+            string flag = Path.Combine(root, OffName);
+            if (!off)
+            {
+                File.Delete(flag);
+                return;
+            }
+            Directory.CreateDirectory(root);
+            File.WriteAllText(flag, "");
+            foreach (string folder in Folders(root))
+                foreach (string file in Files(folder)) TryDelete(file);
+        }
+
+        // ---- files -------------------------------------------------------------------------------------------------
+
+        private bool Write(string name, JObject o)
+        {
+            try
+            {
+                o["v"] = Format;
+                o["made"] = _made;
+                byte[] bytes = _protector.Protect(new UTF8Encoding(false).GetBytes(o.ToString(Formatting.None)));
+                lock (_gate) MemoryFiles.WriteAtomic(Path.Combine(_folder, name), bytes, once: true);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;   // a full disk or a locked file: the user's work goes on without a record
+            }
         }
 
         /// <summary>
-        /// Writes a work. <paramref name="newMessage"/>: a new message of the user is in it, so it gets the next order and
-        /// becomes the newest. False when it could not be written.
+        /// Null for a file that is missing, damaged, from another project that once lay at this path, or from a newer Agen-Link.
+        /// Such files are left alone; they go when they are too old.
         /// </summary>
-        public bool Save(Work work, bool newMessage) => throw new NotImplementedException();
+        private JObject Read(string name)
+        {
+            try
+            {
+                byte[] bytes;
+                if (!MemoryFiles.TryReadShared(Path.Combine(_folder, name), out bytes)) return null;
+                JObject o = JObject.Parse(new UTF8Encoding(false, true).GetString(_protector.Unprotect(bytes)));
+                return (long?)o["made"] == _made && (int?)o["v"] == Format ? o : null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
 
-        /// <summary>All works kept for this project, newest order first. Terminal works have no turns yet.</summary>
-        public List<Work> Load() => throw new NotImplementedException();
+        private static string[] Files(string folder)
+        {
+            try
+            {
+                return Directory.Exists(folder) ? Directory.GetFiles(folder) : new string[0];
+            }
+            catch (Exception)
+            {
+                return new string[0];
+            }
+        }
 
-        /// <summary>Draws the line: everything recorded so far is closed.</summary>
-        public void Close(string reason) => throw new NotImplementedException();
+        private static string[] Folders(string root)
+        {
+            try
+            {
+                return Directory.Exists(root) ? Directory.GetDirectories(root) : new string[0];
+            }
+            catch (Exception)
+            {
+                return new string[0];
+            }
+        }
 
-        public Closing LastClosing() => throw new NotImplementedException();
+        private static DateTime WrittenAt(string file)
+        {
+            try
+            {
+                return File.GetLastWriteTimeUtc(file);
+            }
+            catch (Exception)
+            {
+                return DateTime.MaxValue;   // cannot be asked now, so it is not called old
+            }
+        }
 
-        /// <summary>Removes what is older than <see cref="KeepDays"/> days, in every project, and texts that nobody picked up.</summary>
-        public static void DeleteOld(string root, DateTime now) => throw new NotImplementedException();
+        private static void TryDelete(string path)
+        {
+            try
+            {
+                File.Delete(path);
+            }
+            catch (Exception)
+            {
+                // In use: the next clean-up gets it.
+            }
+        }
 
-        /// <summary>The feature was switched off: every record of every project goes.</summary>
-        public static void DeleteAll(string root) => throw new NotImplementedException();
+        /// <summary>When the project's Assets folder was made: tells apart two projects that lay at the same path one after the other.</summary>
+        private static long MadeAt(string projectFolder)
+        {
+            try
+            {
+                return Directory.GetCreationTimeUtc(Path.Combine(projectFolder, "Assets")).Ticks;
+            }
+            catch (Exception)
+            {
+                return 0;
+            }
+        }
+
+        private static bool ValidId(string id) => id != null && id.Length >= 8 && id.Length <= 40 && id.All(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'));
+
+        // ---- JSON --------------------------------------------------------------------------------------------------
+
+        internal static JObject ToJson(Work work)
+        {
+            IEnumerable<WorkTurn> turns = work.Turns;
+            if (work.Turns.Count > MaxTurns) turns = work.Turns.Take(FirstTurnsKept).Concat(work.Turns.Skip(work.Turns.Count - (MaxTurns - FirstTurnsKept)));
+            return new JObject
+            {
+                ["id"] = work.Id, ["ai"] = work.Ai, ["view"] = work.View, ["scene"] = work.Scene, ["started"] = work.Started.Ticks, ["told"] = work.Told.Ticks,
+                ["outFrom"] = work.LeftOutFrom.Ticks, ["outTo"] = work.LeftOutTo.Ticks, ["given"] = work.Given, ["notes"] = new JArray(work.Notes),
+                ["turns"] = new JArray(turns.Select(t => new JObject
+                {
+                    ["at"] = t.At.Ticks, ["key"] = t.Key, ["asked"] = Cut(t.Asked, MaxAsked), ["said"] = Cut(t.Said, MaxSaid), ["end"] = t.End.ToString(), ["note"] = t.EndNote, ["undone"] = t.Undone,
+                    ["refused"] = new JArray(t.Refused), ["failed"] = new JArray(t.Failed), ["open"] = new JArray(t.Open),
+                    ["changes"] = new JArray(t.Changes.Take(MaxChanges).Select(c => new JObject
+                    {
+                        ["verb"] = c.Verb, ["name"] = c.Name, ["scene"] = c.InScene, ["time"] = c.FileTime.Ticks, ["size"] = c.FileSize,
+                    })),
+                })),
+            };
+        }
+
+        internal static Work FromJson(JObject o)
+        {
+            var work = new Work
+            {
+                Id = Text(o, "id"), Ai = Text(o, "ai"), View = Text(o, "view"), Scene = Text(o, "scene"), Started = Time(o, "started"), Told = Time(o, "told"),
+                LeftOutFrom = Time(o, "outFrom"), LeftOutTo = Time(o, "outTo"), Given = Text(o, "given"), Notes = Texts(o, "notes"),
+            };
+            foreach (JObject t in Objects(o, "turns"))
+            {
+                TurnEnd end;
+                work.Turns.Add(new WorkTurn
+                {
+                    At = Time(t, "at"), Key = Text(t, "key"), Asked = Text(t, "asked"), Said = Text(t, "said"), EndNote = Text(t, "note"), Undone = (bool?)t["undone"] == true,
+                    End = Enum.TryParse(Text(t, "end"), out end) ? end : TurnEnd.Unknown, Refused = Texts(t, "refused"), Failed = Texts(t, "failed"), Open = Texts(t, "open"),
+                    Changes = Objects(t, "changes").Select(c => new WorkChange
+                    {
+                        Verb = Text(c, "verb"), Name = Text(c, "name"), InScene = (bool?)c["scene"] == true, FileTime = Time(c, "time"), FileSize = (long?)c["size"] ?? 0,
+                    }).ToList(),
+                });
+            }
+            return work;
+        }
+
+        private static string Cut(string text, int most)
+        {
+            if (text == null || text.Length <= most) return text ?? "";
+            int end = most - 3;
+            if (char.IsHighSurrogate(text[end - 1])) end--;
+            return text.Substring(0, end) + "...";
+        }
+
+        private static string Text(JObject o, string name) => (o[name] as JValue)?.Value as string ?? "";
+        private static List<string> Texts(JObject o, string name) => (o[name] as JArray ?? new JArray()).Where(t => t.Type == JTokenType.String).Select(t => (string)t).ToList();
+        private static IEnumerable<JObject> Objects(JObject o, string name) => (o[name] as JArray ?? new JArray()).OfType<JObject>();
+
+        private static DateTime Time(JObject o, string name)
+        {
+            long ticks = (long?)o[name] ?? 0;
+            return ticks <= 0 || ticks > DateTime.MaxValue.Ticks ? default : new DateTime(ticks, DateTimeKind.Utc);
+        }
     }
 }

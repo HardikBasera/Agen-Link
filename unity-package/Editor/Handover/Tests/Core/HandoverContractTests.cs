@@ -14,7 +14,6 @@ public class HandoverContractTests
     [Test]
     public void Nothing_IsNothing()
     {
-        Assert.AreEqual(HandoverKind.None, HandoverPlan.Nothing.Kind);
-        Assert.AreEqual(0, HandoverPlan.Nothing.Works.Count);
+        Assert.IsFalse(HandoverRules.Plan(new Work[0], default, new Work { Id = "aaaaaaaa", Ai = "claude" }).Waiting);
     }
 }

@@ -1,56 +1,350 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using AgenLink.Cli;
+using AgenLink.UserMemory;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace AgenLink.Handover
 {
-    /// <summary>What a starting AI can be told, ready to be shown and sent.</summary>
-    internal sealed class HandoverOffer
+    /// <summary>What a conversation is to be told now, ready to be shown and sent. Empty <see cref="Text"/>: nothing is waiting.</summary>
+    internal sealed class HandoverMessage
     {
-        public static readonly HandoverOffer Nothing = new HandoverOffer();
-        public HandoverKind Kind = HandoverKind.None;
+        public static readonly HandoverMessage Nothing = new HandoverMessage();
+        public bool Waiting => Text.Length > 0;
         /// <summary>The AIs whose work is in it, as people know them: "Claude", "Claude and Gemini".</summary>
         public string From = "";
-        /// <summary>The CLI id of the AI that worked last.</summary>
-        public string FromAi = "";
-        /// <summary>When the user last wrote to it (UTC).</summary>
-        public DateTime Last;
-        /// <summary>The user drew a line under that work (New chat, Sign out, Switch account).</summary>
-        public bool Closed;
-        /// <summary>There was work, but it could not be read. <see cref="Text"/> is empty then.</summary>
-        public bool Unreadable;
-        /// <summary>Exactly what the new AI gets, frame included. "See it" shows this.</summary>
+        /// <summary>All of it was done with the AI that is asking, in other conversations.</summary>
+        public bool SameAi;
+        /// <summary>The user's last message elsewhere: one line, at most 160 characters. Empty when it could not be read.</summary>
+        public string LastAsked = "";
+        /// <summary>The AI that got it, as people know it.</summary>
+        public string LastAi = "";
+        /// <summary>Exactly what the AI gets, frame included. "See it" shows this.</summary>
         public string Text = "";
-        /// <summary>Ids of personal notes whose words may be in the text.</summary>
+        /// <summary>When the works were read for it (UTC), and whether it holds what had been left out before.</summary>
+        public DateTime ReadAt;
+        public bool AfterAll;
+        /// <summary>Ids of private notes whose words may be in the text.</summary>
         public List<string> Notes = new List<string>();
     }
 
     /// <summary>
-    /// The Unity side of the handover: the setting, the store of this project, the state of the Editor, and the tool's answers.
-    /// The Chat and the Terminal use only this class. Main thread only, except <see cref="Read"/>.
+    /// The Unity side of the handover: the store of this project, the conversations on screen, the state of the Editor, and the tool's
+    /// answers. The Chat and the Terminal use only this class. Main thread only. Nothing here throws at its callers.
     /// </summary>
     internal static class HandoverHost
     {
-        /// <summary>"Tell the next AI what you were doing". On by default; switching it off deletes every record.</summary>
-        public static bool On { get => false; set { } }
+        /// <summary>
+        /// Where the records lie, or null: then nothing is kept. Automatic runs of Unity keep nothing. Tests put their own folder here
+        /// and call <see cref="Forget"/>.
+        /// </summary>
+        internal static Func<string> Root = () =>
+            Application.isBatchMode ? null : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgenLink", "handover");
+        internal static Func<string> ProjectFolder = () => ConfigBuilder.ProjectRoot();
+        internal static Func<string> Home = () => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        internal static Func<DateTime> Clock = () => DateTime.UtcNow;
+        internal static Func<IKeyProtector> Protector = () =>
+            Environment.OSVersion.Platform == PlatformID.Win32NT ? new DpapiKeyProtector(Encoding.ASCII.GetBytes("AgenLink.handover.v1")) : (IKeyProtector)new UnavailableKeyProtector();
+        internal static Func<string, IAiSessions> Sessions = ai => AiSessions.For(ai, Home());
 
-        /// <summary>What <paramref name="toAi"/> should be told now. Never throws; <see cref="HandoverOffer.Nothing"/> when there is nothing.</summary>
-        /// <param name="self">The asking conversation once it has a message of the user, otherwise null.</param>
-        public static HandoverOffer For(string toAi, Work self) => HandoverOffer.Nothing;
+        /// <summary>The Chat and the Terminal draw their lines again: a text arrived or was left out, the switch or the record changed.</summary>
+        public static event Action Changed;
 
-        /// <summary>Keeps a work. Does nothing while the feature is off, in batch mode, and in tests without their own folder.</summary>
-        public static void Save(Work work, bool newMessage) { }
+        private static HandoverStore _store;
+        private static List<Work> _works;                                                          // every work of the project; the current ones are the same objects as in _current
+        private static readonly Dictionary<string, Work> _current = new Dictionary<string, Work>();   // view -> the conversation on screen
+        private static readonly Dictionary<string, DateTime> _readAt = new Dictionary<string, DateTime>(); // Terminal work -> when its words were read
 
-        /// <summary>New chat ("new"), Sign out and Switch account ("account").</summary>
-        public static void Close(string reason) { }
+        // ---- the switch and the record ----
 
-        /// <summary>The new AI has the text: the commit guard must know the notes whose words may be in it.</summary>
-        public static void Given(HandoverOffer offer) { }
+        /// <summary>"Tell the next AI what you were doing". On unless switched off; switching it off deletes every record of every project.</summary>
+        public static bool On
+        {
+            get => Try(() => Usable() && !HandoverStore.IsOff(Root()), false);
+            set
+            {
+                Try(() => { if (Usable()) HandoverStore.SetOff(Root(), !value); return true; }, false);
+                Forget();
+                Raise();
+            }
+        }
 
-        /// <summary>The answer of the tool agen_handover. Any thread.</summary>
-        /// <param name="conversation">The asking AI's own conversation id when known, so that it is not told about itself.</param>
-        public static string Read(string find, int page, string conversation) => "";
+        /// <summary>False where records cannot be protected (not Windows) or must not be kept (automatic runs).</summary>
+        public static bool Usable() => !string.IsNullOrEmpty(Root()) && Protector().Available && !MemoryFiles.IsInside(Root(), ProjectFolder());
 
-        /// <summary>The company that gets the text: Anthropic, OpenAI or Google.</summary>
+        /// <summary>"Delete the record": forgets what was done in this project. The conversations on screen go on and are recorded again.</summary>
+        public static void DeleteRecord()
+        {
+            Try(() => { Store()?.DeleteProject(); return true; }, false);
+            DateTime now = NextTime();
+            Works().RemoveAll(w => w != Current(Work.Chat) && w != Current(Work.Terminal));
+            foreach (Work work in Works())
+            {
+                work.Turns.Clear();
+                work.Started = now;   // what was said in it before is not recorded again
+                Save(work);
+            }
+            _readAt.Clear();
+            Raise();
+        }
+
+        /// <summary>Reads everything again at the next question. For tests and after the switch.</summary>
+        internal static void Forget()
+        {
+            _store = null;
+            _works = null;
+            _current.Clear();
+            _readAt.Clear();
+        }
+
+        // ---- the conversations on screen ----
+
+        /// <summary>A new conversation: the list in the Chat became empty, or a Terminal starts.</summary>
+        /// <param name="view"><see cref="Work.Chat"/> or <see cref="Work.Terminal"/>.</param>
+        public static Work Begin(string ai, string view)
+        {
+            var work = new Work { Id = Guid.NewGuid().ToString("N"), Ai = ai, View = view, Started = NextTime() };
+            Continue(work);
+            if (view == Work.Terminal)
+            {
+                Save(work);
+                Try(() => { if (On) File.WriteAllText(LiveFile(work), ""); return true; }, false);
+            }
+            return work;
+        }
+
+        /// <summary>An earlier conversation is on screen again.</summary>
+        public static void Continue(Work work)
+        {
+            Work before = Current(work.View);
+            if (before != null && before != work && before.View == Work.Chat && Empty(before)) _works?.Remove(before);
+            _current[work.View] = work;
+            SessionState.SetString(KeyOf(work.View), work.Id);
+            if (!Works().Contains(work)) Works().Add(work);
+        }
+
+        /// <summary>The conversation on screen in that view, also after a recompile; null when there is none.</summary>
+        public static Work Current(string view)
+        {
+            Work work;
+            if (_current.TryGetValue(view, out work)) return work;
+            string id = SessionState.GetString(KeyOf(view), "");
+            work = id.Length == 0 ? null : Works().FirstOrDefault(w => w.Id == id);
+            if (work != null) _current[view] = work;
+            return work;
+        }
+
+        /// <summary>The time for the user's next chat message (UTC).</summary>
+        public static DateTime NextTime() => Try(() => HandoverRules.NextTime(Clock(), Store()?.Line() ?? default, Works()), Clock());
+
+        /// <summary>Keeps a conversation as it is now. Every text in it must already be clean.</summary>
+        public static void Save(Work work)
+        {
+            Try(() =>
+            {
+                if (!On) return false;
+                foreach (string id in UserMemoryHost.RecalledIds)
+                    if (!work.Notes.Contains(id)) work.Notes.Add(id);
+                if (work.View == Work.Chat && Empty(work)) return false;
+                // A Terminal's words stay where the AI's own program keeps them.
+                return Store().Save(work.View == Work.Terminal ? work.With(new List<WorkTurn>()) : work);
+            }, false);
+        }
+
+        /// <summary>New chat: no AI is told what was done before.</summary>
+        public static void DrawLine() => Try(() => On && Store().DrawLine(NextTime()), false);
+
+        /// <summary>The terminal host keeps this file's time current while the Terminal runs. Empty while nothing is kept.</summary>
+        public static string LiveFile(Work work) => Try(() => On ? Store().LiveFile(work.Id) : "", "");
+
+        // ---- telling ----
+
+        /// <summary>What <paramref name="self"/> is to be told now.</summary>
+        /// <param name="afterAll">"Tell it after all": also what the user left out before.</param>
+        public static HandoverMessage For(Work self, bool afterAll = false)
+        {
+            return Try(() =>
+            {
+                if (!On || self == null) return HandoverMessage.Nothing;
+                ReadTerminals();
+                HandoverPlan plan = HandoverRules.Plan(Works(), Store().Line(), self, afterAll);
+                if (!plan.Waiting) return HandoverMessage.Nothing;
+                WorkTurn last = plan.Works[0].Turns.LastOrDefault();
+                var message = new HandoverMessage
+                {
+                    Text = HandoverText.Build(plan, self.Ai, NameOf, Live(), Clock(), TimeZoneInfo.Local), ReadAt = NextTime(), AfterAll = afterAll,
+                    From = Join(plan.Works.Select(w => NameOf(w.Ai)).Distinct().ToList()), SameAi = plan.Works.All(w => w.Ai == self.Ai),
+                    LastAi = NameOf(plan.Works[0].Ai), LastAsked = last == null ? "" : OneLine(last.Asked, 160), Notes = plan.Works.SelectMany(w => w.Notes).Distinct().ToList(),
+                };
+                return message;
+            }, HandoverMessage.Nothing);
+        }
+
+        /// <summary>The AI has the text. Call it only when that is certain: the helper said so, or the tool returned it.</summary>
+        public static void Given(Work self, HandoverMessage message)
+        {
+            HandoverRules.Accept(self, message.ReadAt, message.AfterAll);
+            self.Given = message.Text;
+            // The commit guard must know the private notes whose words may be in the text, also after Unity was closed in between.
+            Try(() => { UserMemoryHost.AddRecalledIds(message.Notes); return true; }, false);
+            Save(self);
+            Raise();
+        }
+
+        /// <summary>"Start without it", "Leave it out".</summary>
+        public static void LeaveOut(Work self, HandoverMessage message)
+        {
+            HandoverRules.LeaveOut(self, Try(() => Store()?.Line() ?? default, default), message.ReadAt);
+            Save(self);
+            Raise();
+        }
+
+        /// <summary>The answer of the tool agen_handover: the short text without a page, the longer record with one.</summary>
+        /// <param name="view">Where the asking AI runs.</param>
+        public static string Read(string view, int page)
+        {
+            return Try(() =>
+            {
+                Work self = Current(view);
+                if (!On || self == null) return NothingSentence;
+                ReadTerminals();
+                bool declined;
+                List<Work> works = HandoverRules.MayRead(Works(), Store().Line(), self, out declined);
+                if (works.Count == 0) return declined ? DeclinedSentence : NothingSentence;
+                if (page > 0) return HandoverText.Page(works, page, NameOf, Clock(), TimeZoneInfo.Local);
+                string text = HandoverText.Build(new HandoverPlan { Works = works }, self.Ai, NameOf, Live(), Clock(), TimeZoneInfo.Local);
+                Given(self, new HandoverMessage { Text = text, ReadAt = NextTime(), Notes = works.SelectMany(w => w.Notes).Distinct().ToList() });
+                return text;
+            }, NothingSentence);
+        }
+
+        internal const string DeclinedSentence = "The user has not shared earlier work in this conversation. They can do that with one click in Unity.";
+        internal const string NothingSentence = "There is no earlier work here.";
+
+        // ---- names ----
+
+        public static string NameOf(string ai) => CliRegistry.Find(ai)?.ChatName ?? "the other AI";
+
+        /// <summary>The company that gets the text.</summary>
         public static string CompanyOf(string ai) => ai == "codex" ? "OpenAI" : ai == "antigravity" ? "Google" : "Anthropic";
+
+        // ---- inside ----
+
+        /// <summary>The notes that the AI in the Terminal looked up are known only while Unity runs, so they are written down at the end.</summary>
+        [InitializeOnLoadMethod]
+        private static void KeepAtTheEnd()
+        {
+            EditorApplication.quitting += () =>
+            {
+                foreach (Work work in new[] { Current(Work.Chat), Current(Work.Terminal) })
+                    if (work != null) Save(work);
+            };
+        }
+
+        private static HandoverStore Store()
+        {
+            if (_store == null && Usable())
+            {
+                _store = new HandoverStore(Root(), ProjectFolder(), Protector());
+                HandoverStore.DeleteOld(Root(), Clock());
+            }
+            return _store;
+        }
+
+        private static List<Work> Works() => _works ?? (_works = Try(() => On ? Store().Load() : new List<Work>(), new List<Work>()));
+
+        /// <summary>Fills in the words of the Terminal's conversations, from the AI programs' own files. A finished one is read once.</summary>
+        private static void ReadTerminals()
+        {
+            DateTime now = Clock();
+            foreach (Work work in Works().Where(w => w.View == Work.Terminal).ToList())
+            {
+                DateTime until = Store().LiveUntil(work.Id), read;
+                work.Running = work == Current(Work.Terminal) && now - until < TimeSpan.FromSeconds(15);
+                work.Until = work.Running ? now : until < work.Started ? work.Started : until;
+                if (_readAt.TryGetValue(work.Id, out read) && !work.Running && read > work.Until.AddSeconds(15)) continue;
+                bool unreadable = false;
+                List<Work> found = Try(() => Sessions(work.Ai)?.Find(ProjectFolder(), work.Started, work.Until.AddSeconds(5), out unreadable), null) ?? new List<Work>();
+                work.Turns = found.SelectMany(w => w.Turns).OrderBy(t => t.At).ToList();
+                work.Unreadable = work.Turns.Count == 0 && unreadable;
+                _readAt[work.Id] = now;
+            }
+        }
+
+        private static LiveState Live()
+        {
+            Scene scene = SceneManager.GetActiveScene();
+            bool known = scene.IsValid() && scene.isLoaded;
+            HashSet<string> names = null;
+            return new LiveState
+            {
+                Scene = scene.name ?? "", SceneUnsaved = scene.isDirty, Playing = EditorApplication.isPlaying, Compiling = EditorApplication.isCompiling,
+                CompileErrors = CompileWatcher.Snapshot().Where(m => m.Type == "Error").Select(m => SecretScrubber.CleanWords(OneLine(m.Message, 300))).ToList(),
+                Since = (work, change) => change.InScene ? (!known || change.Verb == "deleted" || work.Scene != scene.name || (names ?? (names = NamesIn(scene))).Contains(change.Name) ? "" : "not in the open scene now") : FileSince(change),
+            };
+        }
+
+        private static string FileSince(WorkChange change)
+        {
+            return Try(() =>
+            {
+                var file = new FileInfo(Path.Combine(ProjectFolder(), change.Name));
+                if (!file.Exists) return change.Verb == "deleted" || Directory.Exists(file.FullName) ? "" : "gone";
+                if (change.Verb == "deleted") return "there again";
+                return change.FileTime != default && (file.LastWriteTimeUtc != change.FileTime || file.Length != change.FileSize) ? "changed since" : "";
+            }, "");
+        }
+
+        private static HashSet<string> NamesIn(Scene scene)
+        {
+            var names = new HashSet<string>();
+            foreach (GameObject root in scene.GetRootGameObjects())
+                foreach (Transform t in root.GetComponentsInChildren<Transform>(true)) names.Add(t.name);
+            return names;
+        }
+
+        private static bool Empty(Work work) => work.Turns.Count == 0 && work.Told == default && !HandoverRules.LeftOut(work);
+
+        private static string KeyOf(string view) => "AgenLink.Handover." + view;
+
+        private static string OneLine(string text, int most)
+        {
+            string line = string.Join(" ", (text ?? "").Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
+            return line.Length <= most ? line : line.Substring(0, most - 3).TrimEnd() + "...";
+        }
+
+        /// <summary>"Claude", "Claude and Gemini", "Claude, ChatGPT and Gemini".</summary>
+        internal static string Join(IList<string> names) =>
+            names.Count < 2 ? names.FirstOrDefault() ?? "" : string.Join(", ", names.Take(names.Count - 1)) + " and " + names[names.Count - 1];
+
+        private static void Raise()
+        {
+            try
+            {
+                Changed?.Invoke();
+            }
+            catch (Exception e)
+            {
+                UnityEngine.Debug.LogException(e);
+            }
+        }
+
+        /// <summary>A handover that fails must never keep the user from working: then there is none.</summary>
+        private static T Try<T>(Func<T> work, T otherwise)
+        {
+            try
+            {
+                return work();
+            }
+            catch (Exception)
+            {
+                return otherwise;
+            }
+        }
     }
 }

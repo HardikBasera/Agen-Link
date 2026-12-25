@@ -236,6 +236,20 @@ namespace AgenLink.UserMemory
         /// </summary>
         internal static IReadOnlyCollection<string> RecalledIds { get { return AllRecalled(); } }
 
+        /// <summary>
+        /// Notes whose words an AI has again without looking them up, because an earlier conversation was handed over to it. They count
+        /// like looked-up ones from now on. Main thread.
+        /// </summary>
+        internal static void AddRecalledIds(IEnumerable<string> ids)
+        {
+            lock (IdsGate)
+                foreach (string id in ids)
+                    if (Note.IsValidId(id) && !KeptIds.Contains(id)) KeptIds.Add(id);
+            MemoryService service = _service;
+            if (service != null) service.RestoreRecalledIds(ids);
+            SessionState.SetString(RecalledKey, string.Join("\n", AllRecalled().ToArray()));
+        }
+
         // ---- Main thread: loading, the snapshot, the token ----
 
         /// <summary>Take the first snapshot and bring the switch files in line. Runs once per script load. Main thread.</summary>

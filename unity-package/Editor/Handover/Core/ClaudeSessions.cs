@@ -73,6 +73,10 @@ namespace AgenLink.Handover
                 if ((bool?)r["isSidechain"] == true) return;   // a helper agent
                 string type = (string)r["type"];
                 if (type == "assistant") Assistant(r);
+                else if (type == "user" && r["message"]["content"] is JArray parts && parts.OfType<JObject>().Any(p => (string)p["type"] == "tool_result"))
+                    // A failed step or an approved plan: the id stands behind the text, too far back for the look above.
+                    foreach (JObject part in parts.OfType<JObject>().Where(p => p["tool_use_id"] != null))
+                        _results[(string)part["tool_use_id"]] = (bool?)part["is_error"] == true ? null : (string)In(r["toolUseResult"], "type") == "create" ? "created" : "changed";
                 else if (type == "user" || type == "attachment") User(r, type);
             }
 

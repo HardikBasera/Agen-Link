@@ -220,6 +220,22 @@ public class HandoverRulesTests
         Assert.AreEqual("antigravity 12 | claude 9", Told(chatgpt, afterAll: true));
     }
 
+    /// <summary>The AI lost its conversation. The chat on screen is still the same, so the new one takes over what was left out.</summary>
+    [Test]
+    public void LeftOut_StaysLeftOut_WhenTheConversationStartsAnew()
+    {
+        Say(Start("claude"), 9);
+        Work lost = Start("codex");
+        HandoverRules.LeaveOut(lost, _line, At(10));
+        Say(lost, 11);
+        Work anew = Start("codex");
+        anew.LeftOutFrom = lost.LeftOutFrom;
+        anew.LeftOutTo = lost.LeftOutTo;
+        Assert.AreEqual("codex 11", Told(anew));
+        Assert.AreEqual("codex 11", MayRead(anew));
+        Assert.AreEqual("codex 11 | claude 9", Told(anew, true));
+    }
+
     [Test]
     public void LeftOutThere_IsStillToldElsewhere()
     {

@@ -502,6 +502,31 @@ namespace AgenLink.Handover.Tests
             Assert.IsTrue(_record.Message.Waiting && _record.Message.SameAi);
         }
 
+        /// <summary>The AI lost the conversation at a restart. The same chat is still on screen, so the user's no still counts in it.</summary>
+        [Test]
+        public void ALostConversation_StillLeavesOutWhatTheUserLeftOut()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");
+            _record.LeaveOut();
+            Say("i1", "make a wall", "i2");
+            string[] onScreen = { User("i1", "make a wall"), End("i2", "i1") };
+            _model.Apply(("{'t':'snapshot','lost':true,'session':{'phase':'ready','cli':'codex'},'items':[" + string.Join(",", onScreen) + "]}").Replace('\'', '"'));
+
+            StringAssert.Contains("make a wall", _record.Message.Text, "its own words, which it lost");
+            StringAssert.DoesNotContain("make a door", _record.Message.Text);
+            StringAssert.DoesNotContain("make a door", (string)Send()["handover"]["text"]);
+            StringAssert.DoesNotContain("make a door", HandoverHost.Read(Work.Chat, 1), "the tool keeps to it too");
+
+            HandoverHost.Forget();   // what a recompile does to every static
+            Start("codex");
+            Snapshot("codex", onScreen);
+            StringAssert.DoesNotContain("make a door", _record.Message.Text + HandoverHost.Read(Work.Chat, 1));
+            _record.TellAfterAll();
+            StringAssert.Contains("make a door", _record.Message.Text, "the user can still change their mind");
+        }
+
         // ---- the switch and the menu ----
 
         [Test]

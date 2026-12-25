@@ -63,7 +63,9 @@ namespace AgenLink.Handover
             if (begin)
             {
                 if (!messages) Seen = new Dictionary<string, DateTime>();
-                HandoverHost.Begin(_model.CliId, Work.Chat);
+                Work next = HandoverHost.Begin(_model.CliId, Work.Chat);
+                // The same chat is still on screen, so what the user left out of it stays left out.
+                if (_model.Lost && work != null && work.Id != _afterAll) { next.LeftOutFrom = work.LeftOutFrom; next.LeftOutTo = work.LeftOutTo; }
                 Failed = false;
             }
             if (messages) Save();

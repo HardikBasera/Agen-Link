@@ -527,6 +527,58 @@ namespace AgenLink.Handover.Tests
             StringAssert.Contains("make a door", _record.Message.Text, "the user can still change their mind");
         }
 
+        // ---- undo ----
+
+        private Action _undoChanged;
+
+        [SetUp]
+        public void KeepUndo() => _undoChanged = ChatUndo.Changed;
+
+        [TearDown]
+        public void PutUndoBack()
+        {
+            ChatUndo.Changed = _undoChanged;
+            ChatUndo.Clear();
+        }
+
+        /// <summary>Claude makes a door, and the user clicks "Undo scene changes". Wired as the Chat's view does it.</summary>
+        private void MakeADoor_AndUndoIt()
+        {
+            ChatUndo.Changed = () => _record.UndoChanged();
+            _model.Reset = () => { ChatView.KeepOrClearUndo(_model); _record.Opened(); };
+            Snapshot("claude");
+            _now = _now.AddMinutes(1);
+            Item(User("i1", "make a door"));
+            ChatUndo.Begin("i1");
+            ChatUndo.OnCommand("create_gameobject", "");
+            Undo.RegisterCreatedObjectUndo(new UnityEngine.GameObject("ChatRecordDoor"), "door");
+            Item("{'id':'i2','kind':'changes','turn':'i1','objects':[{'verb':'Added','name':'ChatRecordDoor'}],'files':[]}");
+            ChatUndo.End();
+            Item(End("i3", "i1"));
+            ChatUndo.Run();
+            Assert.IsTrue(ChatUndo.WasUndone("i1") && Chat.Turns.Single().Undone);
+        }
+
+        /// <summary>The AI's own chat says nothing about the undo, and the handover tells it only what others did.</summary>
+        [Test]
+        public void GoingBack_TellsTheAiThatItsChangesWereUndone_AndTheCardStillSaysSo()
+        {
+            MakeADoor_AndUndoIt();
+            Switch("codex");
+            Assert.AreEqual("", ChatUndo.TakeNews(), "that was not ChatGPT's reply");
+            Assert.IsFalse(ChatUndo.WasUndone("i1"));
+            Say("i1", "hello", "i2");
+            Switch("claude");
+            Assert.IsTrue(ChatUndo.WasUndone("i1"));
+            StringAssert.Contains("reverted", ChatUndo.TakeNews());
+
+            Say("i4", "make a wall", "i5");   // Claude was told with this one
+            Switch("codex");
+            Switch("claude");
+            Assert.IsTrue(ChatUndo.WasUndone("i1"));
+            Assert.AreEqual("", ChatUndo.TakeNews(), "not twice");
+        }
+
         // ---- the switch and the menu ----
 
         [Test]

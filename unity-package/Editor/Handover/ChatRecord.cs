@@ -238,6 +238,7 @@ namespace AgenLink.Handover
                 HandoverHost.Continue(work);
                 _seen = Times(kept["seen"] as JObject);
                 SeenKeep();
+                ChatUndo.Restore(work.Turns.Where(t => t.Undone).Select(t => t.Key), work.Turns.Count > 0 && work.Turns.Last().Undone);
                 return new ChatView.HelperStart { Conversation = (string)kept["conversation"], Items = items };
             }
             catch (Exception)

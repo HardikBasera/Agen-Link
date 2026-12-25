@@ -132,6 +132,17 @@ Label { padding: 0; margin: 0; }
 .suggest > .icon { margin-right: 11px; -unity-background-image-tint-color: var(--accent); }
 .suggest > .b-text { white-space: normal; flex-shrink: 1; }
 
+/* The line about earlier work with another AI, above the message box and in the chat. */
+.handover-dock { flex-shrink: 0; padding: 6px 12px 0 12px; align-items: center; }
+.handover { width: 100%; max-width: 724px; }
+.handover-line { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.handover-text { flex-shrink: 1; min-width: 200px; margin-right: 8px; }
+.link { color: var(--accent); font-size: 12px; -unity-font-style: bold; padding: 2px 4px; margin-right: 6px; border-radius: 4px; }
+.link:hover { color: var(--text); background-color: var(--hover); }
+.handover-details { margin-top: 5px; }
+.handover-details .card-code { max-height: 240px; }
+.last-asked { font-size: 14px; margin-bottom: 8px; }
+
 /* Message box */
 .dock { flex-shrink: 0; padding: 6px 12px 12px 12px; align-items: center; }
 .composer-note { width: 100%; max-width: 724px; }

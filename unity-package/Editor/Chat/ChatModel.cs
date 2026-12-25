@@ -34,6 +34,10 @@ namespace AgenLink.Chat
         public string Email = "", Plan = "", LoginUrl = "", Unity = "";
         /// <summary>The AI's own id for this conversation, so a new helper can continue it.</summary>
         public string Conversation = "";
+        /// <summary>Why the list was emptied just now, in the helper's word: "new" for New chat, "account" for signing in or out, "" when it doesn't say. Null for a snapshot or a switch.</summary>
+        public string Cleared;
+        /// <summary>The AI lost this conversation: the messages stay on screen, but it starts without them.</summary>
+        public bool Lost;
 
         /// <summary>What to call the AI. The helper says which one it is running; before that, the one chosen.</summary>
         public string Ai => Cli.CliRegistry.Find(CliId)?.ChatName ?? "Claude";
@@ -45,6 +49,7 @@ namespace AgenLink.Chat
         {
             Items.Clear(); Models.Clear();
             _cli = Error = Title = Email = Plan = LoginUrl = Unity = Conversation = "";
+            Cleared = null; Lost = false;
             Reset?.Invoke();
         }
 
@@ -61,17 +66,19 @@ namespace AgenLink.Chat
         public void Apply(string json)
         {
             JObject e;
-            try { e = JObject.Parse(json); } catch { return; }
+            try { e = Parse(json); } catch { return; }
             switch ((string)e["t"])
             {
                 case "snapshot":
                     Items.Clear();
                     foreach (JObject o in (e["items"] as JArray ?? new JArray()).OfType<JObject>()) Items.Add(new ChatItem { Data = o });
                     ReadSession(e["session"] as JObject);
+                    Cleared = null; Lost = (bool?)e["lost"] == true || (bool?)e["session"]?["lost"] == true;
                     Reset?.Invoke();
                     break;
                 case "clear":
                     Items.Clear();
+                    Cleared = (string)e["why"] ?? ""; Lost = false;
                     Reset?.Invoke();
                     break;
                 case "session":
@@ -95,6 +102,13 @@ namespace AgenLink.Chat
                     Rejected?.Invoke((string)e["message"], e);
                     break;
             }
+        }
+
+        /// <summary>Reads JSON without turning words that look like a date into dates.</summary>
+        internal static JObject Parse(string json)
+        {
+            using (var reader = new Newtonsoft.Json.JsonTextReader(new System.IO.StringReader(json)) { DateParseHandling = Newtonsoft.Json.DateParseHandling.None })
+                return JObject.Load(reader);
         }
 
         private ChatItem Find(string id)

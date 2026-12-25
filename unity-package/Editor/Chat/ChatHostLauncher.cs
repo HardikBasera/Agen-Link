@@ -105,6 +105,7 @@ namespace AgenLink.Chat
                 return false;
             }
             BridgeSettings.ChatHostPid = proc.Id;
+            BridgeSettings.ChatHostStarted = StartedAt(proc);
             BridgeSettings.ChatHostPort = port;
             BridgeSettings.ChatHostToken = token;
             BridgeSettings.ChatHostHelpers = helpers;
@@ -127,6 +128,12 @@ namespace AgenLink.Chat
             return file;
         }
 
+        /// <summary>When a program started (UTC ticks), or 0 when it can't be asked.</summary>
+        internal static long StartedAt(Process p) { try { return p.StartTime.ToUniversalTime().Ticks; } catch { return 0; } }
+
+        /// <summary>Whether the program with the remembered number is still the one that was started. 0: not known, from before an update.</summary>
+        internal static bool SameProgram(Process p, long started) { long now = StartedAt(p); return started == 0 || (now != 0 && Math.Abs(now - started) < TimeSpan.TicksPerSecond); }
+
         /// <summary>A helper that never started can't delete its file, so Unity does.</summary>
         private static void DeleteRestore(string file)
         {
@@ -134,11 +141,17 @@ namespace AgenLink.Chat
             try { Directory.Delete(Path.GetDirectoryName(file), true); } catch { /* already gone */ }
         }
 
+        /// <summary>
+        /// Ends the helper with everything it started: the AI and a command that the AI is still running, which would otherwise go on
+        /// changing files after a switch. At most 3 seconds.
+        /// </summary>
         public static void Stop()
         {
             int pid = BridgeSettings.ChatHostPid;
-            if (pid != 0) try { using (Process p = Process.GetProcessById(pid)) if (IsHelper(p)) p.Kill(); } catch { /* already gone */ }
+            long started = BridgeSettings.ChatHostStarted;
+            if (pid != 0) try { using (Process p = Process.GetProcessById(pid)) if (IsHelper(p) && SameProgram(p, started)) ProcessTree.End(p); } catch { /* already gone */ }
             BridgeSettings.ChatHostPid = 0;
+            BridgeSettings.ChatHostStarted = 0;
             BridgeSettings.ChatHostPort = 0;
             BridgeSettings.ChatHostToken = "";
             BridgeSettings.ChatHostHelpers = "";

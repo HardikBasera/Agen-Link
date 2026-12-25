@@ -101,10 +101,16 @@ class ChatSession {
 
   // ---- telling Unity ----
   snapshot() { return { t: 'snapshot', session: this.session, items: this.items, ...(this.lost ? { lost: true } : {}) }; }
-  /** The AI's own conversation is gone (deleted, or cleaned up). Unity is told once, so that it counts what follows as a new one. */
+  /**
+   * Every start without the AI's own conversation comes here: it is gone (deleted, or cleaned up), or never began, because the program
+   * was ended first. Unity is told once, so that it counts what follows as a new one.
+   */
   lose() {
-    if (!this.unseen && !this.items.some((i) => i.kind === 'user')) return; // nothing was said, so nothing is lost: ChatGPT keeps no file of an empty chat
-    this.put({ kind: 'turn', status: 'note', message: `${this.ai} lost this chat and starts without the earlier messages.` });
+    const message = `${this.ai} lost this chat and starts without the earlier messages.`;
+    const since = this.items.slice(this.items.findLastIndex((i) => i.message === message) + 1);
+    if (!this.unseen && !since.some((i) => i.kind === 'user')) return; // nothing was said, so nothing is lost: ChatGPT keeps no file of an empty chat
+    this.unseen = false;
+    this.put({ kind: 'turn', status: 'note', message });
     this.lost = true;
     if (this.out(this.snapshot()) !== false) this.lost = false; // false: nobody is connected, so the next snapshot says it
   }
@@ -140,7 +146,7 @@ class ChatSession {
       '--include-partial-messages', '--permission-prompt-tool', 'stdio', ...(this.cfg.args || [])];
     if (s.model && s.model !== 'default') args.push('--model', s.model);
     if (s.effort) args.push('--effort', s.effort);
-    if (resume) { args.push('--resume', resume); this.sid = resume; }
+    if (resume) { args.push('--resume', resume); this.sid = resume; } else this.lose();
     const child = this.spawnCli(args);
     this.resuming = !!resume;
     const init = await this.control({ subtype: 'initialize' });
@@ -185,7 +191,7 @@ class ChatSession {
     });
     const gone = (why) => {
       if (this.child !== child) return;
-      if (this.resuming && /no conversation found/i.test(err)) { this.child = null; this.resetRun(); this.sid = null; this.lose(); this.start(); return; }
+      if (this.resuming && /no conversation found/i.test(err)) { this.child = null; this.resetRun(); this.sid = null; this.start(); return; }
       const f = friendly(why || (this.quietErrors ? '' : err), this.ai), stopped = this.stopping;
       this.child = null;
       this.closeAsks();

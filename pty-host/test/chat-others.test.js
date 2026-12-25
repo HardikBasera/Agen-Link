@@ -249,6 +249,8 @@ for (const cli of Object.keys(CLIS)) {
     assert.deepEqual([note.status, note.message], ['note', `${cli} lost this chat and starts without the earlier messages.`]);
     assert.deepEqual(c.lost, [true]); assert.equal(c.s.snapshot().lost, undefined);
     assert.equal(c.state().resumed, undefined);
+    await c.s.handle({ t: 'restart' }); await c.phase('ready');
+    assert.equal(c.find('turn').length, 2, 'nothing was said since, so nothing more is lost'); assert.deepEqual(c.lost, [true]);
     c.say('hi'); await c.ended(3); assert.equal(c.find('user').length, 2, 'the messages stay on screen');
     c.s.handle({ t: 'newChat' }); await c.until(() => !c.s.items.length && c.s.session.phase === 'ready', 'new chat');
     c.s.handle({ t: 'signOut' }); await c.phase('signedOut');
@@ -338,6 +340,14 @@ test('codex: a model from its settings that this account cannot use says so once
   c.s.handle({ t: 'newChat' }); await c.until(() => !c.s.items.length && c.s.session.phase === 'ready', 'new chat');
   c.say('hi'); await c.ended(1);
   assert.equal(notes(c).length, 0);
+});
+test('codex: a lost chat is said although a note about the model came after the last message', async () => {
+  const c = await chat('codex', { state: { configured: 'too-new' } });
+  c.say('hi'); await c.ended(2);
+  c.s.kill(); await gone(c.state().pid);
+  fs.writeFileSync(process.env.FAKE_STATE, JSON.stringify({ ...c.state(), gone: c.s.sid }));
+  await c.s.handle({ t: 'restart' }); await c.phase('ready');
+  assert.match(notes(c)[1], /lost this chat/);
 });
 test('codex: a saved model that is gone is mentioned', async () => {
   const c = await chat('codex', { model: 'retired' });

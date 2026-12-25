@@ -49,12 +49,12 @@ class CodexSession extends RpcSession {
     const params = { cwd: this.cfg.cwd, model, ...(this.cfg.prompt ? { developerInstructions: this.cfg.prompt } : {}), ...this.safety(true) };
     let thread = resume ? await this.request('thread/resume', { threadId: resume, ...params }) : { error: true };
     if (stale()) return;
-    const lost = resume && thread.error;
-    if (thread.error) thread = await this.request('thread/start', params);
+    const anew = thread.error;
+    if (anew) thread = await this.request('thread/start', params);
     if (stale()) return;
     if (thread.error) { this.kill(); return this.set({ phase: 'error', error: thread.error.message || `${this.ai} couldn't start a chat.` }); }
     this.sid = thread.thread.id;
-    if (lost) this.lose();
+    if (anew) this.lose();
     // Codex's own settings may name a model this account can't use; every message would then fail.
     const usable = !models.length || models.some((m) => m.id === thread.model);
     const picked = usable ? thread.model : ((list.data || []).find((m) => m.isDefault) || { model: models[0].id }).model;

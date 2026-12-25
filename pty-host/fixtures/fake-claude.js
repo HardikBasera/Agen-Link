@@ -48,6 +48,7 @@ function main() {
   });
   async function turn(text) {
     interrupted = null; dieOnStop = /stopcrash/.test(text);
+    if (/toolserver/.test(text)) { busy = false; return; } // still waits for one of the user's tool servers: the conversation has no name yet, and Stop ends nothing
     out({ type: 'system', subtype: 'init', session_id: 'sess-1', mcp_servers: [{ name: 'agenlink', status: 'connected' }] });
     if (/create/.test(text)) { for (const name of ['A', 'B', 'C']) await use('mcp__agenlink__agen_create_gameobject', { name }); say('Made three.'); }
     else if (/write/.test(text)) { const a = await use('Write', { file_path: 'Assets/One.cs', content: 'one' }); if (a.behavior === 'allow') await use('Write', { file_path: 'Assets/Two.cs', content: 'two' }); say(a.behavior === 'allow' ? 'Wrote it.' : 'Okay.'); }

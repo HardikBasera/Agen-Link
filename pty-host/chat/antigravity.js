@@ -82,7 +82,7 @@ class AntigravitySession extends RpcSession {
     }
     this.signedIn = true;
     this.sid = resumed ? resume : s.sessionId;
-    if (resume && !resumed) this.lose();
+    if (!resumed) this.lose();
     const tier = (((s._meta || {}).antigravity || {}).tier || {}).name || this.session.account.plan;
     this.set({ account: { email: '', plan: tier || '', method: 'google' }, unity: mcp ? this.session.unity : 'missing' });
     const { model, effort } = this.session;

@@ -377,6 +377,27 @@ test('a conversation that is gone is said, and the first snapshot after it says 
   const again = connect(h.port); await again.phase('ready'); assert.deepEqual(again.lost, [false], 'said once');
   again.say('hi'); await ended(again, 2); assert.equal(again.find('turn')[1].status, 'ok');
 });
+test('a message that Claude never took, because it was ended first, is a lost chat: said once, not in an empty chat', async () => {
+  const { h, c } = await ready({ config: { stopTimeout: 300 } });
+  const notes = () => c.find('turn').filter((t) => t.status === 'note').map((t) => t.message);
+  const restart = async () => { const n = h.state().starts + 1; c.cmd({ t: 'restart' }); await c.until(() => h.state().starts === n && c.session.phase === 'ready', 'start ' + n); };
+  await restart(); assert.deepEqual(c.items, [], 'nothing was said yet');
+  c.cmd({ t: 'send', text: 'toolserver', handover: { from: 'ChatGPT', text: HAND } }); await c.until(() => c.find('handover').length === 1, 'sent');
+  c.cmd({ t: 'stop' }); await c.until(() => h.state().starts === 3 && c.session.phase === 'ready', 'a new Claude');
+  assert.ok(!h.state().args.includes('--resume'), 'it had not named the conversation yet');
+  assert.deepEqual(notes(), ['Claude lost this chat and starts without the earlier messages.']);
+  assert.deepEqual([c.kinds(), c.lost], [['user', 'handover', 'turn', 'turn'], [false, true]]);
+  await restart(); assert.equal(notes().length, 1, 'said once');
+  c.say('hi'); await ended(c, 3); await restart(); assert.equal(notes().length, 1, 'this one goes on');
+  c.cmd({ t: 'newChat' }); await c.until(() => c.items.length === 0 && c.session.phase === 'ready', 'fresh chat'); await restart(); assert.deepEqual(c.items, []);
+});
+test('a chat that came back without its messages is called lost too when it is gone, and once', async () => {
+  const { h, c } = await ready({ config: { resume: 'gone-1', restore: restoreFile('[{"id":').file }, state: { gone: 'gone-1' } });
+  const lost = () => c.find('turn').filter((t) => /lost this chat/.test(t.message)).length;
+  await c.until(() => lost() === 1, 'the note'); await c.phase('ready');
+  const n = h.state().starts + 1; c.cmd({ t: 'restart' }); await c.until(() => h.state().starts === n && c.session.phase === 'ready', 'start ' + n);
+  assert.equal(lost(), 1);
+});
 test('why the chat was emptied', async () => {
   const { c } = await ready();
   c.say('hi'); await ended(c);

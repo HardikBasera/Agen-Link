@@ -146,6 +146,8 @@ public class HandoverTextTests
     /// <summary>The first one is what our own button writes.</summary>
     [TestCase("Please go on with this.", false)]
     [TestCase("continue", false)]
+    [TestCase("option 2 please", false)]
+    [TestCase("yes, the second one", false)]
     [TestCase("thanks!! looks great", true)]
     [TestCase("danke, sieht super aus", true)]
     [TestCase("", true)]

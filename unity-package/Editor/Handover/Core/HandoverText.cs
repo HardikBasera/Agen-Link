@@ -50,7 +50,7 @@ namespace AgenLink.Handover
             List<Work> works = plan.Works.Where(w => newest - HandoverRules.LastOf(w) <= OldAfter).ToList();
             List<Said> turns = InOrder(works);
             Said last = turns.LastOrDefault();
-            // "continue" and "thanks" need the request before them. In other languages that is a message that is short, was answered and changed nothing.
+            // "continue", "thanks" and "option 2" need the request before them. In other languages that is a message that is short, was answered and changed nothing.
             bool alone = last == null || (SaysSomething(last) && (Clean(last.Turn.Asked).Length > 25 || last.Turn.Changes.Count > 0 || last.Turn.End != TurnEnd.Answered));
             Said before = alone ? null : turns.LastOrDefault(s => s != last && SaysSomething(s));
             Said spoke = turns.LastOrDefault(s => Clean(s.Turn.Said).Length > 0);
@@ -86,7 +86,7 @@ namespace AgenLink.Handover
 
         private static List<Said> InOrder(List<Work> works) => works.SelectMany(w => w.Turns.Select(t => new Said(w, t))).OrderBy(s => s.Turn.At).ToList();
 
-        private static readonly Regex GoOn = new Regex(@"^(?:\W*\b(?:please|pls|ok|okay|yes|yeah|yep|sure|thanks?|thx|you|great|nice|cool|good|perfect|awesome|looks?|it|that|this|with|now|go|on|ahead|continue|keep|going|carry|proceed|resume|do|again|try|next|and)\b)*\W*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly Regex GoOn = new Regex(@"^(?:\W*\b(?:please|pls|ok|okay|yes|yeah|yep|sure|thanks?|thx|you|great|nice|cool|good|perfect|awesome|looks?|it|that|this|with|now|go|on|ahead|continue|keep|going|carry|proceed|resume|do|again|try|next|and|the|one|first|second|third|both|all|option|number|[a-e]|[0-9]+)\b)*\W*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         private static bool SaysSomething(Said s) => !GoOn.IsMatch(Clean(s.Turn.Asked));
 

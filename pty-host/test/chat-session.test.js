@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { encode, Decoder, T } = require('../protocol');
-const { ChatSession } = require('../chat/session');
+const { ChatSession, friendly } = require('../chat/session');
 
 const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agen-session-'));
 const hosts = [];
@@ -339,6 +339,15 @@ test('how a reply ended: a limit with its end, no connection, signed out, stoppe
   c.say('slow'); await c.until(() => c.find('text').length === 1, 'text'); c.cmd({ t: 'stop' }); await ended(c, 3); assert.equal(c.find('turn')[2].why, 'stopped');
   c.say('hi'); await ended(c, 4); assert.equal(c.find('turn')[3].why, undefined);
   c.say('signedout'); await c.phase('signedOut'); assert.equal(c.find('turn')[4].why, 'signin');
+});
+test('the programs\' own words for a lost connection, a limit and signing in', () => {
+  const why = (text) => friendly(text).why;
+  for (const text of ['API Error: Connection dropped (ECONNRESET). Check the gateway set in ANTHROPIC_BASE_URL, then try again.', 'API Error: Unable to connect to API (ConnectionRefused)',
+    'stream disconnected before completion: error sending request', 'There was a network issue connecting to the server, please try again.']) assert.equal(why(text), 'offline', text);
+  for (const text of ["You've hit your 5-hour limit · resets 11:18am (Asia/Kolkata)", 'API Error: Request rejected (429) · limit', "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro) or try again at 11:19 AM.",
+    'You have exhausted your quota on this model.', 'You exceeded your current quota.', 'Credit balance is too low']) assert.equal(why(text), 'limit', text);
+  assert.equal(why('Not logged in · Please run /login'), 'signin');
+  for (const text of ['Prompt is too long', "Codex ran out of room in the model's context window.", 'Something else']) assert.equal(why(text), '', text);
 });
 test('a failed step keeps the first line of its error, a refused one does not', async () => {
   const { c } = await ready();

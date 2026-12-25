@@ -24,7 +24,7 @@ function friendly(text, ai = 'Claude', hint = '') {
   text = String(text || '').trim();
   if (text.startsWith('{')) try { const o = JSON.parse(text); text = String((o.error || {}).message || o.message || text); } catch (_) { /* not JSON after all */ }
   const why = hint || (/not logged in|\/login|authenticat|unauthorized|oauth token|\b401\b/i.test(text) ? 'signin'
-    : /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|fetch failed|unable to connect|connection error|network (issue|error)|error sending request|stream disconnected/i.test(text) ? 'offline'
+    : /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|fetch failed|unable to connect|connection (error|dropped|refused|reset)|ECONNRESET|network (issue|error)|error sending request|stream disconnected/i.test(text) ? 'offline'
     : LIMIT.test(text) ? 'limit' : '');
   if (why === 'signin') return { why, signedOut: true, text: 'You need to sign in again.' };
   if (why === 'offline') return { why, text: ai + " can't be reached. Check your internet connection, then try again." };

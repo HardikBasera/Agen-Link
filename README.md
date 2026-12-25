@@ -242,7 +242,7 @@ Switching off works at once: a running AI gets no more notes. After switching on
 - **Stored in your Windows profile**, in `%APPDATA%\AgenLink\memory`, outside every project. Removing Agen-Link and adding it again keeps it.
 - **Encrypted.** Opened in a text editor, the files show nothing readable. A file that was changed, renamed or swapped by hand is refused and set aside.
 - **Tied to your Windows account.** Another Windows account on the same PC cannot open it, and neither can someone who copies the folder to another PC.
-- **Never written into a project.** No note text goes into project files, `AGENTS.md`, the project notes or a log. The AI is told not to copy notes into files, the project-notes tool refuses text that was just looked up from the memory, and the GitHub tab checks for such text before **Commit now**, **Initialize repo** and **Push**.
+- **Never written into a project.** No note text goes into project files, `AGENTS.md`, the project notes or a log. The AI is told not to copy notes into files, the project-notes tool refuses text that an AI looked up from the memory since Unity was opened, and the GitHub tab checks for such text before **Commit now**, **Initialize repo** and **Push**.
 - **Secrets are filtered out before saving.** Keys, tokens and passwords are cut out of a note. A private key or a pasted credentials file is refused. Your user folder path and PC name are rewritten.
 
 ### What it cannot do

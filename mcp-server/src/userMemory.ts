@@ -522,6 +522,22 @@ function cameFromMemory(args: unknown): boolean {
   return false;
 }
 
+/**
+ * The same question for the Editor. This server knows only what it handed out itself, but the text may come from a note
+ * that another AI looked up, or this one before it was restarted: it is still in the conversation. The Editor knows every
+ * note looked up since it was opened, and says yes or no, never a word of a note. Like the two tools this waits while
+ * Unity loads its scripts again: just then an AI writes down what it learned. Without an answer (no Editor, an older one,
+ * a memory that hangs) the check above is all there is.
+ */
+async function editorKnows(port: number, args: unknown): Promise<boolean> {
+  try {
+    const data = await ask(port, "memory_guard", { text: textsIn(args).join("\n") });
+    return isObject(data) && data.copy === true;
+  } catch {
+    return false;
+  }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // The two tools. Their result is the Editor's own text, passed on as it is: short plain lines, not JSON.
 
@@ -670,13 +686,13 @@ export function addUserMemory(tools: ToolDef[]): void {
   const m = memoryMode();
   if (m === "off") return;
 
-  // A failing or slow memory never fails these tools and holds them up for 1.5 s at most.
+  // A failing or slow memory never fails these three tools and holds them up for 1.5 s at most.
   const hinted = (run: Run): Run => async (port, args) => withHints(port, await run(port, args));
   wrap(tools, "agen_get_compile_errors", hinted);
   wrap(tools, "agen_read_console", hinted);
   wrap(tools, "agen_get_project_info", (run) => async (port, args) => withPinned(port, run(port, args)));
   wrap(tools, "agen_memory_append", (run) => async (port, args) => {
-    if (cameFromMemory(args)) throw new Error(KEEP_OUT);
+    if (cameFromMemory(args) || (await editorKnows(port, args))) throw new Error(KEEP_OUT);
     return run(port, args);
   });
   // The project notes name the tools of this memory that are really listed.

@@ -849,6 +849,22 @@ public class UserMemoryHostTests
     }
 
     [Test]
+    public void Guard_KnowsAfterAScriptReloadWhatAnAiLookedUpBeforeIt()
+    {
+        var copy = new JObject();
+        copy["text"] = "Team rule: use a private field with the SerializeField attribute and give it a tooltip.";
+        string id = Save("Expose tunable values as private serialized fields");
+        Assert.IsFalse((bool)Ask("memory_guard", copy)["data"]["copy"], "Nobody looked the note up");
+        RecallById(id);
+        Reload();
+        Assert.IsTrue((bool)Ask("memory_guard", copy)["data"]["copy"], "The next AI's project note holds words of it");
+
+        var own = new JObject();
+        own["text"] = "The door script lives in Assets/Scripts/Doors.";
+        Assert.IsFalse((bool)Ask("memory_guard", own)["data"]["copy"], "The project's own words");
+    }
+
+    [Test]
     public void CommitGuard_StillChecksAfterTheMemoryWasSwitchedOff()
     {
         RecallById(Save("Expose tunable values as private serialized fields"));

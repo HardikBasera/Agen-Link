@@ -37321,6 +37321,14 @@ function cameFromMemory(args) {
   for (const whole of wholes) if (all.includes(whole)) return true;
   return false;
 }
+async function editorKnows(port, args) {
+  try {
+    const data = await ask(port, "memory_guard", { text: textsIn(args).join("\n") });
+    return isObject2(data) && data.copy === true;
+  } catch {
+    return false;
+  }
+}
 async function recall(port, a) {
   if (!await tokenInTime(port)) throw new MemorySays(whatNow(NEEDS_EDITOR));
   const rules = await takePinned(port);
@@ -37436,7 +37444,7 @@ function addUserMemory(tools2) {
   wrap(tools2, "agen_read_console", hinted);
   wrap(tools2, "agen_get_project_info", (run) => async (port, args) => withPinned(port, run(port, args)));
   wrap(tools2, "agen_memory_append", (run) => async (port, args) => {
-    if (cameFromMemory(args)) throw new Error(KEEP_OUT);
+    if (cameFromMemory(args) || await editorKnows(port, args)) throw new Error(KEEP_OUT);
     return run(port, args);
   });
   describeProjectNotes(tools2, m);

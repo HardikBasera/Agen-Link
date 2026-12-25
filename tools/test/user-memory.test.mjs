@@ -232,6 +232,8 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
       assert.equal((await w.call('agen_get_project_info')).text, pretty(INFO));
       assert.deepEqual(w.sent('memory_hints'), [], 'the Editor is not asked for hints');
       assert.deepEqual(w.sent('memory_pinned'), [], 'the Editor is not asked for pinned rules');
+      assert.equal((await w.call('agen_memory_append', { text: BODY })).isError, false);
+      assert.deepEqual(w.sent('memory_guard'), [], 'the Editor is not asked about project notes');
     });
   });
 
@@ -824,6 +826,60 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
       for (let i = 0; i < 48; i++) await w.call('agen_recall', { ids: ['f' + i] });
       assert.equal(await append('Reminder for the team: use the new input system only!'), true, 'the last 50 notes are kept');
       assert.equal(await append(BODY), false, 'the 51st note back is no longer known here');
+    });
+  });
+
+  // A new server has handed out nothing itself: the AI was restarted, or it is the next AI and the text came with the conversation.
+  const stored = (w) => { const file = path.join(w.project, 'AgenLink~', 'memory', 'memory.jsonl'); return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''; };
+
+  test('project notes: the Editor is asked too, because another AI may have looked the text up', async () => {
+    const answers = { memory_recall: { text: 'in full', ids: [], bodies: [BODY], chars: 10 }, memory_pinned: { rules: [] }, memory_guard: (req) => ({ copy: req.params.text.includes('Use one pool') }) };
+    await scene({ answers }, async (w) => {
+      const copy = { text: 'Team rule: Use one pool for all enemies of a wave.', tags: ['enemies', 'waves'], scope: 'combat' };
+      assert.deepEqual(await w.call('agen_memory_append', copy), { text: 'Error: ' + KEEP_OUT, isError: true }, 'the sentence that this server uses for its own finds');
+      assert.equal(stored(w), '', 'nothing of it reached the file');
+      const [asked] = w.sent('memory_guard');
+      assert.deepEqual(asked.params, { text: [copy.text, ...copy.tags, copy.scope].join('\n') }, 'all that would be written, as one text');
+      assert.deepEqual([asked.token, asked.project], [w.secret, w.project]);
+
+      assert.equal((await w.call('agen_memory_append', { text: 'The spawner lives in Assets/Scripts/Spawning.' })).isError, false, 'the Editor said no');
+      assert.equal(w.sent('memory_guard').length, 2, 'it is asked for every note');
+      await w.call('agen_recall', { ids: ['k7m2q9x4bt'] });
+      assert.equal((await w.call('agen_memory_append', { text: BODY })).isError, true);
+      assert.equal(w.sent('memory_guard').length, 2, 'what this server finds itself needs no question');
+    });
+  });
+
+  test('project notes: without a clear yes from the Editor they are saved as before', async () => {
+    const note = { text: 'Team rule: ' + BODY };
+    const odd = [undefined, new Refusal('The memory is busy because Unity is reloading scripts. Try again in a moment. Go on without it.'), DROP, null, 'yes', {}, { copy: 'true' }]; // undefined: an older Editor does not know the question
+    await Promise.all(odd.map((answer, i) => scene({ answers: { memory_guard: () => answer } }, async (w) => {
+      assert.equal((await w.call('agen_memory_append', note)).isError, false, `answer ${i}`);
+      assert.ok(stored(w).includes(BODY), `answer ${i}`);
+      assert.equal(w.sent('memory_guard').length, 1, `answer ${i}`);
+    })));
+    for (const options of [{ token: 'missing' }, { token: 'two lines', pid: await deadPid() }]) {
+      await scene({ ...options, answers: { memory_guard: { copy: true } } }, async (w) => {
+        const [answer, ms] = await timed(() => w.call('agen_memory_append', note));
+        assert.equal(answer.isError, false);
+        assert.ok(ms < 1400, `nobody waits for an Editor that is not open (took ${ms} ms)`);
+        assert.equal(w.connections(), 0, 'and nobody else gets the text');
+      });
+    }
+  });
+
+  test('project notes: an Editor that loads its scripts again is waited for, one that hangs for 8 seconds', async () => {
+    const answers = { memory_guard: (req, nth) => (nth === 1 ? { copy: true } : HANG) };
+    await scene({ answers, token: 'two lines' }, async (w) => {
+      w.dropToken();
+      const append = w.call('agen_memory_append', { text: BODY });
+      await new Promise((r) => setTimeout(r, 1500));
+      assert.deepEqual([w.sent('memory_guard'), stored(w)], [[], ''], 'neither asked nor saved yet');
+      w.newToken();
+      assert.equal((await append).isError, true, 'the note an AI writes right after its script is checked as well');
+      const [answer, ms] = await timed(() => w.call('agen_memory_append', { text: BODY }));
+      assert.equal(answer.isError, false, 'no answer is no reason to lose a project note');
+      assert.ok(ms >= 7900 && ms < 9500, `took ${ms} ms`);
     });
   });
 

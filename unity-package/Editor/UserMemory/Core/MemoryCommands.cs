@@ -8,7 +8,7 @@ using Newtonsoft.Json.Linq;
 namespace AgenLink.UserMemory
 {
     /// <summary>
-    /// The memory's four bridge commands. One request line comes in, one response line goes out:
+    /// The memory's five bridge commands. One request line comes in, one response line goes out:
     ///
     ///   {"id":..,"command":"memory_recall","params":{..},"project":"D:/Games/ThisGame","token":".."}
     ///   {"id":..,"ok":true,"data":{..}}     or     {"id":..,"ok":false,"error":"plain sentence"}
@@ -21,7 +21,7 @@ namespace AgenLink.UserMemory
     /// </summary>
     internal static class MemoryCommands
     {
-        public const string Recall = "memory_recall", Remember = "memory_remember", Hints = "memory_hints", Pinned = "memory_pinned";
+        public const string Recall = "memory_recall", Remember = "memory_remember", Hints = "memory_hints", Pinned = "memory_pinned", Guard = "memory_guard";
 
         internal const string NotAllowed = "This request may not use the memory.";
         internal const string OtherProject = "This request is for another project.";
@@ -33,7 +33,7 @@ namespace AgenLink.UserMemory
 
         public static bool IsMemoryCommand(string command)
         {
-            return command == Recall || command == Remember || command == Hints || command == Pinned;
+            return command == Recall || command == Remember || command == Hints || command == Pinned || command == Guard;
         }
 
         /// <summary>
@@ -132,6 +132,12 @@ namespace AgenLink.UserMemory
                             ["lines"] = Strings(reply.Lines),
                             ["ids"] = Strings(reply.Ids),
                         };
+                        break;
+                    }
+                    case Guard:
+                    {
+                        // Yes or no, never which note and never a word of it.
+                        data = new JObject { ["copy"] = service.HoldsCopy(Text(p, "text")) };
                         break;
                     }
                     default:

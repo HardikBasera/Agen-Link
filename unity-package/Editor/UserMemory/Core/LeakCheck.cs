@@ -19,7 +19,7 @@ namespace AgenLink.UserMemory
     /// <summary>
     /// Looks for text from private notes in what a commit would add.
     ///
-    /// A text is read as its words: lower case, and everything that is not a letter or a digit only separates words. Eight words
+    /// A text is read as its words: lower case, and everything that is not a letter, a digit or a sign on a letter only separates words. Eight words
     /// in a row that are in a note and in the added lines of one file count as a copy. Capitals, punctuation, comment marks and
     /// line breaks therefore do not hide a copy. A note of five to seven words counts only as a whole, and a note under five
     /// words is never looked for: it would be found by chance all the time.
@@ -159,6 +159,14 @@ namespace AgenLink.UserMemory
             return scan.Hits;
         }
 
+        /// <summary>The same for a plain text: true when one of the notes has a run in it. For what an AI writes into the project notes.</summary>
+        public static bool FindInText(string text, IEnumerable<KeyValuePair<string, string>> noteTextById)
+        {
+            var scan = new Scan(noteTextById);
+            if (!string.IsNullOrEmpty(text) && scan.HasNotes) scan.ReadText(text.ToCharArray());
+            return scan.Hits.Count > 0;
+        }
+
         // ---- the words for the user ----------------------------------------------------------------------------------
 
         /// <summary>
@@ -260,6 +268,16 @@ namespace AgenLink.UserMemory
             return inRange && char.IsLetterOrDigit(c);
         }
 
+        /// <summary>
+        /// A vowel sign or an accent that is a character of its own. It belongs to the word it stands in: Hindi and its
+        /// relatives are full of them, and cut at every sign three ordinary words would count as eight.
+        /// </summary>
+        private static bool IsMark(char c)
+        {
+            UnicodeCategory kind = char.GetUnicodeCategory(c);
+            return kind == UnicodeCategory.NonSpacingMark || kind == UnicodeCategory.SpacingCombiningMark || kind == UnicodeCategory.EnclosingMark;
+        }
+
         /// <summary>The number of every unit of a text: a word, or one character of a script without spaces (<paramref name="single"/> says which).</summary>
         private static List<ulong> WordHashes(string text, out List<bool> single)
         {
@@ -272,7 +290,7 @@ namespace AgenLink.UserMemory
             {
                 char c = text[i];
                 bool alone = IsUnspaced(c);
-                if (!alone && char.IsLetterOrDigit(c))
+                if (!alone && (char.IsLetterOrDigit(c) || (inWord && IsMark(c))))
                 {
                     word = unchecked((word ^ char.ToLowerInvariant(c)) * Prime);
                     inWord = true;
@@ -452,6 +470,13 @@ namespace AgenLink.UserMemory
                 }
             }
 
+            /// <summary>Reads a whole text that is no diff, as if each of its lines had been added.</summary>
+            public void ReadText(char[] text)
+            {
+                for (int i = 0; i < text.Length;) i = ReadAdded(text, i, text.Length);
+                EndWord();
+            }
+
             /// <summary>The diff is over. A last line without a line end still ends its last word.</summary>
             public void Finish()
             {
@@ -555,7 +580,7 @@ namespace AgenLink.UserMemory
                         inWord = false;
                         continue;
                     }
-                    else if (char.IsLetterOrDigit(c))
+                    else if (char.IsLetterOrDigit(c) || (inWord && IsMark(c)))
                     {
                         word = unchecked((word ^ char.ToLowerInvariant(c)) * Prime);
                         inWord = true;

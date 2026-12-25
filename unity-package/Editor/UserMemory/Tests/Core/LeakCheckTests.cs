@@ -532,6 +532,55 @@ public class LeakCheckTests
         Assert.AreEqual("n@", Show(Find("@@ -0,0 +1 @@\n+" + TooltipNote + "\n", Note("n", TooltipNote))), "no name is known, the copy is");
     }
 
+    // ---- vowel signs, and a plain text instead of a diff ----------------------------------------------------------------
+
+    // The Hindi note of tools/test/user-memory.test.mjs with two facts about a project, which are no copy of it. The guard of
+    // the project notes reads words the same way and saves both.
+    private const string HindiNote = "\u092c\u0941\u0932\u0947\u091f \u092a\u0942\u0932 \u0939\u092e\u0947\u0936\u093e \u0917\u0947\u092e \u092e\u0948\u0928\u0947\u091c\u0930 \u0911\u092c\u094d\u091c\u0947\u0915\u094d\u091f \u092a\u0930 \u0930\u0916\u094b \u0914\u0930 \u0939\u0930 \u0932\u0947\u0935\u0932 \u0936\u0941\u0930\u0942 \u0939\u094b\u0928\u0947 \u0938\u0947 \u092a\u0939\u0932\u0947 \u091a\u094c\u0902\u0938\u0920 \u092c\u0941\u0932\u0947\u091f \u092a\u0939\u0932\u0947 \u0938\u0947 \u092c\u0928\u093e \u0932\u094b, \u0915\u094d\u092f\u094b\u0902\u0915\u093f \u0916\u0947\u0932 \u0915\u0947 \u092c\u0940\u091a \u092e\u0947\u0902 \u0928\u0908 \u092c\u0941\u0932\u0947\u091f \u092c\u0928\u093e\u0928\u0947 \u0938\u0947 \u092b\u094d\u0930\u0947\u092e \u0930\u0941\u0915 \u091c\u093e\u0924\u093e \u0939\u0948 \u0914\u0930 \u092e\u094b\u092c\u093e\u0907\u0932 \u092a\u0930 \u0917\u0947\u092e \u0905\u091f\u0915\u0924\u093e \u0939\u0948\u0964 \u092a\u0942\u0932 \u0916\u093e\u0932\u0940 \u0939\u094b \u091c\u093e\u090f \u0924\u094b \u0938\u092c\u0938\u0947 \u092a\u0941\u0930\u093e\u0928\u0940 \u092c\u0941\u0932\u0947\u091f \u0926\u094b\u092c\u093e\u0930\u093e \u0907\u0938\u094d\u0924\u0947\u092e\u093e\u0932 \u0915\u0930\u094b\u0964";
+    private const string HindiPart = "\u0939\u0930 \u0932\u0947\u0935\u0932 \u0936\u0941\u0930\u0942 \u0939\u094b\u0928\u0947 \u0938\u0947 \u092a\u0939\u0932\u0947 \u091a\u094c\u0902\u0938\u0920 \u092c\u0941\u0932\u0947\u091f \u092a\u0939\u0932\u0947 \u0938\u0947 \u092c\u0928\u093e \u0932\u094b,";
+    private static readonly string[] HindiFacts =
+    {
+        "\u0907\u0938 \u092a\u094d\u0930\u094b\u091c\u0947\u0915\u094d\u091f \u092e\u0947\u0902 \u092c\u0941\u0932\u0947\u091f \u092a\u0942\u0932 \u0938\u0940\u0928 \u0915\u0947 \u0917\u0947\u092e \u092e\u0948\u0928\u0947\u091c\u0930 \u0911\u092c\u094d\u091c\u0947\u0915\u094d\u091f \u092a\u0930 \u0939\u0948 \u0914\u0930 \u0909\u0938\u092e\u0947\u0902 \u091a\u094c\u0902\u0938\u0920 \u092c\u0941\u0932\u0947\u091f \u0939\u0948\u0902\u0964",
+        "\u0926\u0941\u0936\u094d\u092e\u0928 \u0915\u093e \u0938\u094d\u092a\u0949\u0928\u0930 \u0939\u0930 \u0932\u0947\u0935\u0932 \u0915\u0947 \u0936\u0941\u0930\u0942 \u092e\u0947\u0902 \u0926\u0938 \u0926\u0941\u0936\u094d\u092e\u0928 \u092c\u0928\u093e\u0924\u093e \u0939\u0948 \u0914\u0930 \u092c\u0949\u0938 \u0906\u0928\u0947 \u092a\u0930 \u0930\u0941\u0915 \u091c\u093e\u0924\u093e \u0939\u0948\u0964",
+    };
+
+    [Test]
+    public void Words_KeepTheirVowelSigns()
+    {
+        Assert.AreEqual(5, LeakCheck.Shingles(HindiPart).Count, "twelve words are five runs of eight, however many signs stand on their letters");
+        foreach (string fact in HindiFacts) Assert.AreEqual("", Show(Find(NewFile("a.md", fact), Note("hindi", HindiNote))), "a fact about the project is no copy");
+        Assert.AreEqual("hindi@a.md", Show(Find(NewFile("a.md", "// " + HindiPart), Note("hindi", HindiNote))), "twelve words in a row are one");
+    }
+
+    [Test]
+    public void FindInText_IsTheRuleOfTheDiff()
+    {
+        var texts = new List<string> { HindiFacts[0], HindiFacts[1], HindiPart, "Team rule:\ncache Camera.main in Awake,\r\nand NEVER call it in Update!", "Cache Camera.main in Awake and never use Find" };
+        foreach (KeyValuePair<string, string> note in EveryNote())
+        {
+            texts.Add(note.Value);
+            texts.Add("Words before it. " + note.Value + "\nAnd words after it.");
+            texts.Add(note.Value.Substring(note.Value.Length / 2));
+        }
+        var notes = new List<KeyValuePair<string, string>>(EveryNote()) { Note("hindi", HindiNote) };
+        int copies = 0;
+        foreach (string text in texts)
+            foreach (KeyValuePair<string, string> note in notes)
+            {
+                bool copy = Find(NewFile("a.md", text.Split('\n')), note).Count > 0;
+                Assert.AreEqual(copy, LeakCheck.FindInText(text, new[] { note }), note.Key + " in: " + text);
+                if (copy) copies++;
+            }
+        Assert.GreaterOrEqual(copies, 2 * EveryNote().Length, "the texts do hold copies");
+
+        Assert.IsTrue(LeakCheck.FindInText(texts[3], notes), "over line breaks, in capitals, one of many notes");
+        Assert.IsFalse(LeakCheck.FindInText(texts[4], notes), "seven words in a row");
+        Assert.IsFalse(LeakCheck.FindInText(null, notes));
+        Assert.IsFalse(LeakCheck.FindInText("", notes));
+        Assert.IsFalse(LeakCheck.FindInText(CameraNote, null));
+        Assert.IsFalse(LeakCheck.FindInText(CameraNote, new[] { Note("n", null), Note("o", "too short") }));
+    }
+
     [Test]
     public void FindInDiff_NothingToReadOrNothingToLookFor_FindsNothing()
     {

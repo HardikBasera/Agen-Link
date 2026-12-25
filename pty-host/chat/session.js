@@ -1,6 +1,7 @@
 // One conversation with an AI. This class is the shared part plus the Claude CLI; codex.js and antigravity.js
 // replace only how the CLI is spoken to. Keeps everything as a list of items so that Unity can disconnect
 // (every script recompile does that) and redraw the chat exactly as it was.
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
@@ -14,15 +15,31 @@ const { toContent } = require('./attachments');
 const STOP_TIMEOUT = 6000;
 const REPLY_TIMEOUT = 60000;
 const MAX_RESTORE = 20 * 1024 * 1024;
+const HOLDS = '2.1.110'; // the first Claude Code that takes a message without answering it (its Agent SDK 0.2.110 says so)
+const LIMIT = /(usage|session|weekly|daily|hour|monthly|rate|spend(ing)?|credit) limit|hit your .{0,30}limit|credit balance|out of (extra |free )?(usage|credits)|quota|exhausted your capacity|resource_exhausted|\b429\b/i;
 const NO = 'The user did not allow this. Do not try another way around it; ask them what they would like instead.';
 
-function friendly(text, ai = 'Claude') {
+/** @param hint 'limit', 'signin' or 'offline' when the program names the kind of its error itself */
+function friendly(text, ai = 'Claude', hint = '') {
   text = String(text || '').trim();
   if (text.startsWith('{')) try { const o = JSON.parse(text); text = String((o.error || {}).message || o.message || text); } catch (_) { /* not JSON after all */ }
-  if (/not logged in|\/login|authenticat|unauthorized|oauth token|\b401\b/i.test(text)) return { signedOut: true, text: 'You need to sign in again.' };
-  if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|fetch failed|unable to connect|connection error/i.test(text)) return { text: ai + " can't be reached. Check your internet connection, then try again." };
-  return { text: text || 'Something went wrong. Try sending that again.' }; // limits already say when they reset
+  const why = hint || (/not logged in|\/login|authenticat|unauthorized|oauth token|\b401\b/i.test(text) ? 'signin'
+    : /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|fetch failed|unable to connect|connection error/i.test(text) ? 'offline'
+    : LIMIT.test(text) ? 'limit' : '');
+  if (why === 'signin') return { why, signedOut: true, text: 'You need to sign in again.' };
+  if (why === 'offline') return { why, text: ai + " can't be reached. Check your internet connection, then try again." };
+  return { why, text: text || 'Something went wrong. Try sending that again.' }; // limits already say when they reset
 }
+/** A time in seconds, as the programs give it, as ISO text. Empty when it is unknown or over. */
+const iso = (seconds) => (seconds * 1000 > Date.now() ? new Date(seconds * 1000).toISOString() : '');
+const number = (version) => ((/(\d+)\.(\d+)\.(\d+)/.exec(version || '') || []).slice(1).reduce((n, part) => n * 10000 + Number(part), 0));
+/** What an error says first. A refusal is no error; its card already says so. */
+function firstLine(text) {
+  const line = String(text || '').replace(/<\/?tool_use_error>/g, '').split('\n').map((l) => l.trim()).find(Boolean) || '';
+  return /^(the user did not allow|user rejected|user denied|permission check failed)/i.test(line) ? '' : line.slice(0, 200);
+}
+/** The steps of a plan that are not done yet. */
+const left = (steps, key) => (Array.isArray(steps) ? steps : []).filter((s) => s && s.status !== 'completed' && s[key]).map((s) => String(s[key]));
 
 /** Ends the CLI and whatever it started, such as a command that is still running. */
 function killTree(child) {
@@ -53,7 +70,7 @@ class ChatSession {
   resetRun() {
     clearTimeout(this.stopTimer); // it must never fire at the next run
     for (const done of (this.ctl || new Map()).values()) done({ subtype: 'error' });
-    this.child = null; this.ctl = new Map(); this.open = new Map(); this.tools = new Map(); this.turn = null; this.live = null; this.stopping = false;
+    this.child = null; this.ctl = new Map(); this.open = new Map(); this.tools = new Map(); this.turn = null; this.live = null; this.stopping = false; this.held = null;
   }
 
   /**
@@ -79,7 +96,13 @@ class ChatSession {
   }
 
   // ---- telling Unity ----
-  snapshot() { return { t: 'snapshot', session: this.session, items: this.items }; }
+  snapshot() { return { t: 'snapshot', session: this.session, items: this.items, ...(this.lost ? { lost: true } : {}) }; }
+  /** The AI's own conversation is gone (deleted, or cleaned up). Unity is told once, so that it counts what follows as a new one. */
+  lose() {
+    this.put({ kind: 'turn', status: 'note', message: `${this.ai} lost this chat and starts without the earlier messages.` });
+    this.lost = true;
+    if (this.out(this.snapshot()) !== false) this.lost = false; // false: nobody is connected, so the next snapshot says it
+  }
   set(patch) { this.flush(); Object.assign(this.session, patch); this.out({ t: 'session', session: this.session }); }
   put(item) {
     this.flush();
@@ -114,14 +137,26 @@ class ChatSession {
     if (s.effort) args.push('--effort', s.effort);
     if (resume) { args.push('--resume', resume); this.sid = resume; }
     const child = this.spawnCli(args);
+    this.resuming = !!resume;
     const init = await this.control({ subtype: 'initialize' });
     if (this.child !== child) return;
+    this.resuming = false;
     if (init.subtype === 'error') return this.noAnswer();
+    this.version = (init.response || {}).claude_code_version || '';
+    if (!this.version) this.askVersion();
     const models = ((init.response || {}).models || []).filter((m) => !m.overflow)
       .map((m) => ({ id: m.value, label: m.displayName, description: m.description || '', efforts: m.supportedEffortLevels || [] }));
     if (models.length) this.set({ models });
     await this.applyMode();
     if (this.child === child) this.set({ phase: 'ready' });
+  }
+  /** Older versions don't name themselves. Until the answer is in, a hidden text goes the plain way (see tell). */
+  askVersion() {
+    const child = this.child, asked = spawn(this.cfg.exe, [...(this.cfg.exeArgs || []), '--version'], { cwd: this.cfg.cwd, windowsHide: true });
+    let answer = '';
+    asked.stdout.on('data', (d) => { answer += d; });
+    asked.on('error', () => {});
+    asked.on('close', () => { if (this.child === child) this.version = answer; });
   }
   noAnswer() { this.kill(); this.set({ phase: 'error', error: `${this.ai} didn't answer. Restart to try again.` }); }
   /** Starts the CLI and feeds each JSON line it prints to onMessage. */
@@ -145,10 +180,11 @@ class ChatSession {
     });
     const gone = (why) => {
       if (this.child !== child) return;
+      if (this.resuming && /no conversation found/i.test(err)) { this.child = null; this.resetRun(); this.sid = null; this.lose(); this.start(); return; }
       const f = friendly(why || (this.quietErrors ? '' : err), this.ai), stopped = this.stopping;
       this.child = null;
       this.closeAsks();
-      this.endTurn(stopped ? 'stopped' : 'error', f.signedOut ? f.text : stopped ? 'Stopped.' : `${this.ai} stopped before it finished.`);
+      this.endTurn(stopped ? 'stopped' : 'error', f.signedOut ? f.text : stopped ? 'Stopped.' : `${this.ai} stopped before it finished.`, stopped ? 'stopped' : f.signedOut ? 'signin' : '');
       this.resetRun();
       this.set(f.signedOut ? { phase: 'signedOut' } : { phase: 'error', error: why ? `${this.ai} couldn't be started. Check its path in Settings.` : `${this.ai} stopped unexpectedly. Restart to carry on from here.` });
     };
@@ -189,9 +225,15 @@ class ChatSession {
       const us = (m.mcp_servers || []).find((x) => x.name === 'agenlink');
       const unity = !us || us.status === 'failed' ? 'missing' : 'ok';
       if (unity !== this.session.unity) this.set({ unity });
-    } else if (m.parent_tool_use_id) { /* a helper's inner work: its own step already shows */ }
-    else if (m.type === 'stream_event') this.onStream(m.event || {});
-    else if (m.type === 'assistant') this.onAssistant((m.message || {}).content);
+    } else if (m.type === 'rate_limit_event') { const r = m.rate_limit_info || {}; if (this.turn) this.turn.resets = r.status === 'rejected' ? r.resetsAt : 0; }
+    else if (m.parent_tool_use_id) { /* a helper's inner work: its own step already shows */ }
+    else if (m.type === 'stream_event') { this.held = null; this.onStream(m.event || {}); }
+    else if (m.type === 'assistant') {
+      this.held = null;
+      const { content } = m.message || {};
+      if (m.is_api_error_message && this.turn) this.turn.unshown = (Array.isArray(content) ? content : []).map((x) => x.text || '').join('\n'); // its result says it again
+      else this.onAssistant(content);
+    }
     else if (m.type === 'user') this.onResults((m.message || {}).content);
     else if (m.type === 'result') this.onResult(m);
   }
@@ -219,6 +261,7 @@ class ChatSession {
   showStep(step, text) {
     step.status = step.running > 0 ? 'run' : step.failed === step.count ? 'fail' : 'ok';
     step.label = text(step.count, step.status !== 'run');
+    if (step.status === 'ok') delete step.why;
     this.put(step);
   }
   onResults(content) {
@@ -231,21 +274,32 @@ class ChatSession {
     if (!t) return;
     this.tools.delete(id);
     t.step.running--;
-    if (failed) t.step.failed++;
-    else if (this.turn) changes.merge(this.turn.changes, changes.collect(t.tool, t.input, text));
+    if (failed) { t.step.failed++; t.step.why = firstLine(text) || undefined; } else if (this.turn) {
+      changes.merge(this.turn.changes, changes.collect(t.tool, t.input, text));
+      if (t.tool === 'TodoWrite') this.turn.open = left((t.input || {}).todos, 'content');
+    }
     this.showStep(t.step, t.text);
   }
   onResult(m) {
+    if (this.resuming) return undefined; // only a conversation that is gone answers now; how the program ends says so too
+    // The held message (see tell) gets an empty result of its own, before the user's reply has begun.
+    if (this.held && m.num_turns === 0 && !m.is_error && (m.user_message_uuid ? m.user_message_uuid === this.held : !m.result)) { this.held = null; return undefined; }
     if (this.stopping) return this.finishStop();
-    if (!m.is_error) { this.endTurn('ok', ''); return this.set({ phase: 'ready' }); }
-    this.failTurn(m.result || (m.errors || []).join('\n'));
+    if (!m.is_error) {
+      if (this.turn && this.turn.unshown) this.put({ kind: 'text', text: this.turn.unshown });
+      this.endTurn('ok', '');
+      return this.set({ phase: 'ready' });
+    }
+    const limited = m.api_error === 'usage_limit_reached' || m.api_error_status === 429;
+    return this.failTurn(m.result || (m.errors || []).join('\n'), limited ? 'limit' : '', limited && this.turn ? iso(this.turn.resets) : '');
   }
-  failTurn(why) {
-    const f = friendly(why, this.ai);
-    this.endTurn('error', f.text);
+  failTurn(text, hint, until) {
+    const f = friendly(text, this.ai, hint);
+    this.endTurn('error', f.text, f.why, until);
     this.set({ phase: f.signedOut ? 'signedOut' : 'ready' });
   }
-  endTurn(status, message) {
+  /** @param why 'limit', 'signin', 'offline' or 'stopped'  @param until when a limit ends (ISO) */
+  endTurn(status, message, why, until) {
     const t = this.turn;
     if (!t) return;
     this.turn = null;
@@ -253,7 +307,7 @@ class ChatSession {
     for (const x of this.tools.values()) if (x.step.running) { x.step.running = 0; x.step.failed = status === 'ok' ? x.step.failed : x.step.count; this.showStep(x.step, x.text); }
     this.tools.clear();
     if (t.changes.objects.length || t.changes.files.length) this.put({ kind: 'changes', turn: t.user, ...t.changes });
-    this.put({ kind: 'turn', turn: t.user, status, seconds: Math.max(1, Math.round((Date.now() - t.at) / 1000)), message });
+    this.put({ kind: 'turn', turn: t.user, status, seconds: Math.max(1, Math.round((Date.now() - t.at) / 1000)), message, ...(why ? { why } : {}), ...(until ? { until } : {}), ...(t.open.length ? { open: t.open } : {}) });
   }
 
   // ---- approvals and questions ----
@@ -311,7 +365,7 @@ class ChatSession {
         if (c.mode === 'full') for (const [id, a] of [...this.open]) if (a.item.kind === 'ask') this.settle(id, 'allowed', (x) => x.yes(x.input));
         return this.child ? this.applyMode() : undefined;
       // Nothing may start the program while it is paused for an update.
-      case 'newChat': return this.session.phase === 'paused' ? this.refusePaused() : this.fresh();
+      case 'newChat': return this.session.phase === 'paused' ? this.refusePaused() : this.fresh('new');
       case 'pause': return this.pause();
       case 'restart':
         this.closeAsks();
@@ -325,20 +379,37 @@ class ChatSession {
       default: return undefined; // from a newer Unity package
     }
   }
-  send(c) {
+  async send(c) {
     if (this.session.phase === 'paused') return this.out({ t: 'rejected', text: c.text, attachments: c.attachments || [], message: `${this.ai} is paused for an update. Send your message again when it's back.` });
     if (this.session.phase !== 'ready') return this.out({ t: 'rejected', text: c.text, attachments: c.attachments || [], message: `${this.ai} isn't ready yet.` });
     let content;
-    try {
-      content = toContent(c.text, c.attachments, { cwd: this.cfg.cwd, pdf: this.readsPdf });
-      if (c.news) content.push({ type: 'text', text: `[From Agen-Link] ${c.news}` }); // e.g. the last changes were undone
-    }
+    try { content = toContent(c.text, c.attachments, { cwd: this.cfg.cwd, pdf: this.readsPdf }); }
     catch (e) { return this.out({ t: 'rejected', text: c.text, attachments: c.attachments || [], message: e.message }); }
     const user = this.put({ kind: 'user', text: c.text || '', attachments: (c.attachments || []).map(({ name, kind, path }) => ({ name, kind, path })) });
-    this.turn = { user: user.id, at: Date.now(), changes: { objects: [], files: [] } };
+    const turn = (this.turn = { user: user.id, at: Date.now(), changes: { objects: [], files: [] }, open: [] });
     this.set({ phase: 'working', error: '', title: this.session.title || (c.text || (c.attachments[0] || {}).name || 'New chat').slice(0, 80) });
+    // What the user did not write: the last changes were undone, or what was done with another AI (Unity builds and cleans that text).
+    const hand = c.handover && String(c.handover.text || '').trim() ? c.handover : null;
+    const hidden = [c.news && `[From Agen-Link] ${c.news}`, hand && hand.text].filter(Boolean).join('\n\n');
+    if (hidden) {
+      const way = await this.tell(content, hidden);
+      if (this.turn !== turn) return undefined; // stopped meanwhile, or the program is gone
+      if (hand) this.put({ kind: 'handover', from: String(hand.from || ''), text: hand.text, way }); // what Unity goes by: the AI has it
+    }
     return this.deliver(content);
   }
+  /**
+   * Gives the AI a text that is not the user's words, without breaking their @file and /command. Claude keeps such a message for its
+   * next request and does not answer it. @returns how it went, for the item Unity keeps
+   */
+  async tell(content, text) {
+    if (number(this.version) < number(HOLDS)) return this.behind(content, text);
+    this.held = crypto.randomUUID();
+    this.write({ type: 'user', uuid: this.held, isSynthetic: true, shouldQuery: false, client_composed: true, parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'text', text }] } });
+    return 'held';
+  }
+  /** The plain way, for a program that has no better one: a block of its own after the user's words. */
+  behind(content, text) { content.push({ type: 'text', text }); return 'behind'; }
   deliver(content) { this.write({ type: 'user', message: { role: 'user', content } }); }
   pushModel(model) { this.control({ subtype: 'set_model', model }); }
   pushEffort(effortLevel) { this.control({ subtype: 'apply_flag_settings', settings: { effortLevel } }); }
@@ -354,7 +425,7 @@ class ChatSession {
   finishStop(restarting) {
     clearTimeout(this.stopTimer);
     this.stopping = false;
-    this.endTurn('stopped', 'Stopped. Anything already added to your scene is still there.');
+    this.endTurn('stopped', 'Stopped. Anything already added to your scene is still there.', 'stopped');
     if (!restarting) this.set({ phase: 'ready' });
   }
   /** Ends the program, for example while it is updated, but keeps the conversation and everything on screen. Restart continues it. */
@@ -367,8 +438,9 @@ class ChatSession {
     this.set({ phase: 'paused', error: '', login: null });
   }
   refusePaused() { this.set({ error: `${this.ai} is paused for an update. Try again when it's back.` }); }
-  clear() { clearTimeout(this.stopTimer); this.kill(); this.resetRun(); this.items = []; this.allowed.clear(); this.sid = null; this.session.title = ''; this.out({ t: 'clear' }); }
-  fresh() { this.clear(); return this.start(); }
+  /** @param why 'new' for New chat, 'account' when the account changes: Unity keeps the two apart */
+  clear(why = 'new') { clearTimeout(this.stopTimer); this.kill(); this.resetRun(); this.items = []; this.allowed.clear(); this.sid = null; this.session.title = ''; this.out({ t: 'clear', why }); }
+  fresh(why) { this.clear(why); return this.start(); }
   signIn(c) {
     if (this.turn || this.session.phase === 'starting') return; // the menu is off then too
     if (this.login) this.login.cancel();
@@ -377,13 +449,13 @@ class ChatSession {
       onUrl: (url) => this.set({ login: { url } }),
       onDone: (ok) => {
         this.login = null;
-        if (ok) return this.fresh();
+        if (ok) return this.fresh('account');
         return this.set({ login: null, error: "Sign-in didn't finish. Please try again.", phase: this.child ? 'ready' : 'signedOut' });
       },
     });
   }
   async signOut() {
-    this.clear();
+    this.clear('account');
     this.set({ phase: 'starting', error: '' });
     await account.signOut(this.cfg);
     const who = await account.status(this.cfg);
@@ -392,4 +464,4 @@ class ChatSession {
   }
 }
 ChatSession.prototype.readsPdf = true;
-module.exports = { ChatSession, friendly };
+module.exports = { ChatSession, friendly, iso, left };

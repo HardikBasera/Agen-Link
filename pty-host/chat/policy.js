@@ -17,6 +17,8 @@ const GOES_AHEAD = new Set([
   'agen_memory_list', 'agen_memory_search', 'agen_memory_append',
   // looking into the user's own private memory (agen_remember is judged by what it is asked to do: see plainRemember)
   'agen_recall',
+  // what was done in this project with another AI; Unity shows it only what the user has not left out
+  'agen_handover',
   // scene edits that Unity can undo, and running the game
   'agen_create_gameobject', 'agen_modify_gameobject', 'agen_manage_component', 'agen_set_component_properties',
   'agen_set_selection', 'agen_playmode', 'agen_run_tests', 'agen_refresh_assets',

@@ -65,10 +65,15 @@ public class ClaudeSessionsTests
             if (answered) Result(at, id, "done", fails, creates);
         }
 
-        public void Result(DateTime at, string id, string text, bool fails = false, bool creates = false)
+        /// <param name="idLast">As Claude writes a failed step and an approved plan: the id stands behind the text.</param>
+        public void Result(DateTime at, string id, string text, bool fails = false, bool creates = false, bool idLast = false)
         {
-            var block = new JObject { ["tool_use_id"] = id, ["type"] = "tool_result", ["content"] = text };
+            var block = new JObject();
+            if (!idLast) block["tool_use_id"] = id;
+            block["type"] = "tool_result";
+            block["content"] = text;
             if (fails) block["is_error"] = true;
+            if (idLast) block["tool_use_id"] = id;
             Add("user", at, new JObject { ["message"] = new JObject { ["role"] = "user", ["content"] = new JArray(block) }, ["toolUseResult"] = new JObject { ["type"] = creates ? "create" : "update", ["content"] = text } });
         }
     }
@@ -107,6 +112,26 @@ public class ClaudeSessionsTests
         Assert.AreEqual(TurnEnd.Answered, turn.End);
         Assert.AreEqual("created Assets/Door.cs, changed Assets/Key.cs", string.Join(", ", turn.Changes.Select(c => c.Verb + " " + c.Name)));
         Assert.AreEqual("claude terminal", works[0].Ai + " " + works[0].View);
+    }
+
+    [Test]
+    public void ALongResultWithTheIdBehindIt_IsNoMessage()
+    {
+        string longText = new string('e', 900);
+        Talk talk = Start();
+        talk.Ask(_lab.At(1), "make the door slide");
+        talk.Edit(_lab.At(1), "Edit", Path.Combine(_project, "Assets", "Refused.cs"), answered: false);
+        talk.Result(_lab.At(1), "toolu_1", longText, fails: true, idLast: true);
+        talk.Result(_lab.At(1), "toolu_plan", longText, idLast: true);
+        talk.Edit(_lab.At(1), "Edit", Path.Combine(_project, "Assets", "Door.cs"), answered: false);
+        talk.Result(_lab.At(1), "toolu_2", longText, idLast: true);
+        talk.Edit(_lab.At(1), "Write", Path.Combine(_project, "Assets", "Key.cs"), answered: false);
+        talk.Result(_lab.At(1), "toolu_3", longText, creates: true, idLast: true);
+        talk.Say(_lab.At(2), "The door slides now.");
+        Save(talk);
+        WorkTurn turn = _lab.Works("claude", _project, _lab.At(0), _lab.At(60)).Single().Turns.Single();
+        Assert.AreEqual("The door slides now. Answered", turn.Said + " " + turn.End);
+        Assert.AreEqual("changed Assets/Door.cs, created Assets/Key.cs", string.Join(", ", turn.Changes.Select(c => c.Verb + " " + c.Name)));
     }
 
     [Test]

@@ -29,7 +29,7 @@ namespace AgenLink.Handover.Tests
         private static readonly string[] Keys =
         {
             "AgenLink.Handover.chat", "AgenLink.Handover.terminal", "AgenLink.Handover.Seen", "AgenLink.Handover.Sent", "AgenLink.Chat.Kept.claude", "AgenLink.Chat.Kept.codex",
-            "AgenLink.Chat.Kept.antigravity", "AgenLink.Chat.Cli", "AgenLink.Handover.NewChat", "AgenLink.Handover.AfterAll",
+            "AgenLink.Chat.Kept.antigravity", "AgenLink.Chat.Cli", "AgenLink.Handover.NewChat", "AgenLink.Handover.AfterAll", "AgenLink.Handover.Switched",
         };
 
         private readonly Dictionary<string, string> _before = new Dictionary<string, string>();
@@ -511,6 +511,24 @@ namespace AgenLink.Handover.Tests
             HandoverHost.On = true;
             Say("i3", "make a wall", "i4");
             Assert.AreEqual("make a wall", Chat.Turns.Single().Asked);
+        }
+
+        /// <summary>Another open project uses the switch. This one learns it only from the folder, when it looks again.</summary>
+        [Test]
+        public void SwitchedOffAndOnInAnotherUnity_OnlyWhatIsSaidFromThenOnIsKept()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            HandoverStore.SetOff(HandoverHost.Root(), true, _now = _now.AddMinutes(1));
+            Say("i3", "make a wall", "i4");
+            Assert.IsEmpty(Files(_top).Where(f => f.EndsWith(".bin")));
+            HandoverStore.SetOff(HandoverHost.Root(), false, _now = _now.AddMinutes(1));
+            Say("i5", "make a roof", "i6");
+            Assert.AreEqual("make a roof", Chat.Turns.Single().Asked);
+            Switch("codex");
+            StringAssert.Contains("make a roof", _record.Message.Text);
+            StringAssert.DoesNotContain("make a door", _record.Message.Text);
+            StringAssert.DoesNotContain("make a wall", _record.Message.Text);
         }
 
         [Test]

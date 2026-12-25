@@ -7,7 +7,7 @@ namespace AgenLink.Handover
         public const string GoOn = "Go on with this", GoOnWords = "Please go on with this.";
         public const string NewChat = "Starts fresh with every AI. No AI is told what you did before.";
         public const string SettingsToggle = "Tell the next AI what you were doing";
-        public const string SettingsHint = "When you switch AI, the new one gets a short summary of your last work in that project. For this, Agen-Link keeps your messages on this PC, encrypted, and deletes a chat 30 days after its last message. " +
+        public const string SettingsHint = "When you switch AI, the new one gets a short summary of your last work in that project. For this, Agen-Link keeps your messages and the AI's answers on this PC, encrypted, and deletes a chat 30 days after its last message. " +
             "Off: nothing is kept or passed on, and what was kept is deleted, for all projects.";
 
         /// <summary>The line above the message box while something waits. <paramref name="same"/>: all of it was done with this AI.</summary>

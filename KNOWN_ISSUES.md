@@ -32,12 +32,12 @@ Last reviewed: 2026-12-16.
   backup the notes are lost.
 - **A note the AI looked up leaves the encrypted folder.** It is sent to that AI's provider and stays in that AI's own
   history files on your PC, in plain text. Other tools you installed that record AI sessions can copy it.
-- **An AI can still copy a note into a file with its own file tools.** It is told not to in every result, and the
-  GitHub tab's **Commit now**, **Initialize repo** and **Push** check for it. A commit the AI makes by itself is not
-  checked.
-- **Gemini in the Terminal view learns about the memory only from the tool descriptions.** Claude and ChatGPT in the
-  Terminal, and all three in the Chat, also get a few sentences of instructions about it. So Gemini in the Terminal may
-  use the memory less often. With two projects open it also has the limit described under Terminal below.
+- **An AI can still copy a note into a file with its own file tools.** It is told not to, and the GitHub
+  tab's **Commit now**, **Initialize repo** and **Push** check for it. A commit the AI makes by itself is not checked.
+- **Gemini in the Terminal view may use the memory less often.** Claude and ChatGPT in the Terminal, and all three in
+  the Chat, get a few sentences about it with their start instructions. Gemini in the Terminal gets them only from the
+  tool server, and it has not been checked that it reads them there. With two projects open it also has the limit
+  described under Terminal below.
 - **After switching the memory on, start a new AI session.** This goes for the main switch in Settings and for the
   project's switch in the Memory tab. Switching off works at once: a running AI is refused, although its tool list still
   names the two tools until the session is restarted.

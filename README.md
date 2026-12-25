@@ -15,6 +15,8 @@ Most MCP setups have an **external** chat app drive Unity. Agen-Link **inverts t
 
 > **It's your real CLI — you keep everything.** Agen-Link launches the *actual* Claude Code, Antigravity, or Codex CLI, not a stripped-down copy. Your login / subscription, skills, plugins, slash-commands, and config all work exactly as they do in a normal terminal — so you lose no features and your workflow doesn't change. Agen-Link only **adds** the live Unity connection on top. If you already use the CLI outside Unity, you use it the same way here.
 
+> **Switch the AI and go on working.** Change from Claude to ChatGPT or Gemini, for example when one reaches its limit, and the new one knows what you were doing. It happens by itself and uses no credits of the old AI. See [Switching AI](#switching-ai).
+
 `Window ▸ Agen-Link` opens a seven-tab panel. Chat and Terminal share the first tab; choose between them in **Settings ▸ View**.
 
 - **Chat** — a simple message box for Claude, ChatGPT or Gemini, with approvals in plain English, pictures and documents by paste or drop, and one-click undo. New installs start here.

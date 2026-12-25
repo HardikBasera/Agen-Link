@@ -294,7 +294,11 @@ class ChatSession {
   onResult(m) {
     if (this.resuming) return undefined; // only a conversation that is gone answers now; how the program ends says so too
     // The held message (see tell) gets an empty result of its own, before the user's reply has begun.
-    if (this.held && m.num_turns === 0 && !m.is_error && (m.user_message_uuid ? m.user_message_uuid === this.held : !m.result)) { this.held = null; return undefined; }
+    if (this.held && m.num_turns === 0 && !m.is_error && (m.user_message_uuid ? m.user_message_uuid === this.held : !m.result)) {
+      this.held = null;
+      if (this.stopping) this.interrupt(); // the first one may have met only the held message
+      return undefined;
+    }
     if (this.stopping) return this.finishStop();
     if (!m.is_error) {
       if (this.turn && this.turn.unshown) this.put({ kind: 'text', text: this.turn.unshown });

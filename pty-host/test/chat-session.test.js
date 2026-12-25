@@ -325,6 +325,18 @@ test('only the empty result of the held message is skipped, not one of the user\
   begin(); s.onMessage({ type: 'assistant', message: { content: [{ type: 'text', text: 'Hi' }] } }); s.onMessage({ ...empty, num_turns: 1 }); assert.equal(s.turn, null);
   assert.equal(s.held, null, 'forgotten when the reply begins');
 });
+test('a stop that only met the held message is sent again for the user\'s own', () => {
+  const s = new ChatSession({ cwd, exe: process.execPath }, () => {}), sent = [];
+  s.child = { stdin: { write: (line) => sent.push(JSON.parse(line).request.subtype), end() {} }, kill() {} };
+  s.turn = { user: 'i1', at: Date.now(), changes: { objects: [], files: [] }, open: [] }; s.held = 'u1';
+  s.stop(); assert.deepEqual(sent, ['interrupt']);
+  const empty = { type: 'result', is_error: false, num_turns: 0, result: '' };
+  s.onMessage({ ...empty, user_message_uuid: 'u1' }); // Claude had not come to the user's words yet
+  assert.deepEqual(sent, ['interrupt', 'interrupt']); assert.ok(s.turn, 'it goes on until Claude says that it stopped');
+  s.onMessage({ ...empty, user_message_uuid: 'u2' }); assert.equal(s.turn, null); assert.equal(s.items[s.items.length - 1].status, 'stopped');
+  assert.deepEqual(sent, ['interrupt', 'interrupt']);
+  s.resetRun(); // its timers
+});
 test('a message that is refused leaves no trace of the handover', async () => {
   const { h, c } = await ready();
   c.cmd({ t: 'send', text: 'look', attachments: [{ kind: 'file', name: 'x.txt', path: 'gone.txt' }], handover: { from: 'ChatGPT', text: HAND } });

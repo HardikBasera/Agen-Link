@@ -27,6 +27,7 @@ namespace AgenLink.Handover
         private Dictionary<string, DateTime> _seen; // user item id -> when it was seen first, so that a deleted record isn't written again
         private double _stoppedAt = -1000;
         private string _afterAll;   // the conversation in which the user said "Tell it after all"
+        private string _mine;       // the conversation this window shows and keeps the record of; null when another window has taken it over
 
         /// <summary>What the next message will carry; empty when nothing waits.</summary>
         public HandoverMessage Message { get; private set; } = HandoverMessage.Nothing;
@@ -75,6 +76,7 @@ namespace AgenLink.Handover
                 if (_model.Lost && work != null && work.Id != _afterAll) { next.LeftOutFrom = work.LeftOutFrom; next.LeftOutTo = work.LeftOutTo; }
                 Failed = false;
             }
+            _mine = Now.Id;
             if (messages) Save();
             LookForDelivery();
             Look();
@@ -111,7 +113,7 @@ namespace AgenLink.Handover
         public void Save(bool running = false)
         {
             Work work = Now;
-            if (work == null || !HasMessages(_model)) return;   // an empty list may be a kept chat whose helper hasn't started yet
+            if (work == null || work.Id != _mine || !HasMessages(_model)) return;   // an empty list may be a kept chat whose helper hasn't started yet
             if (!HandoverHost.On)
             {
                 foreach (ChatItem i in _model.Items) if (i.Kind == "user") SeenAt(i.Id);
@@ -124,6 +126,14 @@ namespace AgenLink.Handover
             });
             if (fresh.Any(t => t.Changes.Any(c => c.InScene))) work.Scene = SceneManager.GetActiveScene().name ?? "";
             HandoverHost.Save(work);
+        }
+
+        /// <summary>The connection to the helper is gone.</summary>
+        /// <param name="helperAlive">It still runs: another Agen-Link window has the chat from now on, and records it.</param>
+        public void Disconnected(bool helperAlive)
+        {
+            if (helperAlive) _mine = null;
+            else Save();   // a reply that was running is over
         }
 
         // ---- telling ----
@@ -220,9 +230,9 @@ namespace AgenLink.Handover
             }
             _stoppedAt = -1000;
             Sent = null;
-            if (!HasMessages(_model)) return;   // also a kept chat whose helper never started: it stays kept
+            if (work == null || work.Id != _mine || !HasMessages(_model)) return;   // also a kept chat whose helper never started: it stays kept
             SessionState.EraseString(KeptKey + _model.CliId);
-            if (!HandoverHost.On || work == null || _model.Conversation.Length == 0) return;
+            if (!HandoverHost.On || _model.Conversation.Length == 0) return;
             string items = new JArray(_model.Items.Select(i => i.Data)).ToString(Formatting.None);
             if (items.Length > MostKept) return;   // going back then starts a new chat, which is told about this one
             SessionState.SetString(KeptKey + _model.CliId, new JObject { ["work"] = work.Id, ["conversation"] = _model.Conversation, ["seen"] = SeenJson(), ["items"] = items }.ToString(Formatting.None));
@@ -257,7 +267,8 @@ namespace AgenLink.Handover
         /// <summary>The switch in Settings, a deleted record, a text that arrived, or work done in the Terminal.</summary>
         public void Changed()
         {
-            if (Now == null) HandoverHost.Begin(_model.CliId, Work.Chat);   // switched on again: only what is said from now on is kept
+            // Switched on again: only what is said from now on is kept. A window that lost the chat leaves that to the other one.
+            if (Now == null && _model.Phase != "offline") _mine = HandoverHost.Begin(_model.CliId, Work.Chat).Id;
             Look();
         }
 

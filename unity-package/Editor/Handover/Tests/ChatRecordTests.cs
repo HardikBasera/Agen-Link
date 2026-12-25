@@ -473,7 +473,7 @@ namespace AgenLink.Handover.Tests
             SessionState.SetString("AgenLink.Chat.Cli", "claude");
             _model.Clear();
             Assert.IsNotNull(_record.Back("claude"));
-            _record.Save();   // what the chat does when the helper stops
+            _record.Disconnected(false);   // what the chat does when the helper stops
             Assert.AreEqual("make a door", HandoverHost.Find(claude).Turns.Single().Asked);
             _record.Leave();   // on to another AI before it ever started
             Assert.IsNotNull(_record.Back("claude"), "still kept");
@@ -486,7 +486,7 @@ namespace AgenLink.Handover.Tests
             _now = _now.AddMinutes(1);
             Item(User("i1", "make a door"));
             _model.Phase = "offline";
-            _record.Save();
+            _record.Disconnected(false);
             Assert.AreEqual(TurnEnd.CutOff, Chat.Turns.Single().End);
         }
 
@@ -591,6 +591,61 @@ namespace AgenLink.Handover.Tests
             StringAssert.Contains("the answer was cut off (the chat was closed)", _record.Message.Text);
             HandoverHost.Forget();
             Assert.AreEqual(TurnEnd.CutOff, HandoverHost.Find(before).Turns.Single().End, "also on the disk");
+        }
+
+        /// <summary>A second Agen-Link window opens and takes the chat over. The first one stays open with what it showed.</summary>
+        /// <param name="test">Gets the first window's record.</param>
+        private void InASecondWindow(Action<ChatRecord> test)
+        {
+            ChatRecord first = _record;
+            Action changed = _changed;
+            _changed = null;
+            try
+            {
+                Start("claude");
+                test(first);
+            }
+            finally { HandoverHost.Changed -= changed; }
+        }
+
+        [Test]
+        public void ASecondWindowThatTakesTheChatOver_RecordsTheReplyAsItEnded()
+        {
+            Snapshot("claude");
+            _now = _now.AddMinutes(1);
+            Item(User("i1", "make a door"));
+            Item("{'id':'i2','kind':'text','text':'I begin.'}");
+            InASecondWindow(first =>
+            {
+                _model.Apply(("{'t':'snapshot','session':{'phase':'working','cli':'claude'},'items':[" + User("i1", "make a door") + ",{'id':'i2','kind':'text','text':'I begin.'}]}").Replace('\'', '"'));
+                first.Disconnected(true);
+                Item("{'id':'i3','kind':'text','text':'The door is ready.'}");
+                Item(End("i4", "i1"));
+                Assert.AreEqual("Answered: The door is ready.", Chat.Turns.Single().End + ": " + Chat.Turns.Single().Said);
+            });
+        }
+
+        /// <summary>In the first window the user picks an AI, after the second went on with another one or with the same.</summary>
+        [TestCase("codex")]
+        [TestCase("claude")]
+        public void AWindowThatLostTheChat_ChangesNoRecord(string ai)
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            string claude = Chat.Id;
+            InASecondWindow(first =>
+            {
+                Snapshot("claude", User("i1", "make a door"), End("i2", "i1"));
+                first.Disconnected(true);
+                if (ai != "claude") { Switch(ai); Say("i1", "make a floor", "i2"); }
+                Say("i3", "make a wall", "i4");
+                string kept = SessionState.GetString("AgenLink.Chat.Kept.claude", "");
+                first.Leave();
+                Assert.AreEqual(2, Chat.Turns.Count);
+                Assert.AreEqual("make a wall", Chat.Turns.Last().Asked);
+                Assert.AreEqual(kept, SessionState.GetString("AgenLink.Chat.Kept.claude", ""), "Claude's chat as the second window kept it");
+                Assert.AreEqual("make a door", HandoverHost.Find(claude).Turns.First().Asked);
+            });
         }
 
         // ---- undo ----

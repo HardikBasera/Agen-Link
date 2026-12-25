@@ -552,7 +552,7 @@ public class MemoryListModelTests
         MemoryDetail detail = MemoryListModel.Detail(note, snapshot, Now);
         Assert.AreEqual(note.Id, detail.Id);
         Assert.AreEqual("Qualify UnityEngine.Debug", detail.Title);
-        Assert.AreEqual("mistake" + Dot + "saved by Claude because you said so" + Dot + "yesterday", detail.Meta);
+        Assert.AreEqual("mistake" + Dot + "saved by Claude" + Dot + "yesterday", detail.Meta);
         Assert.AreEqual("When: CS0104 after adding a using line", detail.When);
         Assert.AreEqual("Write UnityEngine.Debug in full.", detail.Body);
         Assert.AreEqual("Tags=scripting, errors/compile|Triggers=CS0104|Applies to=unity6|Saved in=SpaceGame, Unity 6000.3.25f1",
@@ -587,14 +587,14 @@ public class MemoryListModelTests
         StringAssert.EndsWith(Dot + "15 Dec" + Dot + "changed yesterday", MemoryListModel.Detail(note, Snap(), Now).Meta);
     }
 
-    [TestCase(NoteSource.User, "claude", "saved by Claude because you said so")]
-    [TestCase(NoteSource.User, "codex", "saved by ChatGPT because you said so")]
-    [TestCase(NoteSource.User, "", "saved by an AI because you said so")]
-    [TestCase(NoteSource.Agent, "antigravity", "saved by Gemini on its own")]
-    [TestCase(NoteSource.Agent, "Gemini", "saved by Gemini on its own")]
-    [TestCase(NoteSource.Agent, "ChatGPT (Codex)", "saved by ChatGPT on its own")]
-    [TestCase(NoteSource.Agent, "ai", "saved by an AI on its own")]
-    [TestCase(NoteSource.Agent, "some-new-model", "saved by an AI on its own")]
+    [TestCase(NoteSource.User, "claude", "saved by Claude")]
+    [TestCase(NoteSource.User, "codex", "saved by ChatGPT")]
+    [TestCase(NoteSource.User, "", "saved by an AI")]
+    [TestCase(NoteSource.Agent, "antigravity", "saved by Gemini")]
+    [TestCase(NoteSource.Agent, "Gemini", "saved by Gemini")]
+    [TestCase(NoteSource.Agent, "ChatGPT (Codex)", "saved by ChatGPT")]
+    [TestCase(NoteSource.Agent, "ai", "saved by an AI")]
+    [TestCase(NoteSource.Agent, "some-new-model", "saved by an AI")]
     [TestCase(NoteSource.Manual, "", "written by you")]
     [TestCase(NoteSource.Import, "claude", "brought in from a backup")]
     public void SavedBy_NamesTheAiAsPeopleKnowIt(string source, string ai, string expected)
@@ -677,7 +677,7 @@ public class MemoryListModelTests
         StringAssert.Contains("newer Agen-Link", MemoryListModel.Detail(newer, store, Now).Notices.Single());
     }
 
-    [TestCase(NoteSource.User, "An AI saved this because you said so.")]
+    [TestCase(NoteSource.User, "An AI says this comes from you.")]
     [TestCase(NoteSource.Agent, "An AI saved this on its own.")]
     [TestCase(NoteSource.Import, "It came from a backup.")]
     [TestCase(NoteSource.Manual, "You have not approved this note yet.")]

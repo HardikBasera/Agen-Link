@@ -333,10 +333,10 @@ namespace AgenLink.UserMemory
         internal const string EmptyThree = "The notes stay on this PC, encrypted, and you can read, change or delete each one here.";
 
         // The note pane.
-        // Why a note waits for the user, by its source (see Unconfirmed). "Because you said so" is what the AI says.
+        // Why a note waits for the user, by its source (see Unconfirmed). "User" is what an AI says, so the text says that.
         private const string PressApprove = " Press Approve if it is right, or delete it.";
         internal const string UnconfirmedNote = "Unconfirmed. You have not approved this note yet." + PressApprove;
-        internal const string UnconfirmedFromUser = "Unconfirmed. An AI saved this because you said so." + PressApprove;
+        internal const string UnconfirmedFromUser = "Unconfirmed. An AI says this comes from you." + PressApprove;
         internal const string UnconfirmedFromAgent = "Unconfirmed. An AI saved this on its own." + PressApprove;
         internal const string UnconfirmedFromBackup = "Unconfirmed. It came from a backup." + PressApprove;
 
@@ -950,8 +950,6 @@ namespace AgenLink.UserMemory
             {
                 case NoteSource.Manual: return "written by you";
                 case NoteSource.Import: return "brought in from a backup";
-                case NoteSource.User: return "saved by " + AiName(note.OriginAi) + " because you said so";
-                case NoteSource.Agent: return "saved by " + AiName(note.OriginAi) + " on its own";
                 default: return "saved by " + AiName(note.OriginAi);
             }
         }

@@ -1265,7 +1265,6 @@ namespace AgenLink.UserMemory
             // Every note an AI saves starts unconfirmed, whatever it says about where the note comes from: a poisoned
             // file can make an AI save "the user said ...", and that note would be trusted in every project at once.
             // "user" is only a label: the AI says the user said this. Only the user confirms a note, in the Memory tab.
-            bool fromUser = Word(request.Source) == NoteSource.User;
             var note = new Note
             {
                 Type = request.Type,
@@ -1276,7 +1275,7 @@ namespace AgenLink.UserMemory
                 Triggers = Copy(request.Triggers),
                 Scope = Copy(request.Scope),
                 Links = Copy(request.Links),
-                Source = fromUser ? NoteSource.User : NoteSource.Agent,
+                Source = SourceOf(request),
                 Status = NoteStatus.Candidate,
                 OriginProject = KeyOf(context),
                 // The folder name of a project that others can see is not kept at all. The short hash stays.
@@ -1345,6 +1344,12 @@ namespace AgenLink.UserMemory
             return Say(reply, true, text.ToString());
         }
 
+        /// <summary>Where an AI says the words come from. Only a label: nothing is trusted because of it.</summary>
+        private static string SourceOf(RememberRequest request)
+        {
+            return Word(request.Source) == NoteSource.User ? NoteSource.User : NoteSource.Agent;
+        }
+
         private ServiceReply Update(RememberRequest request, MemoryContext context, string actor)
         {
             var reply = new ServiceReply();
@@ -1376,6 +1381,11 @@ namespace AgenLink.UserMemory
             // Its words come from two projects now, and neither may be told those of the other unasked. So it is told
             // unasked in no project until the user approves it. Its label still says where it was saved first.
             if (note.OriginProject != KeyOf(context)) note.OriginProject = "";
+
+            // Who said it is said of the words: new ones have the source this update names, not that of the old ones.
+            Note old = Note.FromJson(before);
+            if (note.Title != old.Title || note.Summary != old.Summary || note.Body != old.Body
+                || string.Join("\n", note.Triggers) != string.Join("\n", old.Triggers)) note.Source = SourceOf(request);
 
             // The note stays unconfirmed, and the session that rewrote it counts as one of its makers.
             string mark = "c:" + SessionOf(request.Session);

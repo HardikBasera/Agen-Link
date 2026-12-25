@@ -382,6 +382,45 @@ public partial class MemoryServiceTests
         CollectionAssert.AreEqual(new[] { said.Id, strange.Id }, Later("s3", Nothing + ", my conventions").Ids);
     }
 
+    [TestCase(NoteSource.User, "title", null, ExpectedResult = NoteSource.Agent)]
+    [TestCase(NoteSource.User, "summary", "agent", ExpectedResult = NoteSource.Agent)]
+    [TestCase(NoteSource.User, "body", "", ExpectedResult = NoteSource.Agent)]
+    [TestCase(NoteSource.User, "triggers", "somebody", ExpectedResult = NoteSource.Agent)]
+    [TestCase(NoteSource.Import, "title", null, ExpectedResult = NoteSource.Agent)]
+    [TestCase(NoteSource.User, "body", "user", ExpectedResult = NoteSource.User)]
+    [TestCase(NoteSource.Agent, "triggers", "User", ExpectedResult = NoteSource.User)]
+    [TestCase(NoteSource.User, "tags", null, ExpectedResult = NoteSource.User)]
+    [TestCase(NoteSource.User, "scope", "agent", ExpectedResult = NoteSource.User)]
+    [TestCase(NoteSource.Agent, "tags", "user", ExpectedResult = NoteSource.Agent)]
+    [TestCase(NoteSource.User, "the same words and a tag", null, ExpectedResult = NoteSource.User)]
+    public string Unapproved_NewWordsTakeTheirSourceFromTheUpdate(string source, string change, string said)
+    {
+        Note note = SeedUnconfirmed(NoteTypes.Style, "Braces around every body", "Every C# file", "Also around a single line.", n =>
+        {
+            n.Source = source;
+            n.Triggers = L("IDE0011");
+        });
+        Assert.IsFalse(_service.Remember(new RememberRequest { Action = "update", Id = note.Id, Source = "user", Session = "s2" }).Wrote, "a claim alone changes nothing");
+
+        var update = new RememberRequest { Action = "update", Id = note.Id, Source = said, Session = "s2" };
+        if (change == "title") update.Title = "Braces around every loop";
+        else if (change == "summary") update.Summary = "Every file with code";
+        else if (change == "body") update.Body = "Not in generated files.";
+        else if (change == "triggers") update.Triggers = L("IDE0011", "SA1503");
+        else if (change == "scope") update.Scope = L("urp");
+        else update.Tags = L("formatting");
+        if (change == "the same words and a tag")
+        {
+            update.Title = " " + note.Title;
+            update.Summary = note.Summary;
+            update.Body = note.Body + "\n";
+            update.Triggers = L("IDE0011");
+        }
+        ServiceReply reply = _service.Remember(update);
+        Assert.IsTrue(reply.Wrote, reply.Text);
+        return _store.Read(note.Id).Source;
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public void Unapproved_ANoteChangedFromAnotherProjectIsToldUnaskedNowhere(bool newWords)

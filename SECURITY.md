@@ -126,7 +126,8 @@ did not allow, and the steps that failed in your files or in Agen-Link's Unity t
 error. It never holds pictures, file contents, commands or their output, except for what you or the AI wrote about them.
 That a command, a web page, code run inside Unity or another program's tool failed is therefore not in it, and of a
 command you did not allow it holds only what the AI said it was for. The words of a Terminal session are read from the AI
-program's own history on this PC when they are needed.
+program's own history on this PC when they are needed. The switch in Settings turns this off and deletes the records of all
+your projects; only the time when you used it stays.
 
 - **Where it goes:** to the company of the new AI, with your next message or when that AI looks it up. It then stays in
   that AI's own history files. A line in the window says so before it is sent; one click leaves it out.

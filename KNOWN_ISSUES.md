@@ -59,7 +59,8 @@ Last reviewed: 2026-12-25.
   into the same history.
 - **Not passed on:** pictures, documents, code blocks, and files that were changed by a command and not by the AI's own editing.
 - **Some Terminal work can't be read.** Then the new AI is told only when the other one worked here. This happens with
-  packed old ChatGPT files, and when the AI was started in a sub-folder or through a linked folder.
+  packed old ChatGPT files, when the AI was started in a sub-folder or through a linked folder, and with Claude when
+  the project's path is very long.
 - **"Delete the record" deletes Agen-Link's copy.** What an AI already got stays in that AI's own history.
 
 ## History

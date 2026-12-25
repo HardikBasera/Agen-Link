@@ -67,7 +67,7 @@ namespace AgenLink.Handover
         /// <summary>
         /// How long one look may read finished Terminal conversations: Unity stands still meanwhile, and after weeks of work there are many.
         /// The newest come first. What there is no time for is not told, also not a moment later when the message is sent: the user has seen
-        /// the text without it. The summary is one page anyway, and an AI that looks the work up itself gets to all of it.
+        /// the text without it. The summary is one page anyway. The longer record that an AI can look up has all of it.
         /// </summary>
         internal static TimeSpan ReadFor = TimeSpan.FromSeconds(0.5);
         private const string SwitchedKey = "AgenLink.Handover.Switched";   // the last use of the switch that this Editor has seen
@@ -271,7 +271,7 @@ namespace AgenLink.Handover
                 if (!On || self == null) return HandoverMessage.Nothing;
                 // The same AI again in the Terminal is told only of others (HandoverRules.Plan). Without any there is nothing to read for it.
                 if (self.View == Work.Terminal && Works().All(w => w.Ai == self.Ai)) return HandoverMessage.Nothing;
-                ReadTerminals(self, HandoverRules.KnownUntil(Line(), self, afterAll), true);
+                ReadTerminals(self, HandoverRules.KnownUntil(Line(), self, afterAll));
                 HandoverPlan plan = HandoverRules.Plan(Works().Where(w => !NoTimeFor(self, w)), Line(), self, afterAll);
                 if (!plan.Waiting) return HandoverMessage.Nothing;
                 Work lastWork;
@@ -318,15 +318,22 @@ namespace AgenLink.Handover
             {
                 Work self = Current(view);
                 if (!On || self == null) return NothingSentence;
-                ReadTerminals(self, default, false);
+                // The short text is a summary and has a time limit. The longer record says where it ends, so it has to have everything.
+                ReadTerminals(self, default, page > 0);
                 bool declined;
-                List<Work> works = HandoverRules.MayRead(Works(), Line(), self, out declined);
+                List<Work> works = HandoverRules.MayRead(Works().Where(w => page > 0 || !NoTimeFor(self, w)), Line(), self, out declined);
                 if (works.Count == 0) return !declined ? NothingSentence : view == Work.Terminal ? DeclinedInTerminal : DeclinedSentence;
                 string text = page > 0 ? HandoverText.Page(works, page, NameOf, Clock(), TimeZoneInfo.Local)
                     : HandoverText.Build(new HandoverPlan { Works = works }, self.Ai, NameOf, Live(), Clock(), TimeZoneInfo.Local);
                 var message = new HandoverMessage { Text = text, ReadAt = NextTime(), Unfinished = HandoverRules.Unfinished(Works(), Line(), self), Notes = works.SelectMany(w => w.Notes).Distinct().ToList() };
                 // Some AIs ask for page 1 straight away: then that is what it was given. Else a page is only more of it.
-                if (page == 0 || (page == 1 && self.Given.Length == 0)) Given(self, message);
+                if (page == 0 || (page == 1 && self.Given.Length == 0))
+                {
+                    // One page of the longer record can be about some of the AIs only. What was said then stands behind ">" and can name any.
+                    string ours = string.Join("\n", text.Split('\n').Where(l => !l.StartsWith(">", StringComparison.Ordinal)));
+                    if (view == Work.Terminal) TerminalHandover.HasRead(self, Join(works.Where(w => w.Ai != self.Ai).Select(w => NameOf(w.Ai)).Distinct().Where(ours.Contains).ToList()));
+                    Given(self, message);
+                }
                 else Guard(message);
                 return text;
             }, NothingSentence);
@@ -393,8 +400,8 @@ namespace AgenLink.Handover
         /// <summary>Fills in the words of the Terminal's conversations, from the AI programs' own files. A finished one is read once.</summary>
         /// <param name="self">Who asks.</param>
         /// <param name="known">Of the finished ones nothing from before this time is needed, except what it waits for.</param>
-        /// <param name="told">It is to be told. False when it looks the work up itself: then each look gets further.</param>
-        private static void ReadTerminals(Work self, DateTime known, bool told)
+        /// <param name="all">However long it takes, see <see cref="ReadFor"/>.</param>
+        private static void ReadTerminals(Work self, DateTime known, bool all = false)
         {
             DateTime now = Clock(), line = Line();
             List<Work> terminals = Works().Where(w => w.View == Work.Terminal).ToList();
@@ -409,14 +416,18 @@ namespace AgenLink.Handover
             foreach (Work work in terminals.OrderByDescending(w => AlwaysRead(self, w)).ThenByDescending(w => w.Until))
             {
                 DateTime to = work.Until.AddSeconds(5), read;
-                bool always = AlwaysRead(self, work);
-                if (work.Id == self.Id || to <= line || (to <= known && !always) || (told && NoTimeFor(self, work))) continue;
-                if (_readAt.TryGetValue(work.Id, out read) && !work.Running && read > work.Until.AddSeconds(15)) continue;
-                if (!always && watch == null) watch = System.Diagnostics.Stopwatch.StartNew();
-                else if (!always && watch.Elapsed >= ReadFor)
+                bool always = AlwaysRead(self, work), before = _readAt.TryGetValue(work.Id, out read);
+                if (work.Id == self.Id || to <= line || (to <= known && !always) || (!all && NoTimeFor(self, work))) continue;
+                if (before && !work.Running && read > work.Until.AddSeconds(15)) continue;
+                // One that was looked at before may have been shown. It must not run out of time now.
+                if (!all && !always && !before && !work.Gaps)
                 {
-                    if (told) _noTime.Add(self.Id + "/" + work.Id);
-                    continue;
+                    if (watch == null) watch = System.Diagnostics.Stopwatch.StartNew();
+                    else if (watch.Elapsed >= ReadFor)
+                    {
+                        _noTime.Add(self.Id + "/" + work.Id);
+                        continue;
+                    }
                 }
                 IAiSessions reader;
                 if (!readers.TryGetValue(work.Ai, out reader)) readers[work.Ai] = reader = Sessions(work.Ai);

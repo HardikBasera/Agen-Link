@@ -434,9 +434,75 @@ public class HandoverHostTests
             string text = HandoverHost.For(chat).Text;
             StringAssert.Contains("the news", text, "what is new is told");
             StringAssert.DoesNotContain("request 3", text);
-            for (int i = 0; i < 2; i++) HandoverHost.Read(Work.Chat, 2);
-            StringAssert.Contains("request 1", HandoverHost.Read(Work.Chat, 0), "an AI that looks it up itself gets to all of it, also while the Terminal runs");
+            string record = HandoverHost.Read(Work.Chat, 1);
+            StringAssert.Contains("request 1", record);
+            StringAssert.Contains("This is the end of the record.", record, "so the longer record has to have all of it");
             Assert.AreEqual(text, HandoverHost.For(chat).Text, "which changes nothing for the others");
+        }
+        finally { HandoverHost.ReadFor = readFor; }
+    }
+
+    /// <summary>A file in use is tried again at every look. When that takes longer the second time, what was shown stays.</summary>
+    [Test]
+    public void WhatWasShown_DoesNotRunOutOfTimeLater()
+    {
+        TimeSpan readFor = HandoverHost.ReadFor;
+        try
+        {
+            HandoverHost.ReadFor = TimeSpan.FromMinutes(1);
+            foreach (string ai in new[] { "antigravity", "claude" })
+            {
+                TerminalHandover.Begin(ai, false);
+                _lab.InTerminal("words for " + ai);
+                _lab.Later();
+            }
+            _lab.Recompile();
+            _lab.InUse = true;
+            Work chat = HandoverHost.Begin("codex", Work.Chat);
+            HandoverMessage shown = HandoverHost.For(chat);
+            Assert.AreEqual("Claude and Gemini", shown.From);
+            HandoverHost.ReadFor = TimeSpan.Zero;
+            HandoverMessage sent = HandoverHost.For(chat);
+            Assert.AreEqual(shown.Text, sent.Text);
+            HandoverHost.Given(chat, sent);
+            _lab.InUse = false;
+            _lab.Later();
+            string text = HandoverHost.For(chat).Text;
+            StringAssert.Contains("words for claude", text);
+            StringAssert.Contains("words for antigravity", text, "it was promised to follow");
+        }
+        finally { HandoverHost.ReadFor = readFor; }
+    }
+
+    [Test]
+    public void TheTerminalsLine_NamesWhatTheAiReallyGot()
+    {
+        TimeSpan readFor = HandoverHost.ReadFor;
+        try
+        {
+            TerminalHandover.Begin("antigravity", false);
+            _lab.InTerminal("paint the red door");
+            _lab.Later();
+            TerminalHandover.Begin("claude", false);
+            _lab.InTerminal("open the blue door");
+            _lab.Later();
+            _lab.Recompile();
+            HandoverHost.ReadFor = TimeSpan.Zero;
+            Assert.AreEqual("Claude", TerminalHandover.Begin("codex", false));
+            StringAssert.DoesNotContain("red door", HandoverHost.Read(Work.Terminal, 0));
+            Assert.AreEqual("ChatGPT has read what you did with Claude.", TerminalHandover.Line().Text);
+            HandoverHost.ReadFor = TimeSpan.FromMinutes(1);
+            _lab.Recompile();
+            StringAssert.Contains("red door", HandoverHost.Read(Work.Terminal, 0));
+            Assert.AreEqual("ChatGPT has read what you did with Claude and Gemini.", TerminalHandover.Line().Text);
+            // An AI that asks for a page of the longer record first: this one is about Claude only, although Gemini is spoken of.
+            for (int i = 0; i < 8; i++) _lab.Chat("claude", "ask Gemini? " + new string('x', 900));
+            Assert.AreEqual("Claude and Gemini", TerminalHandover.Begin("codex", false));
+            StringAssert.DoesNotContain("red door", HandoverHost.Read(Work.Terminal, 1));
+            Assert.AreEqual("ChatGPT has read what you did with Claude.", TerminalHandover.Line().Text);
+            TerminalHandover.Close();
+            HandoverHost.Read(Work.Terminal, 0);
+            Assert.IsNull(TerminalHandover.Line(), "the user closed it");
         }
         finally { HandoverHost.ReadFor = readFor; }
     }
@@ -455,7 +521,7 @@ public class HandoverHostTests
             _lab.Recompile();
             _lab.Looks = 0;
             HandoverHost.ReadFor = TimeSpan.Zero;
-            StringAssert.Contains("make the red door", HandoverHost.Read(Work.Terminal, 1));
+            StringAssert.Contains("make the red door", HandoverHost.Read(Work.Terminal, 0));
             Assert.AreEqual(1, _lab.Looks);
         }
         finally { HandoverHost.ReadFor = readFor; }

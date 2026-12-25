@@ -70,7 +70,7 @@ Last reviewed: 2026-12-25.
   packed old ChatGPT files, when the AI was started in a sub-folder or through a linked folder, and with Claude when
   the project's path is very long.
 - **After weeks of long Terminal sessions the summary may hold only the newest ones.** Agen-Link reads finished sessions for
-  about half a second at most, so that Unity doesn't stand still. An AI that looks the work up again gets further back.
+  about half a second at most, so that Unity doesn't stand still. The longer record that the AI can look up has all of them.
 - **"Delete the record" deletes Agen-Link's copy.** What an AI already got stays in that AI's own history.
 
 ## History

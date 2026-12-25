@@ -18,7 +18,7 @@ namespace AgenLink.Handover
     /// </summary>
     internal static class TerminalHandover
     {
-        /// <summary>For which work the line stands and which names this start was given. SessionState, because the terminal outlives a recompile.</summary>
+        /// <summary>For which work the line stands, and the names in it: those this start was given, then those the AI has read about. SessionState, because the terminal outlives a recompile.</summary>
         internal const string StartKey = "AgenLink.Handover.TerminalStart";
 
         /// <summary>A Terminal starts with this AI. Returns the AIs whose work waits for it ("Claude and Gemini"), or "".</summary>
@@ -30,6 +30,13 @@ namespace AgenLink.Handover
             string from = without ? "" : HandoverHost.For(self).From;
             SessionState.SetString(StartKey, IdOf(self) + "\n" + from);
             return from;
+        }
+
+        /// <summary>The AI has asked and gets the text. It may tell of others than the start did.</summary>
+        /// <param name="from">The other AIs that the text is about, or "".</param>
+        internal static void HasRead(Work self, string from)
+        {
+            if (SessionState.GetString(StartKey, "").Split('\n')[0] == IdOf(self)) SessionState.SetString(StartKey, IdOf(self) + "\n" + from);
         }
 
         /// <summary>What the line says now, or null for none. Ask when something changed, not while drawing.</summary>

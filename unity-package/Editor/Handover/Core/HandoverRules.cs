@@ -29,7 +29,7 @@ namespace AgenLink.Handover
         {
             DateTime cut = Later(line, self.Told);
             if (afterAll && LeftOut(self)) cut = Later(line, Earlier(self.LeftOutFrom, self.Told));
-            var plan = new HandoverPlan { Works = Elsewhere(works, self, at => at > cut) };
+            var plan = new HandoverPlan { Works = Elsewhere(works, self, at => at > cut && (afterAll || !IsLeftOut(self, at))) };
             // Starting the same AI in the Terminal again usually means "start fresh": there only another AI's work is told.
             if (plan.Waiting && self.View == Work.Terminal && plan.Works[0].Ai == self.Ai) plan.Works.Clear();
             return plan;
@@ -40,7 +40,7 @@ namespace AgenLink.Handover
         public static List<Work> MayRead(IEnumerable<Work> works, DateTime line, Work self, out bool declined)
         {
             List<Work> all = works.ToList();
-            List<Work> open = Elsewhere(all, self, at => at > line && !(LeftOut(self) && at > self.LeftOutFrom && at <= self.LeftOutTo));
+            List<Work> open = Elsewhere(all, self, at => at > line && !IsLeftOut(self, at));
             declined = open.Count == 0 && LeftOut(self) && Elsewhere(all, self, at => at > line).Count > 0;
             return open;
         }
@@ -90,6 +90,7 @@ namespace AgenLink.Handover
             return found.OrderByDescending(LastOf).ToList();
         }
 
+        private static bool IsLeftOut(Work self, DateTime at) => LeftOut(self) && at > self.LeftOutFrom && at <= self.LeftOutTo;
         private static DateTime Later(DateTime a, DateTime b) => a > b ? a : b;
         private static DateTime Earlier(DateTime a, DateTime b) => a < b ? a : b;
     }

@@ -110,7 +110,7 @@ test('stop works mid-reply and while an approval is open, and the chat carries o
   c.say('slow'); await c.until(() => c.find('text').length === 1, 'text');
   c.cmd({ t: 'stop' }); await ended(c); assert.equal(c.find('turn')[0].status, 'stopped');
   c.say('write'); await c.phase('waiting');
-  c.cmd({ t: 'stop' }); await ended(c, 2); assert.equal(c.find('ask')[0].status, 'denied');
+  c.cmd({ t: 'stop' }); await ended(c, 2); assert.equal(c.find('ask')[0].status, 'closed', 'the user never said no');
   await c.phase('ready'); c.say('hi'); await ended(c, 3); assert.equal(c.find('turn')[2].status, 'ok');
 });
 test('new chat during an approval clears everything', async () => {
@@ -198,7 +198,7 @@ test('restored questions that were still open are closed, and a running step has
     { id: 'i4', kind: 'ask', title: 'Delete it?', status: 'open' },
   ]));
   const { c } = await ready({ config: { resume: 'old-chat', restore: file } });
-  assert.deepEqual(c.items.map((i) => i.status), [undefined, 'fail', 'denied', 'denied']);
+  assert.deepEqual(c.items.map((i) => i.status), [undefined, 'fail', 'closed', 'closed']);
   assert.equal(c.items[1].running, 0);
   assert.equal(c.session.phase, 'ready');
   c.close();
@@ -226,7 +226,13 @@ test('restarting in the middle of a reply closes that reply', async () => {
   const { c } = await ready();
   c.say('write'); await c.phase('waiting');
   c.cmd({ t: 'restart' }); await c.phase('ready');
-  assert.equal(c.find('turn')[0].status, 'error'); assert.equal(c.find('step')[0].status, 'fail'); assert.equal(c.find('ask')[0].status, 'denied');
+  assert.equal(c.find('turn')[0].status, 'error'); assert.equal(c.find('step')[0].status, 'fail'); assert.equal(c.find('ask')[0].status, 'closed');
+});
+test('only a click on No is a refusal: a card that a pause or the program itself closes is not', async () => {
+  const { c } = await ready();
+  c.say('write'); await c.phase('waiting'); c.cmd({ t: 'pause' }); await c.phase('paused'); assert.equal(c.find('ask')[0].status, 'closed');
+  c.cmd({ t: 'restart' }); await c.phase('ready');
+  c.say('withdraw'); await ended(c, 2); assert.equal(c.find('ask')[1].status, 'closed');
 });
 test('the account cannot be switched in the middle of a reply', async () => {
   const { c } = await ready();

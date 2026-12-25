@@ -73,6 +73,7 @@ for (const cli of Object.keys(CLIS)) {
     assert.equal(c.find('ask')[0].title, 'Create hi.txt?');
     assert.match(c.find('ask')[0].code, /hi/);
     c.answer(false); await c.ended();
+    assert.equal(c.find('ask')[0].status, 'denied');
     assert.ok(!fs.existsSync(hi));
     assert.equal(c.find('changes').length, 0);
     assert.equal(c.find('step')[0].status, 'fail');
@@ -111,7 +112,7 @@ for (const cli of Object.keys(CLIS)) {
     assert.equal(c.find('turn')[0].status, 'stopped');
     c.say('write'); await c.phase('waiting');
     c.s.handle({ t: 'stop' }); await c.ended(2);
-    assert.equal(c.find('ask')[0].status, 'denied');
+    assert.equal(c.find('ask')[0].status, 'closed', 'the user never said no');
     c.say('hi'); await c.ended(3);
     assert.equal(c.find('turn')[2].status, 'ok');
     assert.equal(c.state().starts, 1);

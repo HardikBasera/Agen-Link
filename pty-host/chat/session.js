@@ -90,7 +90,7 @@ class ChatSession {
       return;
     }
     for (const i of items) {
-      if ((i.kind === 'ask' || i.kind === 'question') && i.status === 'open') i.status = 'denied'; // the old helper took its answer with it
+      if ((i.kind === 'ask' || i.kind === 'question') && i.status === 'open') i.status = 'closed'; // the old helper took its answer with it
       if (i.kind === 'step' && i.status === 'run') { i.running = 0; i.failed = i.count; i.status = 'fail'; } // as when a reply ends early
       const n = /^i(\d+)$/.exec(i.id);
       if (n) this.nextId = Math.max(this.nextId, Number(n[1]) + 1);
@@ -346,7 +346,8 @@ class ChatSession {
     act(a);
     if (!this.open.size && this.turn && !this.stopping) this.set({ phase: 'working' });
   }
-  closeAsks(request) { for (const [id, a] of [...this.open]) if (!request || a.request === request) this.settle(id, 'denied', (x) => { if (!request) x.no(NO); }); }
+  /** Not 'denied': that is only a click on No, and the next AI is told what the user refused. */
+  closeAsks(request) { for (const [id, a] of [...this.open]) if (!request || a.request === request) this.settle(id, 'closed', (x) => { if (!request) x.no(NO); }); }
 
   // ---- commands from Unity ----
   async handle(c) {

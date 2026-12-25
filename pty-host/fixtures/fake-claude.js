@@ -52,6 +52,7 @@ function main() {
     if (/create/.test(text)) { for (const name of ['A', 'B', 'C']) await use('mcp__agenlink__agen_create_gameobject', { name }); say('Made three.'); }
     else if (/write/.test(text)) { const a = await use('Write', { file_path: 'Assets/One.cs', content: 'one' }); if (a.behavior === 'allow') await use('Write', { file_path: 'Assets/Two.cs', content: 'two' }); say(a.behavior === 'allow' ? 'Wrote it.' : 'Okay.'); }
     else if (/question/.test(text)) { const a = await use('AskUserQuestion', { questions: [{ question: 'Which colour?', header: 'Colour', options: [{ label: 'Red' }, { label: 'Blue' }] }] }); say('You chose ' + a.updatedInput.answers['Which colour?']); }
+    else if (/withdraw/.test(text)) { use('Write', { file_path: 'Assets/One.cs', content: 'one' }); out({ type: 'control_cancel_request', request_id: 'r' + n }); }
     else if (/slow/.test(text)) { say('Working on it'); return; }
     else if (/crash/.test(text)) process.exit(1);
     else if (/limit/.test(text)) { // as with a subscription: names the limit and when it ends, and repeats its sentence as if it were a reply

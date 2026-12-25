@@ -779,18 +779,21 @@ namespace AgenLink.Handover.Tests
             Assert.AreEqual("", ChatUndo.TakeNews(), "not twice");
         }
 
-        /// <summary>A file was too big, or the AI was paused. The user sends the message again.</summary>
-        [Test]
-        public void ARefusedMessage_LeavesTheAiToBeToldOfTheUndo()
+        private void LoseTheChat() =>
+            _model.Apply(("{'t':'snapshot','lost':true,'session':{'phase':'ready','cli':'claude','conversation':'c2'},'items':[" + User("i1", "make a door") + "," + End("i3", "i1") + "]}").Replace('\'', '"'));
+
+        /// <summary>What was undone belongs to the list on screen. The record of it can be new and empty.</summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public void GoingBack_StillKnowsWhatWasUndone_WhenTheRecordIsNew(bool deleted)
         {
             MakeADoor_AndUndoIt();
+            if (deleted) HandoverHost.DeleteRecord();
+            else LoseTheChat();
+            Switch("codex");
+            Assert.IsNotNull(Switch("claude"));
+            Assert.IsTrue(ChatUndo.WasUndone("i1"));
             StringAssert.Contains("reverted", ChatUndo.TakeNews());
-            _record.Rejected();
-            StringAssert.Contains("reverted", ChatUndo.TakeNews());
-            Say("i4", "make a wall", "i5");
-            Assert.AreEqual("", ChatUndo.TakeNews());
-            _record.Rejected();
-            Assert.AreEqual("", ChatUndo.TakeNews(), "that one carried nothing");
         }
 
         /// <summary>The card stays on screen when the AI lost the conversation, and what it changed stands in the record of the lost one.</summary>
@@ -799,7 +802,7 @@ namespace AgenLink.Handover.Tests
         {
             MakeADoor(undo: false);
             string first = Chat.Id;
-            _model.Apply(("{'t':'snapshot','lost':true,'session':{'phase':'ready','cli':'claude'},'items':[" + User("i1", "make a door") + "," + End("i3", "i1") + "]}").Replace('\'', '"'));
+            LoseTheChat();
             Assert.AreNotEqual(first, Chat.Id);
             ChatUndo.Run();
             Assert.IsTrue(HandoverHost.Find(first).Turns.Single().Undone);

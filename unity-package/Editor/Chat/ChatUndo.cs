@@ -161,10 +161,6 @@ namespace AgenLink.Chat
             Changed?.Invoke();
         }
 
-        /// <summary>The message that carried the news was refused.</summary>
-        /// <param name="latest">The last message in the chat.</param>
-        internal static void NotTold(string latest) => Untold = WasUndone(latest);
-
         /// <summary>Once after an undo: what the AI needs to be told with the next message.</summary>
         public static string TakeNews()
         {

@@ -189,7 +189,6 @@ namespace AgenLink.Handover
         public void Rejected()
         {
             Sent = null;
-            ChatUndo.NotTold(_model.Items.LastOrDefault(i => i.Kind == "user")?.Id);
             Look();
         }
 
@@ -261,7 +260,8 @@ namespace AgenLink.Handover
             if (!HandoverHost.On || _model.Conversation.Length == 0) return;
             string items = new JArray(_model.Items.Select(i => i.Data)).ToString(Formatting.None);
             if (items.Length > MostKept) return;   // going back then starts a new chat, which is told about this one
-            SessionState.SetString(KeptKey + _model.CliId, new JObject { ["work"] = work.Id, ["conversation"] = _model.Conversation, ["seen"] = SeenJson(), ["items"] = items }.ToString(Formatting.None));
+            var undone = new JArray(_model.Items.Select(i => i.Id).Where(ChatUndo.WasUndone));
+            SessionState.SetString(KeptKey + _model.CliId, new JObject { ["work"] = work.Id, ["conversation"] = _model.Conversation, ["seen"] = SeenJson(), ["undone"] = undone, ["items"] = items }.ToString(Formatting.None));
         }
 
         /// <summary>
@@ -280,7 +280,9 @@ namespace AgenLink.Handover
                 Work work = HandoverHost.Find((string)kept["work"]);
                 if (work == null) work = Begin();   // after "Delete the record"
                 else HandoverHost.Continue(work);
-                ChatUndo.Restore(work.Turns.Where(t => t.Undone).Select(t => t.Key), work.Turns.Count > 0 && work.Turns.Last().Undone);
+                // What Redo brought back meanwhile, only the record knows.
+                List<string> undone = kept["undone"].Select(id => (string)id).Where(id => !work.Turns.Any(t => t.Key == id && !t.Undone)).ToList();
+                ChatUndo.Restore(undone, undone.Contains((string)items.LastOrDefault(i => (string)i["kind"] == "user")?["id"]));
                 return new ChatView.HelperStart { Conversation = (string)kept["conversation"], Items = items };
             }
             catch (Exception)

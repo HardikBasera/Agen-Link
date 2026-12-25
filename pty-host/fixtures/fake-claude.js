@@ -20,6 +20,7 @@ if (args[0] === 'auth') {
 
 function main() {
   save({ args, pid: process.pid, starts: (state().starts || 0) + 1 });
+  if (state().failStarts) { save({ failStarts: state().failStarts - 1 }); process.exit(1); } // as when it is being updated right now
   const resumed = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : '';
   if (resumed && resumed === state().gone) { // the real one says it in both places, and ends
     process.stderr.write(`No conversation found with session ID: ${resumed}\n`);

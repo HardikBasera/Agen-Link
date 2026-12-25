@@ -14,6 +14,7 @@ let n = 100, stopped = false, level = 'high', turns = 0, login = null, logins = 
 const words = (parts) => (parts.find((p) => p.type === 'text') || {}).text || ''; // the user's own; anything of ours comes besides
 const ask = (method, params) => new Promise((r) => { const id = codex ? n++ : String(n++); asks.set(id, r); out({ id, method, params }); });
 save({ args: process.argv.slice(2), starts: (state().starts || 0) + 1, pid: process.pid });
+if (state().failStarts) { save({ failStarts: state().failStarts - 1 }); process.exit(1); } // as when it is being updated right now
 
 // ---- Codex ----
 const T = { threadId: 'th' };
@@ -128,7 +129,7 @@ async function agyTurn(text) {
 const AGY = {
   initialize: () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: true, embeddedContext: !state().noEmbed } } }),
   'session/new': (p) => { if (!state().loggedIn) throw { code: -32000, message: 'Authentication required' }; save({ thread: p }); return { sessionId: 's1', configOptions: options(), _meta: { antigravity: { tier: { name: 'Google AI Pro' } } } }; },
-  'session/resume': (p) => { tried++; if (p.sessionId === state().gone || (state().busyOnce && tried === 1)) throw { code: -32603, message: `Failed to read session ${p.sessionId}; retry, or load it with session/load` }; save({ resumed: p.sessionId }); return { configOptions: options() }; },
+  'session/resume': (p) => { tried++; if (state().tellsOptions) { level = 'low'; note('session/update', { sessionId: p.sessionId, update: { sessionUpdate: 'config_option_update', configOptions: options() } }); } if (p.sessionId === state().gone || (state().busyOnce && tried === 1)) throw { code: -32603, message: `Failed to read session ${p.sessionId}; retry, or load it with session/load` }; save({ resumed: p.sessionId }); return { configOptions: options() }; },
   'session/set_config_option': (p) => { if (p.configId === 'thought_level') level = p.value; save({ [p.configId]: p.value }); return { configOptions: options() }; },
   'session/prompt': (p) => { stopped = false; save({ turn: p }); return agyTurn(words(p.prompt)); },
   authenticate: async () => { if (++logins !== state().loginWorksOn) await wait(60000); save({ loggedIn: true }); return {}; },

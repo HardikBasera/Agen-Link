@@ -43,6 +43,9 @@ function firstLine(text) {
 /** The steps of a plan that are not done yet. */
 const left = (steps, key) => (Array.isArray(steps) ? steps : []).filter((s) => s && s.status !== 'completed' && s[key]).map((s) => String(s[key]));
 
+/** What a chat is called: its first message. */
+const titleOf = (m) => (m.text || ((m.attachments || [])[0] || {}).name || 'New chat').slice(0, 80);
+
 /** Ends the CLI and whatever it started, such as a command that is still running. */
 function killTree(child) {
   if (process.platform === 'win32' && child.pid) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 });
@@ -97,6 +100,8 @@ class ChatSession {
     }
     this.items = items;
     this.unseen = false;
+    const first = items.find((i) => i.kind === 'user');
+    if (first) this.session.title = titleOf(first);
   }
 
   // ---- telling Unity ----
@@ -136,6 +141,7 @@ class ChatSession {
   async start(resume) {
     const run = (this.run = {}); // a newer start() makes this one stale
     this.set({ phase: 'starting', error: '', login: null });
+    if (resume) this.sid = resume; // before anything can fail: by it Restart and Unity find the chat again
     const who = await account.status(this.cfg);
     if (this.run !== run) return;
     this.set({ account: { email: who.email, plan: who.plan, method: who.method } });
@@ -146,7 +152,7 @@ class ChatSession {
       '--include-partial-messages', '--permission-prompt-tool', 'stdio', ...(this.cfg.args || [])];
     if (s.model && s.model !== 'default') args.push('--model', s.model);
     if (s.effort) args.push('--effort', s.effort);
-    if (resume) { args.push('--resume', resume); this.sid = resume; } else this.lose();
+    if (resume) args.push('--resume', resume); else this.lose();
     const child = this.spawnCli(args);
     this.resuming = !!resume;
     const init = await this.control({ subtype: 'initialize' });
@@ -403,7 +409,7 @@ class ChatSession {
     catch (e) { return this.out({ t: 'rejected', text: c.text, attachments: c.attachments || [], message: e.message }); }
     const user = this.put({ kind: 'user', text: c.text || '', attachments: (c.attachments || []).map(({ name, kind, path }) => ({ name, kind, path })) });
     const turn = (this.turn = { user: user.id, at: Date.now(), changes: { objects: [], files: [] }, open: [] });
-    this.set({ phase: 'working', error: '', title: this.session.title || (c.text || (c.attachments[0] || {}).name || 'New chat').slice(0, 80) });
+    this.set({ phase: 'working', error: '', title: this.session.title || titleOf(c) });
     // What the user did not write: the last changes were undone, or what was done with another AI (Unity builds and cleans that text).
     const hand = c.handover && String(c.handover.text || '').trim() ? c.handover : null, news = [this.news, c.news].filter(Boolean).join('\n');
     const hidden = [news && `[From Agen-Link] ${news}`, hand && hand.text].filter(Boolean).join('\n\n');
@@ -473,6 +479,7 @@ class ChatSession {
     });
   }
   async signOut() {
+    if (this.turn) { this.closeAsks(); this.endTurn('stopped', 'Stopped.'); }
     this.clear('account');
     this.set({ phase: 'starting', error: '' });
     await account.signOut(this.cfg);

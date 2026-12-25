@@ -54,6 +54,7 @@ class AntigravitySession extends RpcSession {
   async start(resume) {
     const run = (this.run = {});
     this.set({ phase: 'starting', error: '', login: null });
+    if (resume) this.sid = resume; // before anything can fail, see ChatSession.start
     const dir = path.join(this.cfg.home, 'antigravity-cli');
     try {
       fs.mkdirSync(dir, { recursive: true });
@@ -163,7 +164,7 @@ class AntigravitySession extends RpcSession {
 
   onNote(method, p) {
     const u = p.update || {};
-    if (method !== 'session/update' || p.sessionId !== this.sid) return;
+    if (method !== 'session/update' || p.sessionId !== this.sid || this.session.phase === 'starting') return; // start() reads the options itself
     if (u.sessionUpdate === 'config_option_update') this.readOptions(u.configOptions);
     else if (!this.turn) { /* the tail of something that was stopped */ }
     else if (u.sessionUpdate === 'agent_message_chunk' && u.content && u.content.type === 'text') {

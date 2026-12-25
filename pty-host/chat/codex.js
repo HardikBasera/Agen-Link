@@ -28,6 +28,7 @@ class CodexSession extends RpcSession {
   async start(resume) {
     const run = (this.run = {});
     this.set({ phase: 'starting', error: '', login: null });
+    if (resume) this.sid = resume; // before anything can fail, see ChatSession.start
     // Ours comes last, so it wins over the Terminal's setting, which lets every Unity tool go ahead.
     const child = this.spawnCli([...(this.cfg.exeArgs || []), 'app-server', ...(this.cfg.args || []), '-c', `mcp_servers.${SERVER}.default_tools_approval_mode="prompt"`]);
     const stale = () => this.run !== run || this.child !== child;

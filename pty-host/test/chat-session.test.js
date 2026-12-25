@@ -41,7 +41,7 @@ function connect(port, token = 'secret') {
       const e = JSON.parse(f.payload.toString());
       if (e.t === 'snapshot') { c.items = e.items; c.session = e.session; c.lost.push(!!e.lost); }
       else if (e.t === 'session') c.session = e.session;
-      else if (e.t === 'clear') { c.items = []; c.cleared.push(e.why); }
+      else if (e.t === 'clear') { c.last = c.items[c.items.length - 1]; c.items = []; c.cleared.push(e.why); }
       else if (e.t === 'rejected') c.rejected = e;
       else if (e.t === 'delta') { c.deltas++; c.items.find((x) => x.id === e.id).text += e.text; }
       else if (e.t === 'item') { const i = c.items.findIndex((x) => x.id === e.item.id); if (i < 0) c.items.push(e.item); else c.items[i] = e.item; }
@@ -168,6 +168,38 @@ function restoreFile(content) {
   return { dir, file };
 }
 const number = (id) => Number(id.slice(1));
+test('a chat that comes back is not lost when the program fails its first start, or when nobody is signed in', async () => {
+  for (const [cli, extra] of [['claude', {}], ['codex', rpcConfig()], ['antigravity', rpcConfig()]]) {
+    const h = await host({ config: { cli, resume: 'old-chat', ...extra }, state: { failStarts: 1 } }), c = connect(h.port);
+    await c.phase('error');
+    assert.equal(c.session.conversation, 'old-chat', cli); // by this id Unity keeps the chat when another AI is chosen now
+    c.cmd({ t: 'restart' }); await c.phase('ready');
+    const { args, resumed } = h.state();
+    assert.equal(cli === 'claude' ? args[args.indexOf('--resume') + 1] : resumed, 'old-chat', cli);
+    assert.ok(!c.lost.includes(true), cli);
+    c.close();
+  }
+  for (const [cli, extra] of [['claude', {}], ['codex', rpcConfig()]]) {
+    const h = await host({ loggedIn: false, config: { cli, resume: 'old-chat', ...extra } }), c = connect(h.port);
+    await c.phase('signedOut');
+    assert.equal(c.session.conversation, 'old-chat', cli);
+    c.close();
+  }
+});
+test('what Gemini says about its own settings while a chat comes back does not replace the chosen effort', async () => {
+  const { h, c } = await ready({ config: { cli: 'antigravity', resume: 'old-chat', model: 'gem', effort: 'high', ...rpcConfig() }, state: { tellsOptions: true } });
+  assert.equal(c.session.effort, 'high'); assert.equal(h.state().thought_level, 'high');
+  c.close();
+});
+test('signing out ends the reply that is running before the chat is cleared', async () => {
+  for (const [cli, extra] of [['claude', {}], ['codex', rpcConfig()], ['antigravity', rpcConfig()]]) {
+    const { c } = await ready({ config: { cli, ...extra } });
+    c.say('slow'); await c.until(() => c.find('text').length === 1, 'text');
+    c.cmd({ t: 'signOut' }); await c.until(() => c.cleared.length === 1, 'clear');
+    assert.deepEqual([c.last.kind, c.last.status], ['turn', 'stopped'], cli); // else the record says "still working on it" for good
+    c.close();
+  }
+});
 test('the items on screen, their ids and the undo card survive a move to a new helper', async () => {
   for (const [cli, extra] of [['claude', {}], ['codex', rpcConfig()], ['antigravity', rpcConfig()]]) {
     const { c: old } = await ready({ config: { cli, ...extra } });
@@ -182,6 +214,7 @@ test('the items on screen, their ids and the undo card survive a move to a new h
     const { c } = await ready({ config: { cli, resume: conversation, restore: file, ...extra } });
     assert.deepEqual(c.items, shown, cli); // already in the first snapshot, so Unity keeps its undo state
     assert.equal(c.session.conversation, conversation, cli);
+    assert.equal(c.session.title, old.session.title, cli);
     assert.ok(!fs.existsSync(file) && !fs.existsSync(dir), cli + ': the file is deleted once read');
     c.say('hi'); await ended(c, 2);
     const highest = Math.max(...shown.map((i) => number(i.id)));

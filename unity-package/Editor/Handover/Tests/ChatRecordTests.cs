@@ -21,14 +21,15 @@ namespace AgenLink.Handover.Tests
         {
             public string Name => "test";
             public bool Available => true;
-            public byte[] Protect(byte[] key) => key.Select(b => (byte)~b).ToArray();
+            public Func<bool> DiskFull;
+            public byte[] Protect(byte[] key) => DiskFull() ? throw new IOException("disk full") : key.Select(b => (byte)~b).ToArray();
             public byte[] Unprotect(byte[] wrapped) => wrapped.Select(b => (byte)~b).ToArray();
         }
 
         private static readonly string[] Keys =
         {
             "AgenLink.Handover.chat", "AgenLink.Handover.terminal", "AgenLink.Handover.Seen", "AgenLink.Handover.Sent", "AgenLink.Chat.Kept.claude", "AgenLink.Chat.Kept.codex",
-            "AgenLink.Chat.Kept.antigravity", "AgenLink.Chat.Cli",
+            "AgenLink.Chat.Kept.antigravity", "AgenLink.Chat.Cli", "AgenLink.Handover.NewChat",
         };
 
         private readonly Dictionary<string, string> _before = new Dictionary<string, string>();
@@ -39,6 +40,7 @@ namespace AgenLink.Handover.Tests
         private Func<IKeyProtector> _protector;
         private Func<string, IAiSessions> _sessions;
         private DateTime _now;
+        private bool _diskFull;
 
         private ChatModel _model;
         private ChatRecord _record;
@@ -57,7 +59,8 @@ namespace AgenLink.Handover.Tests
             HandoverHost.Root = () => Path.Combine(_top, "handover");
             HandoverHost.ProjectFolder = () => Path.Combine(_top, "My Game");
             HandoverHost.Clock = () => _now;
-            HandoverHost.Protector = () => new TurnAround();
+            HandoverHost.Protector = () => new TurnAround { DiskFull = () => _diskFull };
+            _diskFull = false;
             HandoverHost.Sessions = ai => null;
             HandoverHost.Forget();
             Start("claude");
@@ -180,6 +183,73 @@ namespace AgenLink.Handover.Tests
             Assert.IsFalse(_record.Message.Waiting);
         }
 
+        /// <summary>A chat helper from before an update gives no reason, or one that is not known here.</summary>
+        [TestCase("{\"t\":\"clear\"}")]
+        [TestCase("{\"t\":\"clear\",\"why\":\"\"}")]
+        [TestCase("{\"t\":\"clear\",\"why\":\"Account\"}")]
+        public void AClearedChat_IsANewChat_UnlessTheAccountChanged(string clear)
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");
+            _model.Apply(clear);
+            Assert.IsFalse(_record.Message.Waiting);
+            Assert.IsNull(Switch("claude"), "Claude starts fresh too");
+            Assert.IsFalse(_record.Message.Waiting);
+        }
+
+        /// <summary>Between the click and the helper's answer scripts can recompile, or the user goes on to another AI at once.</summary>
+        [Test]
+        public void NewChat_IsRememberedUntilTheChatIsEmpty()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            _record.NewChat();
+            HandoverHost.Forget();   // what a recompile does to every static
+            Start("claude");
+            Snapshot("claude", User("i1", "make a door"), End("i2", "i1"));   // the helper has not come to it yet
+            Assert.AreEqual(1, Chat.Turns.Count);
+            HandoverHost.Forget();
+            Start("claude");
+            Snapshot("claude");
+            Assert.IsFalse(_record.Message.Waiting);
+            Assert.IsNull(Switch("codex"));
+            Assert.IsFalse(_record.Message.Waiting);
+
+            Say("i1", "make a wall", "i2");
+            _record.NewChat();
+            Assert.IsNull(Switch("claude"));
+            Assert.IsFalse(_record.Message.Waiting);
+            Assert.IsNull(Switch("codex"), "a closed chat is not kept");
+        }
+
+        [Test]
+        public void NewChat_ThatWasRefused_ClosesNothingOnceTheChatGoesOn()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            _record.NewChat();
+            Send();
+            Say("i3", "make a wall", "i4");
+            Switch("codex");
+            StringAssert.Contains("make a door", _record.Message.Text);
+        }
+
+        [Test]
+        public void NewChat_WithAFullDisk_TellsNothingEither()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            _diskFull = true;   // the line under the old work cannot be written
+            _model.Apply("{\"t\":\"clear\",\"why\":\"new\"}");
+            Switch("codex");
+            Assert.IsFalse(_record.Message.Waiting);
+            HandoverHost.Forget();
+            Start("codex");
+            Snapshot("codex");
+            Assert.IsFalse(_record.Message.Waiting, "also after a recompile");
+        }
+
         [Test]
         public void SigningIn_StartsANewChat_ThatIsToldTheOldOne()
         {
@@ -238,6 +308,58 @@ namespace AgenLink.Handover.Tests
             Assert.IsFalse(_record.Left.Waiting);
         }
 
+        /// <summary>The user said yes in one chat and went on to another, in which it is still left out.</summary>
+        [Test]
+        public void TellingItAfterAll_IsForThatChatOnly()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");
+            _record.LeaveOut();
+            Say("i1", "hello", "i2");
+            Switch("antigravity");
+            _record.LeaveOut();
+            _record.TellAfterAll();
+            StringAssert.Contains("make a door", _record.Message.Text);
+            Assert.IsNotNull(Switch("codex"));
+            StringAssert.DoesNotContain("make a door", _record.Message.Text);
+            JObject command = Send();
+            StringAssert.DoesNotContain("make a door", command["handover"] == null ? "" : (string)command["handover"]["text"]);
+        }
+
+        /// <summary>Deleted, or switched off, while a summary was on its way: it was told, but nothing of it is kept again.</summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public void ASummaryThatArrivesAfterDeleting_IsNotKept(bool delete)
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Chat.Notes.Add("no real id");
+            Switch("codex");
+            Send();
+            _now = _now.AddMinutes(1);
+            Item(User("i1", "next"));
+            HandoverMessage onItsWay = _record.Message;
+            Assert.IsTrue(onItsWay.Waiting && onItsWay.Notes.Contains("no real id"));
+            HandoverHost.Changed -= _changed;   // no chat on screen that could do it
+            if (delete) HandoverHost.DeleteRecord(); else HandoverHost.On = false;
+            Assert.AreEqual("", SessionState.GetString("AgenLink.Handover.Sent", ""), "not in the Editor's memory either");
+            if (!delete) Assert.AreEqual("", SessionState.GetString("AgenLink.Chat.Kept.claude", ""));
+            Work work = Chat ?? HandoverHost.Begin("codex", Work.Chat);
+            HandoverHost.Given(work, onItsWay);
+            Assert.AreNotEqual(default(DateTime), work.Told);
+            Assert.AreEqual("", work.Given);
+            CollectionAssert.DoesNotContain(work.Notes, "no real id");
+            if (!delete) Assert.IsEmpty(Files(_top).Where(f => f.EndsWith(".bin")));
+            HandoverHost.Forget();
+            HandoverHost.On = true;
+            foreach (Work kept in new[] { Chat }.Where(w => w != null))
+            {
+                Assert.AreEqual("", kept.Given);
+                CollectionAssert.DoesNotContain(kept.Notes, "no real id");
+            }
+        }
+
         [Test]
         public void DeleteTheRecord_WhatWasSaidBeforeIsNotRecordedAgain()
         {
@@ -281,6 +403,19 @@ namespace AgenLink.Handover.Tests
             _record.Leave();
             Assert.AreEqual(TurnEnd.CutOff, Chat.Turns.Single().End);
             Assert.AreEqual("the user switched AI", Chat.Turns.Single().EndNote);
+        }
+
+        [Test]
+        public void AStopInOneChat_SaysNothingAboutAnother()
+        {
+            Start("codex");
+            Snapshot("codex", User("i1", "make a wall"), End("i2", "i1", "stopped"));   // long ago
+            Work codex = Chat;
+            Switch("claude");
+            Say("i1", "make a door", "i2", "stopped");
+            Switch("codex");
+            Switch("claude");
+            Assert.AreEqual(TurnEnd.Stopped, codex.Turns.Single().End);
         }
 
         [Test]

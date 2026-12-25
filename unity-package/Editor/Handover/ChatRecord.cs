@@ -20,13 +20,13 @@ namespace AgenLink.Handover
     internal sealed class ChatRecord
     {
         // SessionState, because a reply that writes a script recompiles this class away. Memory of the Editor, never a file.
-        private const string SeenKey = "AgenLink.Handover.Seen", SentKey = "AgenLink.Handover.Sent", KeptKey = "AgenLink.Chat.Kept.";
+        private const string SeenKey = "AgenLink.Handover.Seen", SentKey = "AgenLink.Handover.Sent", NewKey = "AgenLink.Handover.NewChat", KeptKey = "AgenLink.Chat.Kept.";
         private const int MostKept = 8 * 1024 * 1024;
 
         private readonly ChatModel _model;
         private Dictionary<string, DateTime> _seen; // user item id -> when it was seen first, so that a deleted record isn't written again
         private double _stoppedAt = -1000;
-        private bool _afterAll;
+        private string _afterAll;   // the conversation in which the user said "Tell it after all"
 
         /// <summary>What the next message will carry; empty when nothing waits.</summary>
         public HandoverMessage Message { get; private set; } = HandoverMessage.Nothing;
@@ -48,12 +48,14 @@ namespace AgenLink.Handover
         public void Opened()
         {
             bool messages = HasMessages(_model);
-            if (_model.Cleared == "new")
+            // Only another account clears a chat that the user didn't close. A helper from before an update gives no reason at all.
+            if (!messages && (SessionState.GetString(NewKey, "").Length > 0 || (_model.Cleared != null && _model.Cleared != "account")))
             {
                 HandoverHost.DrawLine();
-                foreach (CliProvider p in CliRegistry.All) SessionState.EraseString(KeptKey + p.Id);
+                ForgetWords(true);
             }
             else if (_model.Cleared != null) SessionState.EraseString(KeptKey + _model.CliId);
+            if (!messages) SessionState.EraseString(NewKey);
 
             Work work = Now;
             // An empty list is a new conversation, unless it was empty before: after a recompile, or before the first message.
@@ -68,6 +70,12 @@ namespace AgenLink.Handover
             LookForDelivery();
             Look();
         }
+
+        /// <summary>
+        /// The user clicked New chat. Remembered until the chat is empty: scripts can recompile before the helper answers, or the user goes
+        /// on to another AI at once.
+        /// </summary>
+        public void NewChat() => SessionState.SetString(NewKey, "1");
 
         /// <summary>A new item in the list.</summary>
         public void Item(ChatItem item)
@@ -115,7 +123,7 @@ namespace AgenLink.Handover
         public void Look()
         {
             Work work = Now;
-            Message = work == null ? HandoverMessage.Nothing : HandoverHost.For(work, _afterAll);
+            Message = work == null ? HandoverMessage.Nothing : HandoverHost.For(work, work.Id == _afterAll);
             Left = work == null || Message.Waiting || !HandoverRules.LeftOut(work) ? HandoverMessage.Nothing : HandoverHost.For(work, true);
             Redraw?.Invoke();
         }
@@ -124,10 +132,13 @@ namespace AgenLink.Handover
         public void Sending(JObject command)
         {
             Work work = Now;
-            HandoverMessage message = work == null ? HandoverMessage.Nothing : HandoverHost.For(work, _afterAll);
+            HandoverMessage message = work == null ? HandoverMessage.Nothing : HandoverHost.For(work, work.Id == _afterAll);
             Sent = message.Waiting ? message : null;
             Failed = false;
-            if (message.Waiting) command["handover"] = new JObject { ["from"] = message.From, ["text"] = message.Text };
+            SessionState.EraseString(NewKey);   // the helper refused New chat, and the user goes on
+            if (!message.Waiting) return;
+            command["handover"] = new JObject { ["from"] = message.From, ["text"] = message.Text };
+            HandoverHost.Guard(message);
         }
 
         /// <summary>The message was refused, so nothing was told.</summary>
@@ -139,14 +150,14 @@ namespace AgenLink.Handover
 
         public void LeaveOut()
         {
-            _afterAll = false;
+            _afterAll = null;
             Failed = false;
             if (Now != null) HandoverHost.LeaveOut(Now, Message);
         }
 
         public void TellAfterAll()
         {
-            _afterAll = true;
+            _afterAll = Now?.Id;
             Look();
         }
 
@@ -163,7 +174,7 @@ namespace AgenLink.Handover
             HandoverMessage sent = Sent;
             if (work == null || sent == null) return;   // a second window was faster
             Sent = null;
-            _afterAll = false;
+            _afterAll = null;
             Failed = false;
             HandoverHost.Given(work, sent);   // looks again through Changed
         }
@@ -198,6 +209,7 @@ namespace AgenLink.Handover
                 last.EndNote = "the user switched AI";
                 HandoverHost.Save(work);
             }
+            _stoppedAt = -1000;
             Sent = null;
             if (!HasMessages(_model)) return;   // also a kept chat whose helper never started: it stays kept
             SessionState.EraseString(KeptKey + _model.CliId);
@@ -235,9 +247,18 @@ namespace AgenLink.Handover
         /// <summary>The switch in Settings, a deleted record, a text that arrived, or work done in the Terminal.</summary>
         public void Changed()
         {
-            if (!HandoverHost.On) foreach (CliProvider p in CliRegistry.All) SessionState.EraseString(KeptKey + p.Id);
             if (Now == null) HandoverHost.Begin(_model.CliId, Work.Chat);   // switched on again: only what is said from now on is kept
             Look();
+        }
+
+        /// <summary>
+        /// Takes words out of the Editor's memory, also when no chat is open: a summary on its way, and with <paramref name="chats"/> the
+        /// chats that were kept for the way back.
+        /// </summary>
+        internal static void ForgetWords(bool chats)
+        {
+            SessionState.EraseString(SentKey);
+            if (chats) foreach (CliProvider p in CliRegistry.All) SessionState.EraseString(KeptKey + p.Id);
         }
 
         // ---- when a message was seen ----

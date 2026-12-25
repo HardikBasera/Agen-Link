@@ -113,7 +113,7 @@ That still works, for example to try changes to Agen-Link itself. Clone the repo
 
 <p align="center"><img src="docs/images/chat.png" alt="The Agen-Link chat inside Unity" width="460"></p>
 
-Describe what you want, press **Enter**, and watch it happen in your scene. Chat runs the same CLIs as the Terminal tab, with the same logins and the same `agen_*` Unity tools: **Claude** (Claude Code), **ChatGPT** (Codex) and **Gemini** (Antigravity). Pick one at the top of the model menu; switching starts a new chat. Each has its own colours, so you can see at a glance who you're talking to.
+Describe what you want, press **Enter**, and watch it happen in your scene. Chat runs the same CLIs as the Terminal tab, with the same logins and the same `agen_*` Unity tools: **Claude** (Claude Code), **ChatGPT** (Codex) and **Gemini** (Antigravity). Pick one at the top of the model menu. When you change it, the new AI [is told what you were doing](#switching-ai). Each has its own colours, so you can see at a glance who you're talking to.
 
 - **Approvals.** Pick how often the AI checks with you. The choices mean the same for all three:
   | Choice | What it does |
@@ -126,11 +126,11 @@ Describe what you want, press **Enter**, and watch it happen in your scene. Chat
 - **Pictures and documents.** Paste them, drop them on the chat, or use **+**. Objects and assets can be dragged in from Unity too. Up to 10 per message, 20 MB each. Files from outside the project are copied to `AgenLink~/attachments/` (deleted after 30 days) and the original is never touched. A picture can't be dragged straight out of a web page; copy and paste it.
 - **What changed.** Each reply ends with the objects and files it touched. Click one to find it. **Undo scene changes** takes back the latest reply's scene edits as one step (Ctrl+Y restores them). It switches itself off if anything else has been changed since, so your own work isn't taken back with it, and for replies that ran code or a menu command. Files are not undone.
 - **Model and effort**, and **account** (switch or sign out) have their own menus. Signing out also signs that AI out in the Terminal; for ChatGPT, in the Codex app too.
-- **Recompiles don't interrupt it.** A reply carries on while Unity reloads scripts or enters play mode. Closing Unity ends the chat; past conversations with Claude stay in the History tab. For ChatGPT and Gemini it lists when you chatted, not what was said.
+- **Recompiles don't interrupt it.** A reply carries on while Unity reloads scripts or enters play mode. Closing Unity ends the chat; with your next message the AI [gets a summary of it](#switching-ai). Past conversations with Claude stay in the History tab. For ChatGPT and Gemini it lists when you chatted, not what was said.
 
 ### Terminal — Claude, Antigravity (formerly Google Gemini), or Codex, inside Unity
 
-The real CLI, in an Editor window, with the Unity bridge wired in. Sessions survive script recompiles (domain reloads) — they reconnect and replay automatically. Switch between Claude, Antigravity (formerly Google Gemini), and Codex in **Settings**; all three share the same project notes and [your memory](#your-memory).
+The real CLI, in an Editor window, with the Unity bridge wired in. Sessions survive script recompiles (domain reloads) — they reconnect and replay automatically. Switch between Claude, Antigravity (formerly Google Gemini), and Codex in **Settings**: the next one [is told what you were doing](#switching-ai), and all three share the same project notes and [your memory](#your-memory).
 
 <div align="center">
 <table>
@@ -180,6 +180,24 @@ Switch the first tab between Chat and Terminal, choose the CLI (Claude / Antigra
 <p align="center">
   <img src="docs/images/settings.png" alt="The Settings tab showing the CLI picker and the localhost bridge on 127.0.0.1:6577" width="640">
 </p>
+
+## Switching AI
+
+Change the AI whenever you like: in the Chat, in the Terminal, or from one to the other. The new AI is told what you were doing: your last request and how far it got, what was changed or undone, what you did not allow, which steps were left, and how your scene looks now.
+
+- **It happens by itself.** A line above the message box says so. **See it** shows the text. **Start without it** keeps it away, and then the AI can't look it up either.
+- **It works when the old AI can't.** Agen-Link puts the summary together itself, without asking an AI. So it also works when the old one has reached its limit or is signed out.
+- **Your chats stay apart.** Go back to the first AI, and its chat is there again. It is told only what you did in the meantime.
+- **After a restart of Unity** the AI gets the summary with your first message in the Chat, also when it is the same AI.
+- **In the Terminal** the new AI looks the summary up itself when it answers you for the first time. Gemini asks you once if it may.
+- **New chat means new.** No AI is told what you did before it.
+
+What you should know:
+
+- **It goes to the company of the new AI:** Anthropic (Claude), OpenAI (ChatGPT) or Google (Gemini). The summary is about one page. The AI can look up more of your earlier chat if it needs to.
+- **Passwords and keys that Agen-Link recognises are taken out.** Names, addresses and card numbers are not. Pictures and documents are only named, so add them again if the new AI needs them.
+- **It is kept on this PC only,** encrypted, in `%LOCALAPPDATA%\AgenLink\handover`, never in your project. It holds your messages, the AI's last words and the names of what was changed. A chat is deleted 30 days after its last message. What was said in the Terminal is read from the AI program's own history on your PC.
+- **You can switch it off** in **Settings ▸ Tell the next AI what you were doing**. That also deletes what was kept, for all projects.
 
 ## Your memory
 
@@ -255,6 +273,7 @@ Three processes keep the AI session alive across Unity's domain reloads (recompi
     `agen_apply_fixes`), the Neuron graph tools (`agen_graph_*`), and the shared project-notes tools
     (`agen_memory_*`).
   - **Your memory** — `agen_recall` and `agen_remember`. See [Your memory](#your-memory).
+  - **Switching AI** — `agen_handover`. See [Switching AI](#switching-ai).
 - The **Terminal** launches the CLI through a detached **pty-host** (Node + Windows ConPTY) that the
   Editor talks to over a localhost socket. It authenticates with a per-session token, replays a ring
   buffer on reconnect, and watches the parent Editor PID — so the session survives recompiles and is

@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Switch the AI and go on working.** When you change from Claude to ChatGPT or Gemini, or back, the new AI is told
+  what you were doing: your last request and how far it got, what was changed or undone, what you did not allow, what
+  was left to do, and how the scene looks now. It works in the Chat and in the Terminal, from one to the other, after
+  a restart of Unity, and when the old AI has reached its limit. Agen-Link writes the summary itself, without asking
+  an AI. A line above the message box shows what is passed on and lets you leave it out; **New chat** starts without
+  it; **Settings** has a switch. The record stays on your PC, encrypted, for 30 days.
+- **Your chat is kept when you switch.** Go back to the first AI in the same Unity session, and its chat is there again.
+- **A reached limit says so and offers the other AIs**, also for Gemini, whose used-up allowance used to look like a
+  normal answer.
 - **Your memory.** A private notebook the AI keeps about how you make games: your style, your way of working, and
   mistakes with their fixes. It is shared by all your projects on this PC and by Claude, ChatGPT and Gemini. It lives
   in `%APPDATA%\AgenLink\memory`, outside every project, encrypted and tied to your Windows account. No note is loaded
@@ -22,6 +31,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Back up, restore and export.** **Back up…** writes the whole memory to one file protected by a passphrase you
   choose. **Restore…** reads it back, on this PC or another one. **Export a readable copy…** writes plain Markdown
   files.
+
+### Fixed
+- **A command of the old AI could go on after you switched the AI.** Everything the old AI had started is now stopped.
+- After **Undo scene changes**, files named with `@` and commands with `/` in your next message to Claude work again.
+- If an AI has lost the chat after **Restart**, the chat says so instead of going on as if nothing had happened.
+- While the History tab read a chat, Claude could not write to it.
 
 ### Changed
 - The `agen_memory_*` tools are now described as project notes, to keep them apart from the new personal memory.

@@ -235,6 +235,7 @@ GITHUB  (optional, whole-project backup)
   that program isn't found.
 
 - Memory: the main switch for your memory (see YOUR MEMORY below).
+- Tell the next AI what you were doing: see SWITCHING AI below.
 
 SHARED PROJECT NOTES
   All three CLIs read/write one local project memory, so you don't re-explain
@@ -243,7 +244,17 @@ SHARED PROJECT NOTES
   tools). Tell one CLI to "remember" something and the others can recall it -
   none of them has to re-scan the project from scratch.
   These notes belong to one project and live inside it. They are not the
-  private memory described next.
+  private memory described below.
+
+SWITCHING AI
+  Change the AI whenever you like, in the Chat, in the Terminal, or from one
+  to the other. The new AI is told what you were doing, with your next
+  message (Chat) or when it answers for the first time (Terminal). A line
+  says so: "See it" shows the text, "Start without it" leaves it out. "New
+  chat" starts without it. It also works when the old AI has reached its
+  limit. The record stays on this PC, encrypted, in
+  %LOCALAPPDATA%\AgenLink\handover, for 30 days after a chat's last message.
+  The switch in Settings turns it off and deletes what was kept.
 
 
 ============================================================

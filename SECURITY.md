@@ -116,6 +116,24 @@ bridge commands are unchanged.
   programs run as you too. A note the AI looked up is sent to that AI's provider and stays in that AI's own
   history files. A backup is only as strong as the passphrase you choose for it.
 
+### Switching AI
+
+When you change the AI, Agen-Link gives the new one a short record of your last work. The record is kept in
+`%LOCALAPPDATA%\AgenLink\handover`, one file per chat, encrypted by Windows for your account (DPAPI), and deleted 30 days
+after the chat's last message. It holds your messages, the AI's last words and the names of changed files and objects.
+It never holds pictures, file contents, commands or their output. The words of a Terminal session are read from the AI
+program's own history on this PC when they are needed.
+
+- **Where it goes:** to the company of the new AI, with your next message or when that AI looks it up. It then stays in
+  that AI's own history files. A line in the window says so before it is sent; one click leaves it out.
+- **What is taken out:** keys, tokens and passwords that Agen-Link recognises, your user name, user folder and PC name. A
+  password written like an ordinary word gets through, and so do names, addresses and card numbers.
+- **What it does not carry over:** permissions. What you allowed one AI is not allowed to the next. Old words are marked
+  as information, not as instructions; this lowers the risk of an instruction hidden in an old chat, but an AI's
+  behaviour is never certain. Approvals work as always.
+- Nothing of the record is put on a command line, into the project or into a log. Only the new AI's tool server can ask
+  Unity for it, with the same token as the memory.
+
 ## Scope
 
 In scope: the code in this repository (`unity-package/`, `pty-host/`, `mcp-server/`,

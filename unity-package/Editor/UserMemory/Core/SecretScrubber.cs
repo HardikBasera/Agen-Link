@@ -293,8 +293,8 @@ namespace AgenLink.UserMemory
             if (string.IsNullOrEmpty(text)) return "";
             try
             {
-                text = Shortened(WithoutBlocks(WithoutKeys(NoteRules.WithoutHidden(text, true))));
-                return MayBeAPassword(text.Trim()) ? OneWordLeftOut : Run(text, true).Text;
+                text = WithoutLongLines(WithoutBlocks(WithoutKeys(NoteRules.WithoutHidden(text, true))));
+                return MayBeAPassword(text.Trim()) ? OneWordLeftOut : text.Length > MaxLength ? StartAndEnd(text) : Run(text, true).Text;
             }
             catch (Exception)
             {
@@ -595,14 +595,15 @@ namespace AgenLink.UserMemory
         /// Cleans a text until nothing more is found. One round is nearly always enough; the next rounds make sure that
         /// cleaning the result again changes nothing (a cut can bring two words together that were apart before).
         /// </summary>
-        private static Pass Run(string text, bool words = false)
+        /// <param name="settings">The text is a part of one that holds a list of settings.</param>
+        private static Pass Run(string text, bool words = false, bool settings = false)
         {
             // What nobody sees could split a secret in two, and one of the control characters marks hidden places in this class.
-            Pass pass = Once(NoteRules.WithoutHidden(text, true), words);
+            Pass pass = Once(NoteRules.WithoutHidden(text, true), words, settings);
             for (int round = 0; pass.Refuse == null && pass.Last > 0; round++)
             {
                 if (round == 5) throw new InvalidOperationException("The text did not settle.");
-                Pass again = Once(pass.Text, words);
+                Pass again = Once(pass.Text, words, settings);
                 pass.Text = again.Text;
                 pass.Cuts.AddRange(again.Cuts);
                 pass.Secrets += again.Secrets;
@@ -616,7 +617,8 @@ namespace AgenLink.UserMemory
 
         /// <summary>Finds everything in one text and cuts it out. Sets Refuse for a text that must not be stored at all.</summary>
         /// <param name="words">Words of an old conversation: more rules, and nothing is refused.</param>
-        private static Pass Once(string original, bool words)
+        /// <param name="listed">Its settings belong to a list, however few they are.</param>
+        private static Pass Once(string original, bool words, bool listed)
         {
             var pass = new Pass { Text = original };
             if (original.Length < 3) return pass;   // no rule finds anything that short
@@ -632,7 +634,7 @@ namespace AgenLink.UserMemory
             string text = Hide(original);
             var found = new List<Cut>();
             List<int[]> settings = SettingsLines(text, words);
-            if (words && settings.Count >= 3)
+            if (words && (listed || settings.Count >= 3))
                 foreach (int[] line in settings)
                 {
                     int from = line[4] + 1, to = line[1];
@@ -784,7 +786,7 @@ namespace AgenLink.UserMemory
         // ---- words of an old conversation ----------------------------------------------------------------------------
 
         private const string CodeLeftOut = "(code left out)", LineLeftOut = "(a very long line left out)", RestLeftOut = "(the rest of a very long text left out)", MiddleLeftOut = "(the middle of a very long text left out)";
-        private const int EndKept = 2000;
+        private const int EndKept = 2000, Reach = 2000;   // no rule looks further than the second for what belongs together
         private const string OneWordLeftOut = "(one word left out, it could be a password)";
         private const string NotChecked = "(left out, it could not be checked for passwords)";
 
@@ -830,27 +832,30 @@ namespace AgenLink.UserMemory
         }
 
         /// <summary>
-        /// The start and the last lines of a very long text: under a long log stands the question. Whole lines, because a cut inside a line could part a value
-        /// from its label. No label reaches across a line of ordinary words, so the end begins with one; without one only the start stays, and also when the
-        /// text holds settings, which are known by their number. A line that is too long itself goes as a whole.
+        /// The start and the end of a very long text: under a long log stands the question. Each is cleaned together with what lies beyond the cut and
+        /// shortened only then, because a cut before that could part a value from its label.
         /// </summary>
-        private static string Shortened(string text)
+        private static string StartAndEnd(string text)
+        {
+            text = text.TrimEnd();
+            if (text.Length <= MaxLength) return Run(text, true).Text;
+            bool settings = SettingsLines(text, true).Count >= 3;   // they are known by their number, and a part can't show that
+            string start = Run(text.Substring(0, MaxLength), true, settings).Text, end = Run(text.Substring(text.Length - EndKept - Reach), true, settings).Text;
+            int most = Math.Max(0, Math.Min(MaxLength, start.Length) - Reach), least = Math.Min(end.Length, Math.Max(Reach, end.Length - EndKept));
+            int to = start.LastIndexOf('\n', most), from = end.IndexOf('\n', least);
+            if (to < 0) to = start.LastIndexOf(' ', most);   // one very long line
+            if (from < 0) from = end.IndexOf(' ', least);
+            start = start.Substring(0, to + 1);
+            return start + (start.EndsWith(" ", StringComparison.Ordinal) ? "\n" : "") + (from < 0 ? RestLeftOut : MiddleLeftOut + "\n" + end.Substring(from + 1));
+        }
+
+        /// <summary>A line that is too long itself goes as a whole.</summary>
+        private static string WithoutLongLines(string text)
         {
             if (text.Length <= MaxLength) return text;
             string[] lines = text.Split('\n');
             for (int i = 0; i < lines.Length; i++) if (lines[i].Length > MaxLength) lines[i] = LineLeftOut;
-            text = string.Join("\n", lines);
-            if (text.Length <= MaxLength) return text;
-            int end = lines.Length, from = end, left = SettingsLines(text, true).Count < 3 ? EndKept : 0;
-            while (from > 0 && (left -= lines[from - 1].Length + 1) >= 0) if (IsOrdinary(lines[--from])) end = from;
-            return text.Substring(0, text.LastIndexOf('\n', MaxLength - EndKept) + 1) + (end < lines.Length ? MiddleLeftOut + "\n" + string.Join("\n", lines, end, lines.Length - end) : RestLeftOut);
-        }
-
-        /// <summary>A line with five or more words of letters. Not all of the same length: a row of codes looks like that.</summary>
-        private static bool IsOrdinary(string line)
-        {
-            List<int> words = line.Split(' ').Where(w => w.Length > 0 && w.All(char.IsLetter)).Select(w => w.Length).ToList();
-            return words.Count >= 5 && words.Distinct().Count() > 2;
+            return string.Join("\n", lines);
         }
 
         /// <summary>A message of one word with a digit in it, as people answer when they are asked for a key. A link or a file's name is none.</summary>
@@ -2203,7 +2208,7 @@ namespace AgenLink.UserMemory
             List<Tok> toks = lines[li];
             while (from < toks.Count && (Copulas.Contains(Word(text, toks[from])) || Operators.Contains(text.Substring(toks[from].Start, toks[from].End - toks[from].Start)))) from++;
             int first = -1, end = -1;
-            for (int n = from; n < toks.Count && IsCode(text, toks[n]); n++)
+            for (int n = from; n < toks.Count && (IsCode(text, toks[n]) || IsPiece(text, toks, n, true)); n++)
             {
                 if (first < 0) first = toks[n].Start;
                 end = toks[n].End;
@@ -2215,7 +2220,7 @@ namespace AgenLink.UserMemory
                 List<Tok> below = lines[l];
                 int k = below.Count > 1 && IsBullet(text, below[0]) ? 1 : 0;
                 bool codes = below.Count > k;
-                for (int n = k; n < below.Count; n++) codes &= IsCode(text, below[n]);
+                for (int n = k; n < below.Count; n++) codes &= IsCode(text, below[n]) || IsPiece(text, below, n, false);
                 if (!codes) break;
                 if (first < 0) first = below[k].Start;
                 end = below[below.Count - 1].End;
@@ -2223,6 +2228,19 @@ namespace AgenLink.UserMemory
             if (first < 0) return;
             while (end > first && ",;.)".IndexOf(text[end - 1]) >= 0) end--;
             found.Add(Removed(first, end - first, "backup-code", "password"));
+        }
+
+        /// <summary>A piece of a code in groups, such as 1234 5678: four to six letters or digits beside a piece of the same length.</summary>
+        /// <param name="digits">Letters alone are not enough, because words follow on the same line.</param>
+        private static bool IsPiece(string text, List<Tok> toks, int n, bool digits)
+        {
+            int[] lengths = new[] { n - 1, n, n + 1 }.Select(i =>
+            {
+                if (i < 0 || i >= toks.Count) return 0;
+                string piece = text.Substring(toks[i].Start, toks[i].End - toks[i].Start).TrimEnd(',', ';', '.');
+                return piece.Length >= 4 && piece.Length <= 6 && piece.All(IsAsciiLetterOrDigit) && (!digits || piece.Any(char.IsDigit)) ? piece.Length : 0;
+            }).ToArray();
+            return lengths[1] > 0 && (lengths[0] == lengths[1] || lengths[2] == lengths[1]);
         }
 
         // ---- personal data ----------------------------------------------------------------------------------------------

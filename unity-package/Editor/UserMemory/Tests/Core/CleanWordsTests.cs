@@ -25,10 +25,10 @@ public class CleanWordsTests
     [TearDown]
     public void RestoreThePc() { SecretScrubber.MachineName = _machine; SecretScrubber.HomePath = _home; }
 
-    private static void Gone(string text, string secret)
+    private static void Gone(string text, params string[] secrets)
     {
         string clean = SecretScrubber.CleanWords(text);
-        StringAssert.DoesNotContain(secret, clean);
+        foreach (string secret in secrets) StringAssert.DoesNotContain(secret, clean);
         Assert.AreEqual(clean, SecretScrubber.CleanWords(clean), "cleaning again changes nothing");
     }
 
@@ -163,6 +163,17 @@ public class CleanWordsTests
         Assert.AreEqual("", SecretScrubber.CleanWords(null));
     }
 
+    /// <summary>Google writes its backup codes as 1234 5678.</summary>
+    [Test]
+    public void BackupCodesInGroups_AreFound()
+    {
+        foreach (string text in new[] { "backup codes:\n#", "my backup codes are #", "Recovery codes\n#" })
+            foreach (string codes in new[] { "4821 7093, 1175 6620", "ab12 ef34 uv56" }) Gone(text.Replace("#", codes) + "\nmake the door red", codes.Split(' ')[0], codes.Split(' ').Last());
+        Gone("backup codes:\n1. 4821 7093\n2. 1175 6620\nmake the door red", "4821", "6620");
+        Gone("backup codes:\nabcd efgh ijkl\nuvwx yzab cdef\nmake the door red", "abcd", "cdef");
+        foreach (string text in new[] { "add a screen for the backup codes and make them big", "the backup codes are also shown here", "level 1234 5678 is too dark" }) Assert.AreEqual(text, SecretScrubber.CleanWords(text));
+    }
+
     /// <summary>The secrets stand at every place of a long text, also across the place where it is cut. A label and its value are never parted.</summary>
     [Test]
     public void LongTexts_NoSecretIsMissed()
@@ -177,40 +188,55 @@ public class CleanWordsTests
         }
     }
 
-    /// <summary>Under a very long log stands the question. The end that is kept never begins between a label and its value.</summary>
+    /// <summary>Under a very long log stands the question. No place where the end may begin parts a secret from its label.</summary>
     [Test]
     public void VeryLongTexts_KeepTheirEnd_AndNoSecretIsMissedThere()
     {
         const string line = "[14:03:35] KeyRing: key added to Player\n", words = "the player walks to the next room and opens the big door there\n", question = "whats wrong with the second key??";
         string log = string.Concat(Enumerable.Repeat(line, 700)), codes = "backup codes:\nabcd efgh ijkl mnop qrst\nuvwx yzab cdef ghij klmn\n";
-        string secrets = "the wifi password:\n\n\n- hunter2x\nPasswords:\n- wifi: Blue!House7\n- db: hunter3x\nuse " + Mixed + " there\n" + codes;
-        for (int after = 0; after < 3000; after += 7)
+        string secrets = "the wifi password:\n\n\n- hunter2x\nPasswords:\n- wifi: Blue!House7\n- db: hunter3x\nuse " + Mixed + " there\n" + codes +
+            "pasword:\nhunter4x is what we use for the server\nPasswort:\nSommer2026 ist das neue wort hier bitte\n";
+        // The end is shown from 2,000 characters before the last one on, and cleaned from 4,000 on.
+        foreach (int after in Enumerable.Range(0, 150).Select(i => i * 20).Concat(Enumerable.Range(0, 260).Select(i => 3300 + i * 3)))
         {
             string clean = SecretScrubber.CleanWords(log + secrets + new string('x', after % words.Length) + "\n" + string.Concat(Enumerable.Repeat(words, after / words.Length)) + question);
-            foreach (string secret in new[] { "hunter2x", "House7", "hunter3x", Mixed.Substring(0, 8), Mixed.Substring(20), "ghij" }) StringAssert.DoesNotContain(secret, clean, "after " + after);
+            foreach (string secret in new[] { "hunter", "House7", Mixed.Substring(0, 8), Mixed.Substring(20), "ghij", "Sommer2026" }) StringAssert.DoesNotContain(secret, clean, "after " + after);
             Assert.IsTrue(clean.StartsWith(line) && clean.EndsWith("\n" + question), clean.Substring(clean.Length - 60));
             StringAssert.Contains("\n(the middle of a very long text left out)\n", clean);
             Assert.LessOrEqual(clean.Length, SecretScrubber.MaxLength + 100);
         }
-        // Settings are known by their number, and a part can't show that.
-        string settings = log + "DB_HOST=local\nDB_USER=me\n" + log + question + "\nDB_PASSWORD=blue house seven";
-        StringAssert.DoesNotContain("seven", SecretScrubber.CleanWords(settings));
-        StringAssert.EndsWith(line + "(the rest of a very long text left out)", SecretScrubber.CleanWords(settings));
-        StringAssert.EndsWith(line + "(the rest of a very long text left out)", SecretScrubber.CleanWords(log + "fix it"));
+        StringAssert.EndsWith("left out)\n" + line + "fix it", SecretScrubber.CleanWords(log + new string('x', 2500) + "\n" + line + "fix it\n\n"));
+    }
+
+    /// <summary>Settings are known by their number. A part of a long text can't show that, so the whole text is asked.</summary>
+    [Test]
+    public void VeryLongTexts_WithAFewSettingsHereAndThere_KeepNoneOfTheirSecrets()
+    {
+        string log = string.Concat(Enumerable.Repeat("[14:03:35] KeyRing: key added to Player\n", 700));
+        string clean = SecretScrubber.CleanWords("JWT_SECRET=mysecret\n" + log + "DB_HOST=local\n" + log + "why does it not start?\nDB_PASSWORD=blue house seven");
+        StringAssert.DoesNotContain("mysecret", clean);
+        StringAssert.DoesNotContain("seven", clean);
+        Assert.IsTrue(clean.StartsWith("JWT_SECRET=[removed: ") && clean.Contains("\nwhy does it not start?\nDB_PASSWORD=[removed: "), clean.Substring(clean.Length - 90));
     }
 
     [Test]
     public void VeryLongTexts_KeepTheirStart()
     {
-        const string line = "I made the door 2 meters wide and gave it a sound.\n";
+        const string line = "I made the door 2 meters wide and gave it a sound.\n", middle = "(the middle of a very long text left out)\n";
         string start = "pw is hunter2x\n" + new string('a', 30000) + "\n";
         Assert.AreEqual("pw is [removed: password]\n(a very long line left out)\nthe end", SecretScrubber.CleanWords(start + "the end"));
         var watch = System.Diagnostics.Stopwatch.StartNew();
         string clean = SecretScrubber.CleanWords(start + string.Concat(Enumerable.Repeat(line, 6000)));
         Console.WriteLine("336,000 characters: " + watch.ElapsedMilliseconds + " ms");
-        Assert.IsTrue(clean.StartsWith("pw is [removed: password]\n(a very long line left out)\n" + line) && clean.TrimEnd().EndsWith(line + "(the middle of a very long text left out)\n" + string.Concat(Enumerable.Repeat(line, 38)) + line.Trim()), clean.Substring(clean.Length - 2120));
-        Assert.That(clean.Length, Is.InRange(SecretScrubber.MaxLength - 100, SecretScrubber.MaxLength + 100));
+        Assert.IsTrue(clean.StartsWith("pw is [removed: password]\n(a very long line left out)\n" + line) && clean.EndsWith(line + middle + string.Concat(Enumerable.Repeat(line, 39)).TrimEnd()), clean.Substring(clean.Length - 2200));
+        Assert.That(clean.Length, Is.InRange(SecretScrubber.MaxLength - 200, SecretScrubber.MaxLength + 100));
         Assert.Less(watch.ElapsedMilliseconds, 1000);
+        // Without line breaks it is cut between two words, and only a single word without an end goes.
+        string paragraph = string.Concat(Enumerable.Repeat(line.Replace('\n', ' '), 380)).TrimEnd();
+        clean = SecretScrubber.CleanWords(paragraph + "\n" + paragraph);
+        Assert.IsTrue(clean.StartsWith("I made the door") && clean.Contains(" \n" + middle) && clean.EndsWith("gave it a sound."), clean.Substring(clean.Length - 100));
+        StringAssert.EndsWith("(the rest of a very long text left out)", SecretScrubber.CleanWords(paragraph + "\n" + new string('\u00e4', 9000)));
+        Assert.AreEqual(paragraph, SecretScrubber.CleanWords(paragraph + new string('\n', 3000)));
     }
 
     /// <summary>Shapes without a place to end a piece, and shapes that make rules look twice. A chat must not wait for them.</summary>
@@ -226,7 +252,7 @@ public class CleanWordsTests
             string clean = SecretScrubber.CleanWords(text);
             double took = watch.Elapsed.TotalMilliseconds;
             if (took > slowest) { slowest = took; shape = line.Trim(); }
-            Assert.IsNotEmpty(clean);
+            if (line.Trim().Length > 0) Assert.IsNotEmpty(clean);
         }
         Console.WriteLine("slowest shape of 100,000 characters: '" + shape + "' " + slowest.ToString("0") + " ms");
         Assert.Less(slowest, 1500);

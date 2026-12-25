@@ -574,7 +574,7 @@ namespace AgenLink.Handover.Tests
             SessionState.SetString("AgenLink.Chat.Cli", "claude");
             _model.Clear();
             Assert.IsNotNull(_record.Back("claude"));
-            _record.Save();   // what the chat does when the helper stops
+            _record.Disconnected(false);   // what the chat does when the helper stops
             Assert.AreEqual("make a door", HandoverHost.Find(claude).Turns.Single().Asked);
             _record.Leave();   // on to another AI before it ever started
             Assert.IsNotNull(_record.Back("claude"), "still kept");
@@ -587,7 +587,7 @@ namespace AgenLink.Handover.Tests
             _now = _now.AddMinutes(1);
             Item(User("i1", "make a door"));
             _model.Phase = "offline";
-            _record.Save();
+            _record.Disconnected(false);
             Assert.AreEqual(TurnEnd.CutOff, Chat.Turns.Single().End);
         }
 
@@ -642,6 +642,228 @@ namespace AgenLink.Handover.Tests
                           User("i1", "next") + ",{'id':'i2','kind':'handover','from':'Claude','text':'x'}," + End("i3", "i1", "stopped") + "]}").Replace('\'', '"'));
             StringAssert.Contains("make a door", _record.Message.Text);
             Assert.IsFalse(_record.Failed);
+        }
+
+        // ---- a chat that starts anew, comes back or is taken over ----
+
+        /// <summary>The chat stopped, and Restart brought a helper with an empty list. It counts its items from i1 again.</summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public void ANewHelperAfterDeleting_StartsANewConversation(bool delete)
+        {
+            Snapshot("claude");
+            if (!delete) HandoverHost.On = false;
+            Say("i1", "make a door", "i2");
+            if (delete) HandoverHost.DeleteRecord();
+            string before = Chat.Id;
+            Snapshot("claude");
+            Assert.AreNotEqual(before, Chat.Id);
+            if (!delete) HandoverHost.On = true;
+            Say("i1", "make a wall", "i2");
+            Assert.AreEqual("make a wall", Chat.Turns.Single().Asked);
+        }
+
+        /// <summary>The chat came back and went on. Then its helper stopped, and the user went on to another AI from the empty chat.</summary>
+        [TestCase(false)]
+        [TestCase(true)]
+        public void TheCopyOfAChatThatWentOn_DoesNotComeBack(bool recompiled)
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");
+            Switch("claude");
+            string claude = Chat.Id;
+            if (recompiled)
+            {
+                HandoverHost.Forget();   // what a recompile does to every static
+                Start("claude");
+                Snapshot("claude", User("i1", "make a door"), End("i2", "i1"), User("i3", "make a wall"), End("i4", "i3"));
+            }
+            else Say("i3", "make a wall", "i4");
+            Assert.AreEqual(2, Chat.Turns.Count);
+            Snapshot("claude");
+            Switch("codex");
+            Assert.IsNull(Switch("claude"), "it would show only the first message");
+            CollectionAssert.AreEqual(new[] { "make a door", "make a wall" }, HandoverHost.Find(claude).Turns.Select(t => t.Asked));
+            StringAssert.Contains("make a wall", _record.Message.Text);
+        }
+
+        /// <summary>Signing out while the AI replies empties the list without an end of the reply, and so does a helper that died during a recompile.</summary>
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AReplyThatRanWhenItsChatEnded_WasCutOff(bool recompiled)
+        {
+            Snapshot("claude");
+            _now = _now.AddMinutes(1);
+            Item(User("i1", "make a door"));
+            string before = Chat.Id;
+            if (recompiled)
+            {
+                HandoverHost.Forget();   // what a recompile does to every static
+                Start("claude");
+                Snapshot("claude");
+            }
+            else _model.Apply("{\"t\":\"clear\",\"why\":\"account\"}");
+            StringAssert.DoesNotContain("still working on it", _record.Message.Text);
+            StringAssert.Contains("the answer was cut off (the chat was closed)", _record.Message.Text);
+            HandoverHost.Forget();
+            Assert.AreEqual(TurnEnd.CutOff, HandoverHost.Find(before).Turns.Single().End, "also on the disk");
+        }
+
+        /// <summary>A second Agen-Link window opens and takes the chat over. The first one stays open with what it showed.</summary>
+        /// <param name="test">Gets the first window's record.</param>
+        private void InASecondWindow(Action<ChatRecord> test)
+        {
+            ChatRecord first = _record;
+            Action changed = _changed;
+            _changed = null;
+            try
+            {
+                Start("claude");
+                test(first);
+            }
+            finally { HandoverHost.Changed -= changed; }
+        }
+
+        [Test]
+        public void ASecondWindowThatTakesTheChatOver_RecordsTheReplyAsItEnded()
+        {
+            Snapshot("claude");
+            _now = _now.AddMinutes(1);
+            Item(User("i1", "make a door"));
+            Item("{'id':'i2','kind':'text','text':'I begin.'}");
+            InASecondWindow(first =>
+            {
+                _model.Apply(("{'t':'snapshot','session':{'phase':'working','cli':'claude'},'items':[" + User("i1", "make a door") + ",{'id':'i2','kind':'text','text':'I begin.'}]}").Replace('\'', '"'));
+                first.Disconnected(true);
+                Item("{'id':'i3','kind':'text','text':'The door is ready.'}");
+                Item(End("i4", "i1"));
+                Assert.AreEqual("Answered: The door is ready.", Chat.Turns.Single().End + ": " + Chat.Turns.Single().Said);
+            });
+        }
+
+        /// <summary>In the first window the user picks an AI, after the second went on with another one or with the same.</summary>
+        [TestCase("codex")]
+        [TestCase("claude")]
+        public void AWindowThatLostTheChat_ChangesNoRecord(string ai)
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            string claude = Chat.Id;
+            InASecondWindow(first =>
+            {
+                Snapshot("claude", User("i1", "make a door"), End("i2", "i1"));
+                first.Disconnected(true);
+                if (ai != "claude") { Switch(ai); Say("i1", "make a floor", "i2"); }
+                Say("i3", "make a wall", "i4");
+                string kept = SessionState.GetString("AgenLink.Chat.Kept.claude", "");
+                first.Leave();
+                Assert.AreEqual(2, Chat.Turns.Count);
+                Assert.AreEqual("make a wall", Chat.Turns.Last().Asked);
+                Assert.AreEqual(kept, SessionState.GetString("AgenLink.Chat.Kept.claude", ""), "Claude's chat as the second window kept it");
+                Assert.AreEqual("make a door", HandoverHost.Find(claude).Turns.First().Asked);
+            });
+        }
+
+        /// <summary>
+        /// Messages keep their order when the PC's clock is put back, so their times are later than the clock. Once everything is deleted no
+        /// time is left to compare with, and what was said before must still stay out of the record.
+        /// </summary>
+        [TestCase("off and on")]
+        [TestCase("delete, recompile")]
+        [TestCase("delete, recompile, go back")]
+        public void DeletedMessages_AreNotRecordedAgain_AlsoWhenTheClockWasPutBack(string how)
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            _now = _now.AddHours(-1);
+            Say("i3", "make a wall", "i4");
+            string[] onScreen = { User("i1", "make a door"), End("i2", "i1"), User("i3", "make a wall"), End("i4", "i3") };
+            if (how == "off and on")
+            {
+                HandoverHost.On = false;
+                HandoverHost.On = true;
+            }
+            else
+            {
+                string ai = how.EndsWith("back") ? "codex" : "claude";
+                if (ai == "codex") Switch(ai);
+                HandoverHost.DeleteRecord();
+                HandoverHost.Forget();   // what a recompile does to every static
+                Start(ai);
+                Snapshot(ai, ai == "codex" ? new string[0] : onScreen);
+                if (ai == "codex") Assert.IsNotNull(Switch("claude"));
+            }
+            Say("i5", "make a floor", "i6");
+            CollectionAssert.AreEqual(new[] { "make a floor" }, Chat.Turns.Select(t => t.Asked));
+            Switch("codex");
+            StringAssert.DoesNotContain("make a wall", _record.Message.Text);
+            StringAssert.Contains("make a floor", _record.Message.Text);
+        }
+
+        /// <summary>It was on its way while scripts recompiled, so it is new although the record began after it was sent.</summary>
+        [Test]
+        public void AMessageThatArrivesAfterDeletingAndARecompile_IsRecorded()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            HandoverHost.DeleteRecord();
+            HandoverHost.Forget();   // what a recompile does to every static
+            Start("claude");
+            Snapshot("claude", User("i1", "make a door"), End("i2", "i1"), User("i3", "make a wall"), End("i4", "i3"));
+            CollectionAssert.AreEqual(new[] { "make a wall" }, Chat.Turns.Select(t => t.Asked));
+        }
+
+        // ---- undo ----
+
+        private Action _undoChanged;
+
+        [SetUp]
+        public void KeepUndo() => _undoChanged = ChatUndo.Changed;
+
+        [TearDown]
+        public void PutUndoBack()
+        {
+            ChatUndo.Changed = _undoChanged;
+            ChatUndo.Clear();
+        }
+
+        /// <summary>Claude makes a door, and the user clicks "Undo scene changes". Wired as the Chat's view does it.</summary>
+        private void MakeADoor_AndUndoIt()
+        {
+            ChatUndo.Changed = () => _record.UndoChanged();
+            _model.Reset = () => { ChatView.KeepOrClearUndo(_model); _record.Opened(); };
+            Snapshot("claude");
+            _now = _now.AddMinutes(1);
+            Item(User("i1", "make a door"));
+            ChatUndo.Begin("i1");
+            ChatUndo.OnCommand("create_gameobject", "");
+            Undo.RegisterCreatedObjectUndo(new UnityEngine.GameObject("ChatRecordDoor"), "door");
+            Item("{'id':'i2','kind':'changes','turn':'i1','objects':[{'verb':'Added','name':'ChatRecordDoor'}],'files':[]}");
+            ChatUndo.End();
+            Item(End("i3", "i1"));
+            ChatUndo.Run();
+            Assert.IsTrue(ChatUndo.WasUndone("i1") && Chat.Turns.Single().Undone);
+        }
+
+        /// <summary>The AI's own chat says nothing about the undo, and the handover tells it only what others did.</summary>
+        [Test]
+        public void GoingBack_TellsTheAiThatItsChangesWereUndone_AndTheCardStillSaysSo()
+        {
+            MakeADoor_AndUndoIt();
+            Switch("codex");
+            Assert.AreEqual("", ChatUndo.TakeNews(), "that was not ChatGPT's reply");
+            Assert.IsFalse(ChatUndo.WasUndone("i1"));
+            Say("i1", "hello", "i2");
+            Switch("claude");
+            Assert.IsTrue(ChatUndo.WasUndone("i1"));
+            StringAssert.Contains("reverted", ChatUndo.TakeNews());
+
+            Say("i4", "make a wall", "i5");   // Claude was told with this one
+            Switch("codex");
+            Switch("claude");
+            Assert.IsTrue(ChatUndo.WasUndone("i1"));
+            Assert.AreEqual("", ChatUndo.TakeNews(), "not twice");
         }
 
         // ---- the switch and the menu ----

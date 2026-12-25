@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -55,6 +56,11 @@ namespace AgenLink.Chat
         public static void End() { Recording = false; Changed?.Invoke(); }
 
         public static void Clear() { Turn = ""; Recording = false; Edited = false; Blocked = ""; Undone = ""; Untold = false; }
+
+        /// <summary>A chat from before is on screen again.</summary>
+        /// <param name="undone">Its replies that were undone.</param>
+        /// <param name="untold">Nothing was said in it since the last of them.</param>
+        internal static void Restore(IEnumerable<string> undone, bool untold) { Undone = string.Join(",", undone); Untold = untold; }
 
         /// <summary>Every tool call passes through here just before it runs.</summary>
         public static void OnCommand(string command, string action)

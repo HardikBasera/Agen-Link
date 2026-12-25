@@ -253,7 +253,7 @@ namespace AgenLink.Chat
         {
             _model.Phase = "offline";
             _model.Error = error;
-            _record.Save();   // a reply that was running is over
+            _record.Disconnected(ChatHostLauncher.Alive());
             Refresh();
         }
 

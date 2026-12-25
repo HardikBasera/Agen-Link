@@ -412,3 +412,38 @@ test('Antigravity does not take an odd path for its own settings folder', () => 
   assert.equal(inside(home, path.join(home, 'x.md')), true);
   assert.equal(inside(home, ' ' + path.join(home, 'x.md')), false);
 });
+
+test('a title names what is asked for, because the next assistant is told only the titles of what was refused', () => {
+  const patch = (kind, ...names) => ask('Patch', { changes: names.map((n) => ({ path: 'Assets/' + n, kind, diff: '' })) }).title;
+  const remove = (...targets) => ask(mcp('agen_delete_gameobjects'), { targets }).title;
+  const run = (description) => { const d = ask('Bash', { command: 'git clean', description }); return [d.title, d.detail]; };
+  const cards = [
+    [patch('delete', 'A.cs', 'B.cs', 'C.cs', 'D.cs', 'E.cs'), 'Delete A.cs, B.cs, C.cs and 2 more?'],
+    [patch('add', 'A.cs', 'B.cs'), 'Create A.cs and B.cs?'],
+    [patch('update', 'A.cs', 'B.cs', 'C.cs'), 'Change A.cs, B.cs and C.cs?'],
+    [ask('Patch', { changes: [{ path: 'Assets/A.cs', kind: 'delete' }, { path: 'Assets/B.cs', kind: 'add' }] }).title, 'Change A.cs and B.cs?'],
+    [remove('Farm/Fence/Post'), 'Delete Post?'],
+    [remove('Farm/Post', 'Gate\nand   more', 'x'.repeat(90)), `Delete Post, Gate and more and ${'x'.repeat(40)}?`],
+    // The number of an object says nothing to anybody.
+    [remove('-1234'), 'Delete an object?'],
+    [remove('-1234', '77'), 'Delete 2 objects?'],
+    [remove('-1234', 'Gate', '77'), 'Delete Gate and 2 more?'],
+    [remove(), 'Delete 0 objects?'],
+    [run('Delete the old\nenemy scripts. '), ['Run a command: Delete the old enemy scripts?', 'wants to run a command on your computer.']],
+    [run('d'.repeat(300)), [`Run a command: ${'d'.repeat(80)}?`, `wants to run a command on your computer: ${'d'.repeat(300)}`]],
+    [run(''), ['Run a command?', 'wants to run a command on your computer.']],
+    [ask(mcp('agen_manage_scene'), { action: 'open', path: 'Assets/Scenes/Boss.unity' }).title, 'Open Boss.unity?'],
+    [ask(mcp('agen_manage_scene'), { action: 'open' }).title, 'Open another scene?'],
+    [ask(mcp('agen_execute_menu_item'), { menuPath: 'GameObject/3D Object/Cube' }).title, 'Use the menu GameObject/3D Object/Cube?'],
+    [ask(mcp('agen_execute_menu_item'), {}).title, 'Use a Unity menu?'],
+  ];
+  for (const [title, wanted] of cards) assert.deepEqual(title, wanted);
+});
+
+test('the step of a file change says what was done with the files', () => {
+  const step = (...kinds) => { const l = labels.describe('Patch', { changes: kinds.map((kind, i) => ({ path: i + '.cs', kind })) }); return [l.text(1, false), l.text(1, true)]; };
+  assert.deepEqual(step('delete', 'delete'), ['Deleting files', 'Deleted 2 files']);
+  assert.deepEqual(step('add', 'add', 'add'), ['Writing files', 'Wrote 3 files']);
+  assert.deepEqual(step('add', 'delete'), ['Changing files', 'Changed 2 files']);
+  assert.deepEqual(step('delete'), ['Deleting 0.cs', 'Deleted 0.cs']);
+});

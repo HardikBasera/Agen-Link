@@ -199,13 +199,14 @@ namespace AgenLink.Handover
                 ReadTerminals();
                 HandoverPlan plan = HandoverRules.Plan(Works(), Store().Line(), self, afterAll);
                 if (!plan.Waiting) return HandoverMessage.Nothing;
-                WorkTurn last = plan.Works[0].Turns.LastOrDefault();
+                Work lastWork;
+                WorkTurn last = HandoverText.LastAsked(plan, out lastWork);
                 var message = new HandoverMessage
                 {
                     Text = HandoverText.Build(plan, self.Ai, NameOf, Live(), Clock(), TimeZoneInfo.Local), ReadAt = NextTime(), AfterAll = afterAll,
                     // Its own earlier work is not news about another AI, unless there is nothing else.
                     From = Join(plan.Works.Where(w => w.Ai != self.Ai || plan.Works.All(x => x.Ai == self.Ai)).Select(w => NameOf(w.Ai)).Distinct().ToList()), SameAi = plan.Works.All(w => w.Ai == self.Ai),
-                    LastAi = NameOf(plan.Works[0].Ai), LastAsked = last == null ? "" : OneLine(last.Asked, 160), Notes = plan.Works.SelectMany(w => w.Notes).Distinct().ToList(),
+                    LastAi = NameOf(lastWork.Ai), LastAsked = last == null ? "" : OneLine(last.Asked, 160), Notes = plan.Works.SelectMany(w => w.Notes).Distinct().ToList(),
                 };
                 return message;
             }, HandoverMessage.Nothing);

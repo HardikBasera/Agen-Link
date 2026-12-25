@@ -151,9 +151,26 @@ public class HandoverStoreTests
             Assert.IsTrue(Store().Save(work));
             WorkTurn loaded = Store().Load().Single().Turns[0];
             Assert.LessOrEqual(loaded.Asked.Length, HandoverStore.MaxAsked);
-            Assert.AreEqual("...", loaded.Asked.Substring(shift).Replace(family, ""));
+            Assert.AreEqual(" ... ", loaded.Asked.Substring(shift).Replace(family, ""));
             Assert.AreEqual("", loaded.Said + loaded.EndNote);
         }
+    }
+
+    /// <summary>Under a long log, and at the end of a long plan, stands the question.</summary>
+    [Test]
+    public void LongWords_KeepTheirStartAndEnd()
+    {
+        Work work = Example();
+        work.Turns[0].Asked = "the log:\n" + string.Concat(Enumerable.Repeat("[14:03:35] KeyRing: key added\n", 300)) + "whats wrong with the second key??";
+        work.Turns[0].Said = "My plan:\n" + string.Concat(Enumerable.Repeat("First the trigger, then the sound.\n", 300)) + "Shall I start with the hit detection?";
+        Store().Save(work);
+        WorkTurn loaded = Store().Load().Single().Turns[0];
+        Assert.LessOrEqual(loaded.Asked.Length, HandoverStore.MaxAsked);
+        Assert.LessOrEqual(loaded.Said.Length, HandoverStore.MaxSaid);
+        StringAssert.StartsWith("the log:\n[14:03:35]", loaded.Asked);
+        StringAssert.EndsWith("key added\nwhats wrong with the second key??", loaded.Asked);
+        StringAssert.StartsWith("My plan:\nFirst", loaded.Said);
+        StringAssert.EndsWith("the sound.\nShall I start with the hit detection?", loaded.Said);
     }
 
     /// <summary>Several threads and two Editors write and read the same works: every answer is a whole work or none.</summary>

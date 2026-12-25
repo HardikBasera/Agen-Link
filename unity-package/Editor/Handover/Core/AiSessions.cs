@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using AgenLink.UserMemory;
 
@@ -40,11 +39,7 @@ namespace AgenLink.Handover
         }
 
         /// <summary>"until 15:24", or "until 27 Dec 15:24" when that is not the day of <paramref name="at"/>. The user's local time.</summary>
-        public static string Until(DateTime resets, DateTime at)
-        {
-            DateTime local = resets.ToLocalTime();
-            return "until " + local.ToString(local.Date == at.ToLocalTime().Date ? "HH:mm" : "d MMM HH:mm", CultureInfo.InvariantCulture);
-        }
+        public static string Until(DateTime resets, DateTime at) => ChatTurns.Until(resets, at, TimeZoneInfo.Local);
     }
 
     /// <summary>What the three readers share: which files, how many, and what is made of them.</summary>

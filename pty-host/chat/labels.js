@@ -82,8 +82,9 @@ function describe(tool, input) {
     case 'Edit': case 'MultiEdit': case 'NotebookEdit': return { key: 'Edit ' + file, text: fixed(`Changing ${file}`, `Changed ${file}`) };
     case 'Patch': {
       const list = input.changes || [], one = list.length === 1 ? path.win32.basename(String(list[0].path)) : '';
-      const [doing, did] = one && list[0].kind === 'add' ? ['Writing', 'Wrote'] : one && list[0].kind === 'delete' ? ['Deleting', 'Deleted'] : ['Changing', 'Changed'];
-      return { key: 'Patch ' + (one || list.length), text: fixed(`${doing} ${one || 'files'}`, `${did} ${one || list.length + ' files'}`) };
+      const all = (kind) => list.length > 0 && list.every((c) => c.kind === kind);
+      const [doing, did] = all('add') ? ['Writing', 'Wrote'] : all('delete') ? ['Deleting', 'Deleted'] : ['Changing', 'Changed'];
+      return { key: `Patch ${did} ${one || list.length}`, text: fixed(`${doing} ${one || 'files'}`, `${did} ${one || list.length + ' files'}`) };
     }
     case 'Glob': case 'Grep': case 'LS': return { key: 'search', text: fixed('Searching your project', 'Searched your project') };
     case 'Bash': case 'PowerShell': return { key: 'command', text: counted('Running', 'Ran', 'a command', 'commands') };

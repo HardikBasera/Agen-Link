@@ -52,14 +52,15 @@ public class HandoverTextTests
             "The last words of Claude, a claim that nobody checked:",
             "> Claude: I am adding a trigger to the door.",
             "That request changed: \"Door\" in the scene (changed), \"Assets/Door.cs\" (created, changed since).",
-            "Steps that failed:",
+            "Steps that failed, the last one first:",
             "> Compile: missing ;",
             "Steps of the plan that were still open:",
             "> test the door",
             "The user did not allow:",
             "> Delete OldDoor?",
-            "Earlier requests, oldest first:",
-            "> user, yesterday 18:00, to Claude: never change the walls",
+            "Earlier requests to Claude, oldest first, with answers that nobody checked:",
+            "> user, yesterday 18:00: never change the walls",
+            "> Claude: Fine.",
             "Changed by earlier requests: \"Assets/Wall.mat\" (changed yesterday 18:00).",
             "Unity now: scene \"Level1\" with unsaved changes, 1 compile error.",
             "> Assets/Door.cs(12,5): error CS1002: ; expected",
@@ -136,10 +137,131 @@ public class HandoverTextTests
         string text = Build("codex", new LiveState { Scene = much, CompileErrors = Enumerable.Range(0, 99).Select(i => i + much).ToList() }, Made("claude", Work.Chat, turns));
         Assert.LessOrEqual(text.Length, HandoverText.MaxLength);
         Assert.Greater(text.Length, 4000);
-        foreach (string part in new[] { "> user: message199 word0", "Not finished: the user stopped Claude.", "> Refused thing 0 (", "> Refused thing 3 (", "> Claude: word0", "RULE never touch", "to Claude: message0 ", " more are left out)", " more.\n" })
+        foreach (string part in new[] { "> user: message199 word0", "Not finished: the user stopped Claude.", "> Refused thing 0 (", "> Refused thing 3 (", "> Claude: word0", "RULE never touch", ": message0 ", " more are left out)", " more.\n" })
             StringAssert.Contains(part, text);
         int shown = text.Split('\n').Count(l => l.StartsWith("> user, ")), hidden = int.Parse(text.Substring(text.IndexOf("oldest first (") + 14).Split(' ')[0]);
         Assert.AreEqual(199, shown + hidden);
+    }
+
+    /// <summary>The first one is what our own button writes.</summary>
+    [TestCase("Please go on with this.", false)]
+    [TestCase("continue", false)]
+    [TestCase("thanks!! looks great", true)]
+    [TestCase("danke, sieht super aus", true)]
+    [TestCase("", true)]
+    public void AMessageThatSaysNothingAlone_BringsTheRequestBeforeIt(string asked, bool answered)
+    {
+        string order = "add a crafting system:\n" + string.Join("\n", Enumerable.Range(1, 9).Select(i => i + ". requirement " + i + " with all that belongs to it, and never touch the slots directly").ToArray());
+        string answer = "I built the list. " + string.Join(" ", Enumerable.Range(1, 90).Select(i => "part" + i).ToArray()) + " Shall I go on with the fuel?";
+        Work claude = Made("claude", Work.Chat, Turn(30, "a small island"), Turn(2, order, answer, TurnEnd.Limit)), chatGpt = Made("codex", Work.Chat, Turn(1, asked, "", answered ? TurnEnd.Answered : TurnEnd.Limit));
+        string text = Build("antigravity", null, chatGpt, claude);
+        StringAssert.Contains("The user's last request, today 13:00, to ChatGPT:\n> user: " + (asked.Length > 0 ? asked : "(no words)") + "\n", text);
+        StringAssert.Contains("\nWhat the user had asked before that, today 12:00, to Claude:\n> user: " + order.Replace("\n", "\n> ") + "\nNot finished: Claude reached its usage limit.\n> Claude: " + answer + "\n", text);
+        Assert.AreEqual(1, Times(text, "1. requirement"));
+        Assert.AreEqual(1, Times(text, "part90"));
+        StringAssert.Contains("Earlier requests to Claude, oldest first:\n> user, yesterday 08:00: a small island\n", text);
+    }
+
+    /// <summary>"Last you asked": only words that say nothing are passed over, never a short request.</summary>
+    [TestCase("Please go on with this.", "make the door open")]
+    [TestCase("thanks!! looks great", "make the door open")]
+    [TestCase("", "make the door open")]
+    [TestCase("why is it pink?", "why is it pink?")]
+    public void TheEmptyChat_ShowsTheLastRequestThatSaysSomething(string asked, string shown)
+    {
+        Work claude = Made("claude", Work.Chat, Turn(3, "build a castle with four towers and a gate"), Turn(2, "make the door open")), chatGpt = Made("codex", Work.Chat, Turn(1, asked)), work;
+        Assert.AreEqual(shown, HandoverText.LastAsked(new HandoverPlan { Works = { chatGpt, claude } }, out work).Asked);
+        Assert.AreSame(shown == asked ? chatGpt : claude, work);
+        Assert.AreEqual(asked, HandoverText.LastAsked(new HandoverPlan { Works = { chatGpt } }, out work).Asked);
+        Assert.IsNull(HandoverText.LastAsked(new HandoverPlan { Works = { Made("codex", Work.Chat) } }, out work));
+    }
+
+    [TestCase("too fast", true, true)]
+    [TestCase("add coins", false, false)]
+    [TestCase("make the bridge wider and add lamps", true, false)]
+    public void AShortRequest_StandsForItself(string asked, bool answered, bool changed)
+    {
+        WorkTurn turn = Turn(1, asked, "ok", answered ? TurnEnd.Answered : TurnEnd.Limit);
+        if (changed) turn.Changes.Add(new WorkChange { Name = "Assets/Coin.cs" });
+        StringAssert.DoesNotContain("had asked before that", Build("codex", null, Made("claude", Work.Chat, Turn(2, "make a door that opens when the player comes near"), turn)));
+    }
+
+    /// <summary>Without the answers the next AI would try the same again.</summary>
+    [Test]
+    public void TheRoomThatIsLeft_GoesToRequestsThatWereCut_ThenToAnswers()
+    {
+        string context = "Context for this project: " + string.Join(" ", Enumerable.Range(1, 100).Select(i => "rule" + i).ToArray()), many = string.Join(" ", Enumerable.Range(0, 200).Select(i => "w" + i).ToArray());
+        string[] tried = { "FixedUpdate", "MovePosition", "Continuous", "Interpolate" };
+        var turns = new List<WorkTurn> { Turn(9, context, "Understood.") };
+        turns.AddRange(tried.Select((t, i) => Turn(8 - i, "no, still falls through " + i, "I now use " + t + ". " + many)));
+        turns.Add(Turn(1, "it still falls through the elevator floor", "The player is now a child of it."));
+        string text = Build("codex", null, Made("claude", Work.Chat, turns.ToArray()));
+        StringAssert.Contains("> user, today 05:00: " + context + "\n> Claude: Understood.\n", text);
+        foreach (string t in tried) StringAssert.Contains("\n> Claude: I now use " + t + ". w0 w1", text);
+        Assert.AreEqual(1, Times(text, "The player is now a child of it."));
+        Assert.LessOrEqual(text.Length, HandoverText.MaxLength);
+    }
+
+    /// <summary>There people write what holds for the whole project. Yet what was asked just now stays too, however many chats there are.</summary>
+    [Test]
+    public void TheFirstMessageOfAChat_AndTheNewestOnes_Stay()
+    {
+        Work old = Made("claude", Work.Chat, Turn(50, "Use the new Input System and leave Assets/Plugins as it is."));
+        Work busy = Made("codex", Work.Chat, Enumerable.Range(0, 72).Select(i => Turn(40 - i * 0.5, "wall " + i + " must be higher, only a little, and don't make it wider than the door beside it")).ToArray());
+        StringAssert.Contains("to Claude: Use the new Input System", Build("antigravity", null, busy, old));
+
+        string much = string.Join(" ", Enumerable.Range(0, 100).Select(i => "always" + i + " always").ToArray());
+        Work[] chats = Enumerable.Range(0, 20).Select(i => Made("claude", Work.Terminal, Turn(100 - i, "chat " + i + " " + much))).ToArray();
+        string text = Build("codex", null, new[] { Made("claude", Work.Chat, Turn(3, "first " + much), Turn(2, "a lamp beside the gate"), Turn(1, "a second lamp on the other side")) }.Concat(chats.Reverse()).ToArray());
+        StringAssert.Contains("a lamp beside the gate", text);
+        StringAssert.Contains(": first always0", text);
+    }
+
+    [Test]
+    public void AnUnfinishedRequest_SaysSoUnderIt_AndItsOpenStepsAreTold()
+    {
+        WorkTurn inventory = Turn(3, "build an inventory with a grid", "The grid is there.", TurnEnd.Limit);
+        inventory.EndNote = "until 15:24";
+        inventory.Open.AddRange(new[] { "Drag and drop", "Save to JSON" });
+        string text = Build("antigravity", null, Made("codex", Work.Chat, Turn(4, "make a menu", "Here it is."), inventory, Turn(1, "what does 'script class cannot be found' mean?", "The names differ.")));
+        StringAssert.Contains("> user, today 10:00: make a menu\n> ChatGPT: Here it is.\n> user, today 11:00: build an inventory with a grid\nNot finished: ChatGPT reached its usage limit (until 15:24).\n> ChatGPT: The grid is there.\n", text);
+        StringAssert.Contains("Steps of the plan that were still open today 11:00, later work may have finished them:\n> Drag and drop\n> Save to JSON\n", text);
+    }
+
+    [Test]
+    public void FailedSteps_StandOnlyWhereNoAnswerCame_TheLastOneFirst()
+    {
+        WorkTurn turn = Turn(1, "why does it not work?", "x", TurnEnd.Stopped);
+        turn.Failed.AddRange(Enumerable.Range(1, 9).Select(i => "Changed Water" + i + ".cs: " + new string('e', 40)));
+        Work work = Made("claude", Work.Chat, turn);
+        StringAssert.Contains("Steps that failed, the last one first:\n> Changed Water9.cs", Build("codex", null, work));
+        StringAssert.Contains("Water1.cs", Build("codex", null, work));
+        turn.Failed.AddRange(Enumerable.Range(10, 11).Select(i => "Changed Sand" + i + ".cs: " + new string('e', 40)));
+        StringAssert.Contains("Steps that failed, the last one first:\n> Changed Sand20.cs", Build("codex", null, work));
+        StringAssert.DoesNotContain("Water1.cs", Build("codex", null, work));
+        turn.End = TurnEnd.Answered;
+        StringAssert.DoesNotContain("Water", Build("codex", null, work));
+        StringAssert.Contains("Water9.cs", Page(1, work));
+    }
+
+    [Test]
+    public void ALongDay_StillNamesWhatWasChanged_AndSaysOnceToWhom()
+    {
+        WorkTurn[] turns = Enumerable.Range(0, 80).Select(i => Turn(81 - i, "wish number " + i + ": make the castle a little nicer than it was before")).ToArray();
+        for (int i = 0; i < turns.Length; i++) turns[i].Changes.Add(new WorkChange { Name = "Assets/Castle/Part" + i + ".cs" });
+        string text = Build("codex", null, Made("claude", Work.Chat, turns));
+        StringAssert.IsMatch("\nChanged by earlier requests: \"Assets/Castle/Part78.cs\" [^\n]* and [0-9]+ more\\.\n", text);
+        StringAssert.Contains("\nEarlier requests to Claude, oldest first (", text);
+        Assert.Less(Times(text, "to Claude"), 4);
+        Assert.Greater(text.Length, 5000);
+    }
+
+    [Test]
+    public void Pages_SayOnceThatAnswersWereNotChecked()
+    {
+        string page = Page(1, Made("claude", Work.Chat, Turn(3, "a", "b"), Turn(2, "c", "d", TurnEnd.Stopped), Turn(1, "e", "f")));
+        Assert.AreEqual(1, Times(page, "not checked"));
+        StringAssert.Contains("> Claude: d\nNot finished: the user stopped Claude.\n", page);
     }
 
     [Test]

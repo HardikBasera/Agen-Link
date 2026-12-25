@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json.Linq;
@@ -285,7 +286,7 @@ namespace AgenLink.UserMemory
         /// <summary>
         /// Cleans words of an old conversation: cuts out what looks secret and keeps the rest, however much that is. Unlike
         /// <see cref="Scrub"/> it never refuses a text and looks for more (code blocks, codes without a word about them, password
-        /// words of other languages). Of a text over <see cref="MaxLength"/> the start stays: read in parts, a label could lose its value. Never throws.
+        /// words of other languages). Of a text over <see cref="MaxLength"/> the start and the last lines stay. Never throws.
         /// </summary>
         public static string CleanWords(string text)
         {
@@ -782,7 +783,8 @@ namespace AgenLink.UserMemory
 
         // ---- words of an old conversation ----------------------------------------------------------------------------
 
-        private const string CodeLeftOut = "(code left out)", LineLeftOut = "(a very long line left out)", RestLeftOut = "(the rest of a very long text left out)";
+        private const string CodeLeftOut = "(code left out)", LineLeftOut = "(a very long line left out)", RestLeftOut = "(the rest of a very long text left out)", MiddleLeftOut = "(the middle of a very long text left out)";
+        private const int EndKept = 2000;
         private const string OneWordLeftOut = "(one word left out, it could be a password)";
         private const string NotChecked = "(left out, it could not be checked for passwords)";
 
@@ -827,14 +829,28 @@ namespace AgenLink.UserMemory
             return clean.Append(text, from, text.Length - from).ToString();
         }
 
-        /// <summary>The start of a very long text, up to the end of a line: a cut inside a line could part a value from its label. A line that is too long itself goes as a whole.</summary>
+        /// <summary>
+        /// The start and the last lines of a very long text: under a long log stands the question. Whole lines, because a cut inside a line could part a value
+        /// from its label. No label reaches across a line of ordinary words, so the end begins with one; without one only the start stays, and also when the
+        /// text holds settings, which are known by their number. A line that is too long itself goes as a whole.
+        /// </summary>
         private static string Shortened(string text)
         {
             if (text.Length <= MaxLength) return text;
             string[] lines = text.Split('\n');
             for (int i = 0; i < lines.Length; i++) if (lines[i].Length > MaxLength) lines[i] = LineLeftOut;
             text = string.Join("\n", lines);
-            return text.Length <= MaxLength ? text : text.Substring(0, text.LastIndexOf('\n', MaxLength) + 1) + RestLeftOut;
+            if (text.Length <= MaxLength) return text;
+            int end = lines.Length, from = end, left = SettingsLines(text, true).Count < 3 ? EndKept : 0;
+            while (from > 0 && (left -= lines[from - 1].Length + 1) >= 0) if (IsOrdinary(lines[--from])) end = from;
+            return text.Substring(0, text.LastIndexOf('\n', MaxLength - EndKept) + 1) + (end < lines.Length ? MiddleLeftOut + "\n" + string.Join("\n", lines, end, lines.Length - end) : RestLeftOut);
+        }
+
+        /// <summary>A line with five or more words of letters. Not all of the same length: a row of codes looks like that.</summary>
+        private static bool IsOrdinary(string line)
+        {
+            List<int> words = line.Split(' ').Where(w => w.Length > 0 && w.All(char.IsLetter)).Select(w => w.Length).ToList();
+            return words.Count >= 5 && words.Distinct().Count() > 2;
         }
 
         /// <summary>A message of one word with a digit in it, as people answer when they are asked for a key. A link or a file's name is none.</summary>

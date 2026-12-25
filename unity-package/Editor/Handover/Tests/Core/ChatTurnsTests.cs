@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using AgenLink.Handover;
+using AgenLink.UserMemory;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 
@@ -32,14 +33,14 @@ public class ChatTurnsTests
         File = p => p.StartsWith("Assets/") ? new WorkChange { Name = p, FileTime = Noon, FileSize = 5 } : null,
     };
 
-    private static JObject Item(string json) => JObject.Parse(json.Replace('\'', '"'));
+    private static JObject Item(string json) => MemoryJson.ParseObject(json.Replace('\'', '"'));
 
     private static JObject[] Chat(params string[] items) => items.Select(Item).ToArray();
 
     private static readonly string[] Door =
     {
         "{'id':'i1','kind':'user','text':'make the door open','attachments':[{'name':'door.png','kind':'image','path':'x'},{'name':'Door','kind':'unity'}]}",
-        "{'id':'i2','kind':'step','status':'fail','label':'Changed Door.cs','why':'CS1002: ; expected'}",
+        "{'id':'i2','kind':'step','status':'fail','tool':'Edit','label':'Changed Door.cs','why':'CS1002: ; expected'}",
         "{'id':'i3','kind':'ask','status':'denied','title':'Delete OldDoor?','detail':'secret detail','code':'rm everything'}",
         "{'id':'i4','kind':'text','text':'Here it is:\\n```cs\\nint x;\\n```\\nIt opens now.'}",
         "{'id':'i5','kind':'changes','turn':'i1','objects':[{'id':12,'name':'#12','verb':'Changed'}],'files':[{'path':'Assets/Door.cs','verb':'Created'},{'path':'C:/Users/x/notes.txt','verb':'Changed'}]}",
@@ -117,6 +118,75 @@ public class ChatTurnsTests
         ChatTurns.Update(_work, Chat("{'id':'i1','kind':'user','text':'make a door'}",
             "{'id':'i2','kind':'question','status':'allowed','questions':[{'question':'Which colour?'},{'question':'How big?'}],'answers':{'Which colour?':'red'}}"), Facts());
         Assert.AreEqual("make a door\n(answered \"Which colour?\" with \"red\")", _work.Turns[0].Asked);
+    }
+
+    /// <summary>The next AI has to ask it again, so it must know the question.</summary>
+    [Test]
+    public void AQuestionWithoutAnAnswer_IsTold()
+    {
+        ChatTurns.Update(_work, Chat("{'id':'i1','kind':'user','text':'i want to save the game'}", "{'id':'i2','kind':'text','text':'Two things decide how I build it.'}",
+            "{'id':'i3','kind':'question','status':'denied','questions':[{'question':'When should it save?','options':[{'label':'At checkpoints'},{'label':'Every minute'}]},{'question':'How many slots?'}]}",
+            "{'id':'i4','kind':'step','status':'fail','tool':'AskUserQuestion','label':'Asked you a question','why':'closed'}", "{'id':'i5','kind':'turn','turn':'i1','status':'stopped'}"), Facts());
+        Assert.AreEqual("Two things decide how I build it.\n(asked the user, no answer yet: When should it save? At checkpoints / Every minute)\n(asked the user, no answer yet: How many slots?)", _work.Turns[0].Said);
+        Assert.IsEmpty(_work.Turns[0].Failed);
+        Assert.AreEqual("i want to save the game", _work.Turns[0].Asked);
+    }
+
+    /// <summary>What the AI had found out stands in the words before the last ones, and nobody summed it up.</summary>
+    [TestCase("'status':'error','why':'limit','message':'You have hit your limit.'", "Found it: the keys are stored by name.\nNow the console.")]
+    [TestCase("'status':'error','message':'Error. Now the console. Try again.'", "Found it: the keys are stored by name.")]
+    [TestCase("'status':'stopped'", "Found it: the keys are stored by name.\nNow the console.")]
+    [TestCase("'status':'ok'", "Now the console.")]
+    public void OnlyAnAnsweredReply_IsTheLastWordsAlone(string end, string said)
+    {
+        ChatTurns.Update(_work, Chat("{'id':'i1','kind':'user','text':'go'}", "{'id':'i2','kind':'text','text':'Found it: the keys are stored by name.'}", "{'id':'i3','kind':'step','status':'ok','tool':'Edit','label':'Changed KeyRing.cs'}",
+            "{'id':'i4','kind':'text','text':'  '}", "{'id':'i5','kind':'text','text':'Now the console.'}", "{'id':'i6','kind':'turn','turn':'i1'," + end + "}"), Facts());
+        Assert.AreEqual(said, _work.Turns[0].Said);
+    }
+
+    /// <summary>The first line that a command printed can be anything, also a line of a private file.</summary>
+    [Test]
+    public void FailedSteps_OnlyWithAReason_AndNeverWhatACommandPrinted()
+    {
+        ChatTurns.Update(_work, Chat("{'id':'i1','kind':'user','text':'go'}",
+            "{'id':'i2','kind':'step','status':'fail','tool':'Bash','label':'Ran a command','why':'Invoice 114, 14,200 EUR'}", "{'id':'i3','kind':'step','status':'fail','tool':'PowerShell','label':'Ran a command','why':'Invoice 115'}",
+            "{'id':'i4','kind':'step','status':'fail','tool':'Patch','label':'Changed 4 files'}", "{'id':'i5','kind':'step','status':'fail','tool':'Edit','label':'Changed Lever.cs','why':'String to replace not found'}",
+            "{'id':'i6','kind':'turn','turn':'i1','status':'stopped'}"), Facts());
+        Assert.AreEqual("Changed Lever.cs: String to replace not found", string.Join("|", _work.Turns[0].Failed));
+    }
+
+    [Test]
+    public void OfManyFailuresAndRefusals_TheNewestStay_OfAPlanTheNextSteps()
+    {
+        var items = new List<string> { "{'id':'i1','kind':'user','text':'go'}" };
+        for (int i = 0; i < 30; i++)
+        {
+            items.Add("{'id':'s" + i + "','kind':'step','status':'fail','tool':'Edit','label':'Changed A.cs','why':'number " + i + "'}");
+            items.Add("{'id':'a" + i + "','kind':'ask','status':'denied','title':'Delete Cube" + i + "?'}");
+        }
+        items.Add("{'id':'t','kind':'turn','turn':'i1','status':'stopped','open':[" + string.Join(",", Enumerable.Range(0, 30).Select(i => "'step " + i + "'")) + "]}");
+        ChatTurns.Update(_work, Chat(items.ToArray()), Facts());
+        WorkTurn t = _work.Turns.Single();
+        Assert.AreEqual("20 Changed A.cs: number 10 Changed A.cs: number 29", t.Failed.Count + " " + t.Failed[0] + " " + t.Failed[19]);
+        Assert.AreEqual("20 Delete Cube10 Delete Cube29", t.Refused.Count + " " + t.Refused[0] + " " + t.Refused[19]);
+        Assert.AreEqual("20 step 0 step 19", t.Open.Count + " " + t.Open[0] + " " + t.Open[19]);
+    }
+
+    /// <summary>"The user did not allow: Run a command" would read as if all commands were forbidden, and a no that became a yes is none.</summary>
+    [Test]
+    public void ARefusal_NamesWhatItWas_AndEndsWhenTheUserAllowsIt()
+    {
+        var items = new List<string>
+        {
+            "{'id':'i1','kind':'user','text':'go'}", "{'id':'i2','kind':'ask','status':'denied','title':'Change Player.cs?'}", "{'id':'i3','kind':'ask','status':'denied','title':'Run a command?'}",
+            "{'id':'i4','kind':'ask','status':'denied','title':'Run a command: Delete the old scripts?'}", "{'id':'i5','kind':'ask','status':'denied','title':'Delete Wall?'}", "{'id':'i6','kind':'turn','turn':'i1','status':'ok'}",
+        };
+        ChatTurns.Update(_work, Chat(items.ToArray()), Facts());
+        Assert.AreEqual("Change Player.cs|Run a command: Delete the old scripts|Delete Wall", string.Join("|", _work.Turns[0].Refused));
+        items.AddRange(new[] { "{'id':'i7','kind':'user','text':'its ok, do it'}", "{'id':'i8','kind':'ask','status':'allowed','title':'Change Player.cs?'}", "{'id':'i9','kind':'ask','status':'denied','title':'Delete Gate?'}",
+            "{'id':'j1','kind':'ask','status':'allowed','title':'Delete Gate?'}", "{'id':'j2','kind':'ask','status':'allowed','title':'Delete Tree?'}", "{'id':'j3','kind':'ask','status':'denied','title':'Delete Tree?'}", "{'id':'j4','kind':'turn','turn':'i7','status':'ok'}" });
+        ChatTurns.Update(_work, Chat(items.ToArray()), Facts());
+        Assert.AreEqual("Run a command: Delete the old scripts|Delete Wall / Delete Tree", string.Join("|", _work.Turns[0].Refused) + " / " + string.Join("|", _work.Turns[1].Refused));
     }
 
     [Test]

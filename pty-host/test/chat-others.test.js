@@ -56,7 +56,7 @@ for (const cli of Object.keys(CLIS)) {
     const c = await chat(cli);
     c.say('cube then delete'); await c.phase('waiting');
     assert.equal(c.find('ask').length, 1);
-    assert.equal(c.find('ask')[0].title, 'Delete an object?');
+    assert.equal(c.find('ask')[0].title, 'Delete Cube?');
     c.answer(true); await c.ended();
     assert.deepEqual(c.find('step').map((x) => [x.status, x.label]), [['ok', 'Created an object'], ['ok', 'Deleted objects']]);
     assert.equal(c.find('changes')[0].objects[0].name, 'Cube');

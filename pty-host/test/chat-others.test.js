@@ -420,6 +420,17 @@ test('antigravity: its own errors come as a finished reply; they are shown as th
   c.say('careful'); await c.ended(5);
   assert.deepEqual([c.find('text').pop().text, end()[0]], ['\n⚠ This deletes the door.\n', 'ok'], 'a line that only looks like it is a reply');
 });
+test('antigravity: a command that it carries out itself goes alone, and what is hidden goes with the next message', async () => {
+  const c = await chat('antigravity'), handover = { from: 'Claude', text: HAND };
+  const send = async (text, more) => { const n = c.find('turn').length + 1; c.s.handle({ t: 'send', text, ...more }); await c.ended(n); return c.state().turn.prompt.map((p) => p.text || p.resource.text); };
+  assert.deepEqual(await send('/usage', { handover, news: 'Undone.' }), ['/usage']); // with anything beside it, it would be a question to the model
+  assert.equal(c.find('handover').length, 0, 'so Unity gives it again');
+  assert.deepEqual(await send(' /compact\n', { handover }), [' /compact\n']);
+  assert.deepEqual(await send('/plan a door', { handover, news: 'Undone again.' }), ['/plan a door', '[From Agen-Link] Undone.\nUndone again.\n\n' + HAND], 'this one is work for the model');
+  assert.deepEqual(await send('hi'), ['hi'], 'once'); assert.equal(c.find('handover').length, 1);
+  await send('/usage', { news: 'Undone.' }); c.s.handle({ t: 'newChat' }); await c.until(() => c.s.items.length === 0 && c.s.session.phase === 'ready', 'fresh chat');
+  assert.deepEqual(await send('hi'), ['hi'], 'it was about the old chat');
+});
 test('antigravity: a conversation that could not be opened at once is tried again', async () => {
   const c = await chat('antigravity', { state: { busyOnce: true } });
   c.s.kill(); await gone(c.state().pid);

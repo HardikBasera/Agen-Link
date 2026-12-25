@@ -131,6 +131,7 @@ class AntigravitySession extends RpcSession {
   // ---- talking ----
   /** A document in the message. agy keeps it in the user's message, so the mark at its end is what a reader cuts it out by. */
   async tell(content, text) {
+    if (/^\s*\/(usage|compact)\s*$/i.test(content.find((c) => c.type === 'text').text)) return ''; // agy carries these out itself, if nothing else is in the message
     if (!this.embeds) return this.behind(content, text);
     content.push({ type: 'told', text: text.endsWith('\n' + END) ? text : `${text}\n${END}` });
     return 'resource';

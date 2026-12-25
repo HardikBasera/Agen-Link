@@ -401,18 +401,20 @@ class ChatSession {
     const turn = (this.turn = { user: user.id, at: Date.now(), changes: { objects: [], files: [] }, open: [] });
     this.set({ phase: 'working', error: '', title: this.session.title || (c.text || (c.attachments[0] || {}).name || 'New chat').slice(0, 80) });
     // What the user did not write: the last changes were undone, or what was done with another AI (Unity builds and cleans that text).
-    const hand = c.handover && String(c.handover.text || '').trim() ? c.handover : null;
-    const hidden = [c.news && `[From Agen-Link] ${c.news}`, hand && hand.text].filter(Boolean).join('\n\n');
+    const hand = c.handover && String(c.handover.text || '').trim() ? c.handover : null, news = [this.news, c.news].filter(Boolean).join('\n');
+    const hidden = [news && `[From Agen-Link] ${news}`, hand && hand.text].filter(Boolean).join('\n\n');
+    this.news = '';
     if (hidden) {
       const way = await this.tell(content, hidden);
       if (this.turn !== turn) return undefined; // stopped meanwhile, or the program is gone
-      if (hand) this.put({ kind: 'handover', from: String(hand.from || ''), text: hand.text, way }); // what Unity goes by: the AI has it
+      if (!way) this.news = news; // goes with the next message; the summary Unity gives again by itself
+      else if (hand) this.put({ kind: 'handover', from: String(hand.from || ''), text: hand.text, way }); // what Unity goes by: the AI has it
     }
     return this.deliver(content);
   }
   /**
    * Gives the AI a text that is not the user's words, without breaking their @file and /command. Claude keeps such a message for its
-   * next request and does not answer it. @returns how it went, for the item Unity keeps
+   * next request and does not answer it. @returns how it went, for the item Unity keeps; empty when it can't go with this message
    */
   async tell(content, text) {
     if (number(this.version) < number(HOLDS)) return this.behind(content, text);
@@ -451,7 +453,7 @@ class ChatSession {
   }
   refusePaused() { this.set({ error: `${this.ai} is paused for an update. Try again when it's back.` }); }
   /** @param why 'new' for New chat, 'account' when the account changes: Unity keeps the two apart */
-  clear(why = 'new') { clearTimeout(this.stopTimer); this.kill(); this.resetRun(); this.items = []; this.unseen = false; this.allowed.clear(); this.sid = null; this.session.title = ''; this.out({ t: 'clear', why }); }
+  clear(why = 'new') { clearTimeout(this.stopTimer); this.kill(); this.resetRun(); this.items = []; this.unseen = false; this.news = ''; this.allowed.clear(); this.sid = null; this.session.title = ''; this.out({ t: 'clear', why }); }
   fresh(why) { this.clear(why); return this.start(); }
   signIn(c) {
     if (this.turn || this.session.phase === 'starting') return; // the menu is off then too

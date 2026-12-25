@@ -45,7 +45,7 @@ namespace AgenLink.Chat
             _unity = Text("", "hint conn");
             _account = Button("person", null, "btn icon-only", null, "Account");
             _account.clicked += () => Open(_account, true, m => ChatMenus.FillAccount(m, _model, Send, Close));
-            Add(_head = Box("head", _title, _newer = Text("", "hint conn"), _unity, _account, Button("pen", "New chat", "btn", () => Send(new JObject { ["t"] = "newChat" }), HandoverSays.NewChat)));
+            Add(_head = Box("head", _title, _newer = Text("", "hint conn"), _unity, _account, Button("pen", "New chat", "btn", () => { _record.NewChat(); Send(new JObject { ["t"] = "newChat" }); }, HandoverSays.NewChat)));
             Add(_setup = Box("setup"));
             Add(_needs = new SetupView(null));
             Add(_thread = new ChatThread(_model, Send, text => _composer.SetDraft(text), () => _record.Message, SwitchAi));

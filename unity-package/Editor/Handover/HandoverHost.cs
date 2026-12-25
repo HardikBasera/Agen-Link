@@ -69,6 +69,7 @@ namespace AgenLink.Handover
             set
             {
                 Try(() => { if (Usable()) HandoverStore.SetOff(Root(), !value); return true; }, false);
+                if (!value) ChatRecord.ForgetWords(true);
                 Forget();
                 Raise();
             }
@@ -81,12 +82,14 @@ namespace AgenLink.Handover
         public static void DeleteRecord()
         {
             Try(() => { Store()?.DeleteProject(); return true; }, false);
+            ChatRecord.ForgetWords(false);
             DateTime now = NextTime();
             // All of them, also the ones that are not kept on: a chat of another AI that comes back later must not bring its words back.
             foreach (Work work in Works())
             {
                 work.Turns.Clear();
-                work.Given = "";
+                work.Notes.Clear();
+                work.Given = work.Scene = "";
                 work.LeftOutFrom = work.LeftOutTo = default;
                 work.Started = now;   // what was said in it before is not recorded again
             }
@@ -154,16 +157,21 @@ namespace AgenLink.Handover
             Try(() =>
             {
                 if (!On) return false;
-                foreach (string id in UserMemoryHost.RecalledIds)
-                    if (!work.Notes.Contains(id)) work.Notes.Add(id);
+                // Only next to words that may hold those of a note. A Terminal's words are not in the work.
+                if (work.View == Work.Terminal || work.Turns.Count > 0 || work.Given.Length > 0)
+                    foreach (string id in UserMemoryHost.RecalledIds)
+                        if (!work.Notes.Contains(id)) work.Notes.Add(id);
                 if (work.View == Work.Chat && Empty(work)) return false;
                 // A Terminal's words stay where the AI's own program keeps them.
                 return Store().Save(work.View == Work.Terminal ? work.With(new List<WorkTurn>()) : work);
             }, false);
         }
 
-        /// <summary>New chat: no AI is told what was done before.</summary>
-        public static void DrawLine() => Try(() => On && Store().DrawLine(NextTime()), false);
+        /// <summary>New chat: no AI is told what was done before. When the line cannot be written, on a full disk, the record goes instead.</summary>
+        public static void DrawLine()
+        {
+            if (On && !Try(() => Store().DrawLine(NextTime()), false)) DeleteRecord();
+        }
 
         /// <summary>The terminal host keeps this file's time current while the Terminal runs. Empty while nothing is kept.</summary>
         public static string LiveFile(Work work) => Try(() => On ? Store().LiveFile(work.Id) : "", "");
@@ -196,12 +204,15 @@ namespace AgenLink.Handover
         public static void Given(Work self, HandoverMessage message)
         {
             HandoverRules.Accept(self, message.ReadAt, message.AfterAll);
-            self.Given = message.Text;
-            // The commit guard must know the private notes whose words may be in the text, also after Unity was closed in between.
-            Try(() => { UserMemoryHost.AddRecalledIds(message.Notes); return true; }, false);
+            // Deleted or switched off while the text was on its way: it was told, but none of it is kept again.
+            self.Given = On && message.ReadAt > self.Started ? message.Text : "";
+            Guard(message);
             Save(self);
             Raise();
         }
+
+        /// <summary>The commit guard must know the private notes whose words may be in a text that an AI gets, also after Unity was closed in between.</summary>
+        public static void Guard(HandoverMessage message) => Try(() => { UserMemoryHost.AddRecalledIds(message.Notes); return true; }, false);
 
         /// <summary>"Start without it", "Leave it out".</summary>
         public static void LeaveOut(Work self, HandoverMessage message)
@@ -303,7 +314,7 @@ namespace AgenLink.Handover
             return new LiveState
             {
                 Scene = scene.name ?? "", SceneUnsaved = scene.isDirty, Playing = EditorApplication.isPlaying, Compiling = EditorApplication.isCompiling,
-                CompileErrors = CompileWatcher.Snapshot().Where(m => m.Type == "Error").Select(m => SecretScrubber.CleanWords(OneLine(m.Message, 300))).ToList(),
+                CompileErrors = CompileWatcher.Snapshot().Where(m => m.Type == "Error").Select(m => OneLine(SecretScrubber.CleanWords(m.Message), 300)).ToList(),
                 Since = (work, change) => change.InScene ? (!known || change.Verb == "deleted" || work.Scene != scene.name || (names ?? (names = NamesIn(scene))).Contains(change.Name) ? "" : "not in the open scene now") : FileSince(change),
             };
         }

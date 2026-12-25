@@ -125,6 +125,22 @@ test('the memory step says what was asked for: saving, removing or rating a note
   assert.notEqual(key('save'), key('forget'), 'saving and removing never merge into one line');
 });
 
+test('a long reason of a failed step is cut between two words', () => {
+  const { ChatSession } = require('../chat/session');
+  const why = (text) => {
+    const items = [];
+    const chat = new ChatSession({ cwd }, (e) => { if (e.t === 'item' && !items.includes(e.item)) items.push(e.item); });
+    chat.onAssistant([{ type: 'tool_use', id: 't', name: 'Bash', input: { command: 'x' } }]);
+    chat.onResults([{ type: 'tool_result', tool_use_id: 't', is_error: true, content: text }]);
+    return items.find((x) => x.kind === 'step').why;
+  };
+  const start = 'It failed: ' + 'no '.repeat(60); // 191 characters
+  assert.equal(why(start + 'abcdefghijklmnop'), start.trim(), 'half a word is left out');
+  assert.equal(why(start + 'abcdefghi and more'), start + 'abcdefghi', 'a word that just fits stays');
+  assert.equal(why('x'.repeat(300)), undefined);
+  assert.equal(why('x'.repeat(200)), 'x'.repeat(200));
+});
+
 test('a memory step that did not work is shown as failed, never as saved', () => {
   const { ChatSession } = require('../chat/session');
   const steps = (results) => {

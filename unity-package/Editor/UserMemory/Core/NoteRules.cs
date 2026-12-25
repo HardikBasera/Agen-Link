@@ -138,60 +138,66 @@ namespace AgenLink.UserMemory
         }
 
         /// <summary>
-        /// Drops what must never be stored and makes line breaks and tabs simple: every kind of line break becomes
-        /// '\n', a tab becomes a space. Halves of a character pair that lost their partner are dropped.
+        /// Drops what nobody can see and makes line breaks and tabs simple: every kind of line break becomes '\n', a tab
+        /// becomes a space.
         /// </summary>
-        private static string Strip(string s)
+        internal static string Strip(string s, bool joiners = false)
         {
+            s = WithoutHidden(s, joiners);
             var sb = new StringBuilder(s.Length);
-            int sign = -1;   // where in "s" the last kept character starts, when a mark may follow it
             for (int i = 0; i < s.Length; i++)
             {
                 char c = s[i];
-                int kept = sb.Length;
-                if (char.IsHighSurrogate(c))
-                {
-                    if (i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]))
-                    {
-                        int code = char.ConvertToUtf32(c, s[i + 1]);
-                        // U+E0000..U+E0FFF are "tag" characters and marks that show nothing: able to hide a whole
-                        // message. The two short runs are layout marks of shorthand and of music, also never shown.
-                        bool hidden = (code >= 0xE0000 && code <= 0xE0FFF) || (code >= 0x1BCA0 && code <= 0x1BCA3) || (code >= 0x1D173 && code <= 0x1D17A);
-                        if (!hidden)
-                        {
-                            sb.Append(c).Append(s[i + 1]);
-                            sign = i;
-                        }
-                        i++;
-                    }
-                    continue;
-                }
-                if (char.IsLowSurrogate(c)) continue;
+                if (c == '\r' && i + 1 < s.Length && s[i + 1] == '\n') continue;
+                bool lineBreak = c == '\r' || c == '\u000B' || c == '\u000C' || c == '\u0085' || c == '\u2028' || c == '\u2029';
+                sb.Append(lineBreak ? '\n' : c == '\t' ? ' ' : c);
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// The text without what nobody can see: it could split a password or a mark of ours in two, or carry a hidden
+        /// message. Halves of a character pair that lost their partner go too. A Korean filler becomes a space: taken out,
+        /// it would glue two words together that are seen apart. The mark that makes a sign an emoji stays, one, right after a sign.
+        /// </summary>
+        /// <param name="joiners">Words of a chat, not a note: a joiner stays too, one, between two emoji or two letters that it joins.</param>
+        internal static string WithoutHidden(string s, bool joiners)
+        {
+            int i = 0;
+            while (i < s.Length && ((s[i] >= ' ' && s[i] < '\u007F') || s[i] == '\n')) i++;
+            if (i == s.Length) return s;   // plain text, as nearly always
+            var sb = new StringBuilder(s, 0, i, s.Length);
+            int sign = -1;        // where in "s" the last kept character starts, when a mark may follow it
+            char joiner = '\0';   // stays when the next kept character is one that it joins
+            for (; i < s.Length; i++)
+            {
+                char c = s[i];
+                bool pair = char.IsHighSurrogate(c) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]);
+                if (char.IsSurrogate(c) && !pair) continue;
                 if (c == '\uFE0F')
                 {
-                    // The mark that makes a sign an emoji: one may stay, right after a sign. Anywhere else it shows nothing.
-                    if (sign >= 0 && IsSign(CharUnicodeInfo.GetUnicodeCategory(s, sign))) sb.Append(c);
+                    // Never behind '+' or '=': they stand inside keys.
+                    if (sign >= 0 && s[sign] > '\u007F' && IsSign(CharUnicodeInfo.GetUnicodeCategory(s, sign))) sb.Append(c);
                     sign = -1;
                     continue;
                 }
-                if (c == '\r')
+                if (joiners && (c == '\u200C' || c == '\u200D'))
                 {
-                    if (i + 1 < s.Length && s[i + 1] == '\n') i++;
-                    sb.Append('\n');
+                    if (joiner == '\0' && sb.Length > 0 && IsJoined(sb[sb.Length - 1])) joiner = c;
+                    sign = -1;
+                    continue;
                 }
-                else if (c == '\n' || c == '\u000B' || c == '\u000C' || c == '\u0085' || c == '\u2028' || c == '\u2029')
+                if (IsFiller(c)) c = ' ';
+                else if (ShowsNothing(pair ? char.ConvertToUtf32(c, s[i + 1]) : c))
                 {
-                    sb.Append('\n');
+                    if (pair) i++;
+                    continue;
                 }
-                else if (c == '\t' || IsFiller(c))
-                {
-                    sb.Append(' ');   // taken out, a filler would glue two words together that are seen apart
-                }
-                else if (!IsRemoved(c))
-                {
-                    sb.Append(c);
-                }
-                if (sb.Length > kept) sign = i;
+                if (joiner != '\0' && IsJoined(c)) sb.Append(joiner);
+                joiner = '\0';
+                sign = i;
+                sb.Append(c);
+                if (pair) sb.Append(s[++i]);
             }
             return sb.ToString();
         }
@@ -201,24 +207,30 @@ namespace AgenLink.UserMemory
             return category == UnicodeCategory.OtherSymbol || category == UnicodeCategory.MathSymbol;
         }
 
-        /// <summary>The Korean fillers: letters that are drawn as an empty place.</summary>
-        private static bool IsFiller(char c)
+        /// <summary>Emoji, signs and the mark behind them, and letters from Arabic to Sinhala, of Burmese, Khmer and Mongolian. No other script needs a joiner.</summary>
+        private static bool IsJoined(char c)
         {
-            return c == 0x115F || c == 0x1160 || c == 0x3164 || c == 0xFFA0;
+            return char.IsSurrogate(c) || c == 0xFE0F || (c >= 0x2190 && c <= 0x2BFF) || (c >= 0x0600 && c <= 0x0DFF) || (c >= 0x1000 && c <= 0x109F) || (c >= 0x1780 && c <= 0x18AF);
         }
 
-        private static bool IsRemoved(char c)
+        /// <summary>The Korean fillers: letters that are drawn as an empty place.</summary>
+        private static bool IsFiller(int code)
         {
-            if (c == 0x034F) return true;                                                                    // joiner
-            if (c == 0x17B4 || c == 0x17B5 || (c >= 0x180B && c <= 0x180F)) return true;                   // Khmer and Mongolian marks that show nothing
-            if ((c >= 0xFE00 && c <= 0xFE0F) || (c >= 0xFFF9 && c <= 0xFFFB)) return true;                 // variation selectors, annotation marks
-            if (c < 0x20 || (c >= 0x7F && c <= 0x9F)) return true;   // control characters: C0, DEL, C1
-            if (c == 0x00AD || c == 0xFEFF) return true;             // soft hyphen, zero width no-break space
-            if (c >= 0x200B && c <= 0x200F) return true;             // zero width characters, left-to-right and right-to-left marks
-            if (c >= 0x202A && c <= 0x202E) return true;             // direction embedding and override
-            if (c >= 0x2060 && c <= 0x206F) return true;             // word joiner, invisible operators, direction isolates
-            if (c == 0x061C || c == 0x180E) return true;             // two more invisible marks of the same kind
-            return false;
+            return code == 0x115F || code == 0x1160 || code == 0x3164 || code == 0xFFA0;
+        }
+
+        /// <summary>The one list of characters that show nothing. Accents and vowel signs do show, so they are not in it.</summary>
+        private static bool ShowsNothing(int code)
+        {
+            if (code < 0x20) return code < 0x09 || code > 0x0D;                                               // control characters, but not tabs and line breaks
+            if (code >= 0x7F && code <= 0x9F) return code != 0x85;
+            if (code == 0x00AD || code == 0x034F || code == 0x061C || code == 0xFEFF) return true;            // soft hyphen, joiner of accents, Arabic mark, zero width no-break space
+            if (code == 0x17B4 || code == 0x17B5 || (code >= 0x180B && code <= 0x180F)) return true;          // Khmer and Mongolian marks
+            if ((code >= 0x200B && code <= 0x200F) || (code >= 0x202A && code <= 0x202E)) return true;        // zero width characters, reading direction
+            if (code >= 0x2060 && code <= 0x206F) return true;                                                // word joiner, invisible operators, more of the reading direction
+            if ((code >= 0xFE00 && code <= 0xFE0F) || (code >= 0xFFF0 && code <= 0xFFFB)) return true;        // variation selectors, annotation marks
+            if ((code >= 0x1BCA0 && code <= 0x1BCA3) || (code >= 0x1D173 && code <= 0x1D17A)) return true;    // layout marks of shorthand and of music
+            return code >= 0xE0000 && code <= 0xE0FFF;                                                        // "tags" and more selectors: able to hide a whole message
         }
 
         /// <summary>
@@ -345,14 +357,11 @@ namespace AgenLink.UserMemory
             return sb.ToString();
         }
 
-        private static bool IsHidden(int code, UnicodeCategory category)
+        /// <summary>For a copy that is only compared: what shows nothing, and also accents, fillers and what this system does not know.</summary>
+        internal static bool IsHidden(int code, UnicodeCategory category)
         {
-            if (code < 0x0300) return false;
-            if (IsMark(category) || category == UnicodeCategory.Format || category == UnicodeCategory.OtherNotAssigned) return true;
-            if (code == 0x034F || code == 0x115F || code == 0x1160 || code == 0x3164 || code == 0xFFA0) return true;   // joiner, Korean fillers
-            if (code == 0x17B4 || code == 0x17B5 || (code >= 0x180B && code <= 0x180F)) return true;                   // Khmer and Mongolian marks that show nothing
-            if ((code >= 0xFE00 && code <= 0xFE0F) || (code >= 0xFFF0 && code <= 0xFFFB)) return true;                 // variation selectors, annotation marks
-            return code >= 0xE0000 && code <= 0xE0FFF;                                                                   // tags and more variation selectors
+            if (code < 0x0300) return ShowsNothing(code);
+            return IsMark(category) || category == UnicodeCategory.Format || category == UnicodeCategory.OtherNotAssigned || IsFiller(code) || ShowsNothing(code);
         }
 
         /// <summary>
@@ -672,7 +681,7 @@ namespace AgenLink.UserMemory
         // ------------------------------------------------------------ steering sentences
 
         /// <summary>Characters that are drawn as empty space although they are no white space.</summary>
-        private const string Blanks = "\u2800\u3164\u115F\u1160\uFFA0";
+        internal const string Blanks = "\u2800\u3164\u115F\u1160\uFFA0";
 
         /// <summary>
         /// Letters of other alphabets (and a few rare Latin ones) that look like a plain letter, each followed by it.

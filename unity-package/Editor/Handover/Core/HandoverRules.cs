@@ -83,9 +83,15 @@ namespace AgenLink.Handover
             !self.Unfinished.Contains(Key(work, turn) + "-") &&
             self.Unfinished.Any(k => k.EndsWith("+", StringComparison.Ordinal) && k.StartsWith(work.Id + "/", StringComparison.Ordinal) && turn.At > AtOf(k));
 
-        /// <summary>Everything done elsewhere up to this time is told, left out, or from before New chat.</summary>
-        private static DateTime KnownUntil(DateTime line, Work self, bool afterAll) =>
+        /// <summary>
+        /// Everything done elsewhere up to this time is told, left out, or from before New chat: <paramref name="self"/> is told nothing of it any
+        /// more, except what it waits for (<see cref="WaitsFor"/>).
+        /// </summary>
+        public static DateTime KnownUntil(DateTime line, Work self, bool afterAll) =>
             Later(line, afterAll && LeftOut(self) ? Earlier(self.LeftOutFrom, self.Told) : self.Told);
+
+        /// <summary>Something of that work is still to be told, whatever its time, see <see cref="Unfinished"/>.</summary>
+        public static bool WaitsFor(Work self, Work work) => self.Unfinished.Any(k => k.StartsWith(work.Id + "/", StringComparison.Ordinal));
 
         /// <summary>The text has arrived: the conversation knows everything that was read for it.</summary>
         /// <param name="unfinished">See <see cref="Unfinished"/>, as it was when it was read.</param>

@@ -458,6 +458,38 @@ public class UserMemoryHostTests
         }
     }
 
+    /// <summary>The tab says "Memory (2)". A note waits as long as the user hasn't looked at it, so the number must outlive a script reload.</summary>
+    [Test]
+    public void WaitingNotes_AreKnownAgainRightAfterAScriptReload()
+    {
+        Save("Keep gameplay constants in one scriptable object");
+        Save("Use additive scenes for menus");
+        Assert.AreEqual(2, UserMemoryHost.WaitingForReview);
+        Reload();
+        UserMemoryHost.Load();
+        Assert.AreEqual(2, UserMemoryHost.WaitingForReview);
+    }
+
+    [Test]
+    public void WaitingNotes_WithoutAMemory_NothingIsOpenedOrMade()
+    {
+        Reload();
+        UserMemoryHost.Load();
+        Assert.IsNull(UserMemoryHost.ServiceIfStarted);
+        Assert.AreEqual(0, UserMemoryHost.WaitingForReview);
+        Assert.IsEmpty(Directory.Exists(_root) ? Directory.GetFiles(_root, "*.alm", SearchOption.AllDirectories) : new string[0]);
+    }
+
+    [Test]
+    public void WaitingNotes_WhenTheMemoryIsOff_ItIsNotOpened()
+    {
+        Save("Serialized private fields");
+        MemorySettings.Enabled = false;
+        Reload();
+        UserMemoryHost.Load();
+        Assert.IsNull(UserMemoryHost.ServiceIfStarted);
+    }
+
     [Test]
     public void Settings_SwitchFilesAreWrittenAtLoad()
     {
@@ -747,11 +779,16 @@ public class UserMemoryHostTests
         RecallById(id);
         CollectionAssert.Contains(UserMemoryHost.RecalledIds, id, "A note given to an AI in full is remembered by its id");
 
+        Action<Action> atOnce = UserMemoryHost.RunInBackground;
+        Action look = null;
+        UserMemoryHost.RunInBackground = work => look = work;   // the look for waiting notes has not had its turn yet
         Reload();   // the AI changed a script
+        UserMemoryHost.RunInBackground = atOnce;
         Assert.IsNull(UserMemoryHost.ServiceIfStarted, "Right after the reload no service exists yet");
         CollectionAssert.Contains(UserMemoryHost.RecalledIds, id, "The id is still known right after the reload");
         Assert.AreEqual(id, SessionState.GetString(MemorySettings.KeyPrefix + "RecalledIds", ""),
             "Kept in the Editor session's state as ids only, in one string");
+        look();
 
         string second = Save("Use additive scenes for menus");
         RecallById(second);
@@ -969,14 +1006,14 @@ public class UserMemoryHostTests
         _now = _now.AddDays(MemoryStore.TrashDays + 1);
         Reload();   // the same Editor session
         Assert.AreEqual(1, UserMemoryHost.Store.Trash().Count, "A script reload does not empty the trash again");
-        Assert.AreEqual(before, _background, "No background work at all for it");
+        Assert.AreEqual(before + 1, _background, "The only background work is the look for waiting notes");
 
         UserMemoryHost.OnBridgeStopped();
         UserMemoryHost.Forget();
         SessionState.EraseBool(MemorySettings.KeyPrefix + "TrashEmptied");   // a new Editor session remembers nothing
         UserMemoryHost.OnBridgeListening(Port);
         Assert.AreEqual(0, UserMemoryHost.Store.Trash().Count, "A new Editor session removes what was deleted more than 30 days ago");
-        Assert.AreEqual(before + 1, _background, "It did so on a background thread, once");
+        Assert.AreEqual(before + 3, _background, "It did so on a background thread, once, besides the look for waiting notes");
     }
 
     // ---- the tool server is told when the start prompt already carries the sentence ----

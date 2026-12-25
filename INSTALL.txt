@@ -251,12 +251,14 @@ SWITCHING AI
   to the other. The new AI is told what you were doing, with your next
   message (Chat) or when it answers for the first time (Terminal). A line
   says so: "See it" shows the text, "Start without it" leaves it out. "New
-  chat" starts without it. It also works when the old AI has reached its
-  limit. A Terminal that is still open isn't told what you did in the Chat
-  meanwhile: write "look up what I did before" there. The record stays on
-  this PC, encrypted, in
-  %LOCALAPPDATA%\AgenLink\handover, for 30 days after a chat's last message.
-  The switch in Settings turns it off and deletes what was kept.
+  chat" starts without it. In the Terminal the button is "Restart without
+  it", and "See it" appears once the AI has read the summary. It also works
+  when the old AI has reached its limit. A Terminal that is still open isn't
+  told what you did in the Chat meanwhile: write "look up what I did before"
+  there. The record stays on this PC, encrypted, in
+  %LOCALAPPDATA%\AgenLink\handover. A chat is deleted 30 days after its last
+  message, the next time you use Agen-Link. The switch in Settings turns it
+  off and deletes what was kept.
 
 
 ============================================================

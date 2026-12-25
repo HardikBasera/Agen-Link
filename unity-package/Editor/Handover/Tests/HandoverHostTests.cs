@@ -381,6 +381,143 @@ public class HandoverHostTests
         }
     }
 
+    // ---- how much is read of old work in the Terminal: Unity stands still meanwhile ----
+
+    /// <summary>Four starts of Claude in the Terminal, a minute apart, then a script reload.</summary>
+    private void FourTerminals()
+    {
+        for (int i = 1; i <= 4; i++)
+        {
+            TerminalHandover.Begin("claude", false);
+            _lab.InTerminal("request " + i);
+            _lab.Later();
+        }
+        _lab.Recompile();
+        _lab.Looks = 0;
+    }
+
+    [Test]
+    public void ManyOldTerminals_WhenTheTimeIsUp_TheNewestIsTold()
+    {
+        TimeSpan readFor = HandoverHost.ReadFor;
+        try
+        {
+            HandoverHost.ReadFor = TimeSpan.Zero;
+            FourTerminals();
+            string text = Told("codex");
+            Assert.AreEqual(1, _lab.Looks);
+            StringAssert.Contains("request 4", text);
+            StringAssert.DoesNotContain("request 1", text);
+            HandoverHost.ReadFor = TimeSpan.FromMinutes(1);
+            StringAssert.Contains("request 1", Told("codex"), "with enough time all of them are read");
+            Assert.AreEqual(4, _lab.Looks, "and none of them twice");
+        }
+        finally { HandoverHost.ReadFor = readFor; }
+    }
+
+    /// <summary>The next look would have time for more. But then the message would carry something that "See it" didn't show.</summary>
+    [Test]
+    public void ManyOldTerminals_WhatIsSentIsWhatWasShown()
+    {
+        TimeSpan readFor = HandoverHost.ReadFor;
+        try
+        {
+            HandoverHost.ReadFor = TimeSpan.Zero;
+            FourTerminals();
+            Work chat = HandoverHost.Begin("codex", Work.Chat);
+            string shown = HandoverHost.For(chat).Text;
+            Assert.AreEqual(shown, HandoverHost.For(chat).Text);
+            Assert.AreEqual(1, _lab.Looks);
+            StringAssert.Contains("request 3", Told("antigravity"), "another conversation has time of its own");
+            Assert.AreEqual(shown, HandoverHost.For(chat).Text);
+            _lab.InTerminal("the news");
+            string text = HandoverHost.For(chat).Text;
+            StringAssert.Contains("the news", text, "what is new is told");
+            StringAssert.DoesNotContain("request 3", text);
+            for (int i = 0; i < 2; i++) HandoverHost.Read(Work.Chat, 2);
+            StringAssert.Contains("request 1", HandoverHost.Read(Work.Chat, 0), "an AI that looks it up itself gets to all of it, also while the Terminal runs");
+            Assert.AreEqual(text, HandoverHost.For(chat).Text, "which changes nothing for the others");
+        }
+        finally { HandoverHost.ReadFor = readFor; }
+    }
+
+    [Test]
+    public void TheTerminalsOwnConversation_IsNotReadForItself()
+    {
+        TimeSpan readFor = HandoverHost.ReadFor;
+        try
+        {
+            TerminalHandover.Begin("codex", false);
+            _lab.InTerminal("make the red door");
+            _lab.Later();
+            TerminalHandover.Begin("claude", false);
+            _lab.InTerminal("go on");
+            _lab.Recompile();
+            _lab.Looks = 0;
+            HandoverHost.ReadFor = TimeSpan.Zero;
+            StringAssert.Contains("make the red door", HandoverHost.Read(Work.Terminal, 1));
+            Assert.AreEqual(1, _lab.Looks);
+        }
+        finally { HandoverHost.ReadFor = readFor; }
+    }
+
+    [Test]
+    public void AfterARecompile_AChatThatKnowsIt_ReadsNoOldTerminalAgain()
+    {
+        FourTerminals();
+        Work chat = HandoverHost.Begin("codex", Work.Chat);
+        HandoverMessage message = HandoverHost.For(chat);
+        StringAssert.Contains("request 1", message.Text);
+        _lab.Later();
+        HandoverHost.Given(chat, message);
+        _lab.Recompile();
+        _lab.Looks = 0;
+        Assert.AreEqual("", HandoverHost.For(HandoverHost.Current(Work.Chat)).Text);
+        Assert.AreEqual(0, _lab.Looks);
+        TerminalHandover.Begin("claude", false);   // it is told of the other AI's chat, so this start looks at the old ones
+        _lab.InTerminal("the news");
+        _lab.Looks = 0;
+        string text = HandoverHost.For(HandoverHost.Current(Work.Chat)).Text;
+        StringAssert.Contains("the news", text);
+        StringAssert.DoesNotContain("request 4", text);
+        Assert.AreEqual(1, _lab.Looks);
+    }
+
+    [Test]
+    public void AResultThatAChatWaitsFor_IsReadHoweverLittleTimeThereIs()
+    {
+        TimeSpan readFor = HandoverHost.ReadFor;
+        try
+        {
+            TerminalHandover.Begin("claude", false);
+            _lab.InTerminal("the long job");
+            _lab.Written.Last().Turns[0].End = TurnEnd.Running;
+            Work chat = HandoverHost.Begin("codex", Work.Chat);
+            HandoverMessage message = HandoverHost.For(chat);
+            StringAssert.Contains("the long job", message.Text);
+            HandoverHost.Given(chat, message);
+            Assert.IsNotEmpty(chat.Unfinished, "its result is still to come");
+            _lab.Written.Last().Turns[0].End = TurnEnd.Answered;
+            FourTerminals();
+            HandoverHost.ReadFor = TimeSpan.Zero;
+            string text = HandoverHost.For(HandoverHost.Current(Work.Chat)).Text;
+            StringAssert.Contains("the long job", text);
+            StringAssert.Contains("request 4", text, "and it takes no time from the newest work");
+        }
+        finally { HandoverHost.ReadFor = readFor; }
+    }
+
+    [Test]
+    public void TheSameAiAgainInTheTerminal_ReadsNothing_WhenNoOtherAiWasHere()
+    {
+        FourTerminals();
+        Assert.AreEqual("", TerminalHandover.Begin("claude", false));
+        Assert.AreEqual(0, _lab.Looks);
+        StringAssert.Contains("request 4", HandoverHost.Read(Work.Terminal, 0), "it can still look it up");
+        _lab.Later();
+        Assert.AreEqual("Claude", TerminalHandover.Begin("codex", false), "another AI is told");
+    }
+
     /// <summary>A message in the form in which Claude writes it into its own file.</summary>
     private string Typed(string text) => new JObject
     {

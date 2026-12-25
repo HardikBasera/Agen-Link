@@ -120,7 +120,8 @@ bridge commands are unchanged.
 
 When you change the AI, Agen-Link gives the new one a short record of your last work. The record is kept in
 `%LOCALAPPDATA%\AgenLink\handover`, one file per chat, encrypted by Windows for your account (DPAPI), and deleted 30 days
-after the chat's last message. It holds your messages, the AI's answers (the last words of each reply, or all of them if the
+after the chat's last message, the next time you use Agen-Link. If you remove Agen-Link, this folder stays: delete it
+yourself, or turn the switch in Settings off first. The record holds your messages, the AI's answers (the last words of each reply, or all of them if the
 reply was cut off), the names of changed files and objects, the steps left of the AI's plan, the names of the actions you
 did not allow, and the steps that failed in your files or in Agen-Link's Unity tools, each with the first line of its
 error. It never holds pictures, file contents, commands or their output, except for what you or the AI wrote about them.

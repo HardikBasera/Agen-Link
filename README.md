@@ -177,10 +177,10 @@ Sign in through your browser (no passwords typed into Unity), link or create a r
 
 ### Settings — view, CLI, font, and the localhost bridge
 
-Switch the first tab between Chat and Terminal, choose the CLI (Claude / Antigravity — formerly Google Gemini — / Codex), set the terminal font size, and see the bridge status. The bridge listens on **`127.0.0.1`** only.
+Switch the first tab between Chat and Terminal, open the setup window, turn the personal memory and the summary for the next AI on or off, choose the Terminal's CLI (Claude / Antigravity — formerly Google Gemini — / Codex) and its font size, and see the bridge status. The bridge listens on **`127.0.0.1`** only.
 
 <p align="center">
-  <img src="docs/images/settings.png" alt="The Settings tab showing the CLI picker and the localhost bridge on 127.0.0.1:6577" width="640">
+  <img src="docs/images/settings.png" alt="The Settings tab with the choice between Chat and Terminal, the setup window, the switches for the personal memory and for telling the next AI what you were doing, and the Terminal's CLI" width="640">
 </p>
 
 ## Switching AI
@@ -193,7 +193,7 @@ Change the AI whenever you like: in the Chat, in the Terminal, or from one to th
 - **It works when the old AI can't.** Agen-Link puts the summary together itself, without asking an AI. So it also works when the old one has reached its limit or is signed out.
 - **Your chats stay apart.** Go back to the first AI, and its chat is there again, until you click **New chat** or close Unity. It is told only what you did in the meantime.
 - **After a restart of Unity** the AI gets the summary with your first message in the Chat, also when it is the same AI.
-- **In the Terminal** the new AI looks the summary up itself when it answers you for the first time. Gemini may ask you first. A Terminal that is still open isn't told what you did in the Chat meanwhile: write "look up what I did before" there.
+- **In the Terminal** the new AI looks the summary up itself when it answers you for the first time. Gemini may ask you first. The button there is **Restart without it**, and **See it** appears once the AI has read the summary. A Terminal that is still open isn't told what you did in the Chat meanwhile: write "look up what I did before" there.
 - **Of work in the Terminal** less is passed on: your messages, the AI's answers and the files it edited. Objects in the scene, what you did not allow and steps that failed are not.
 - **New chat means new,** for every AI. No AI is told what you did before it, and the chats kept with the other AIs are closed too.
 
@@ -201,7 +201,7 @@ What you should know:
 
 - **It goes to the company of the new AI:** Anthropic (Claude), OpenAI (ChatGPT) or Google (Gemini). The summary is about one page. The AI can look up more of your earlier chat if it needs to.
 - **Passwords and keys that Agen-Link recognises are taken out.** Names, addresses and card numbers are not. Pictures and documents are only named, so add them again if the new AI needs them.
-- **It is kept on this PC only,** encrypted, in `%LOCALAPPDATA%\AgenLink\handover`, never in your project. It holds your messages, the AI's answers, the names of what was changed, what you did not allow, and steps that failed in your files or in Unity. It holds no pictures, file contents or commands, and not what a command printed. A chat is deleted 30 days after its last message. What was said in the Terminal is read from the AI program's own history on your PC.
+- **It is kept on this PC only,** encrypted, in `%LOCALAPPDATA%\AgenLink\handover`, never in your project. It holds your messages, the AI's answers, the names of what was changed, what you did not allow, the steps left of the AI's plan, and steps that failed in your files or in Unity. It holds no pictures, file contents or commands, and not what a command printed. A chat is deleted 30 days after its last message, the next time you use Agen-Link. If you remove Agen-Link, this folder stays: delete it yourself, or use the switch below first. What was said in the Terminal is read from the AI program's own history on your PC.
 - **You can switch it off** in **Settings ▸ Tell the next AI what you were doing**. That also deletes what was kept, for all projects.
 
 ## Your memory

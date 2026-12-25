@@ -69,12 +69,14 @@ Last reviewed: 2026-12-25.
 - **Some Terminal work can't be read.** Then the new AI is told only when the other one worked here. This happens with
   packed old ChatGPT files, when the AI was started in a sub-folder or through a linked folder, and with Claude when
   the project's path is very long.
+- **After weeks of long Terminal sessions the summary may hold only the newest ones.** Agen-Link reads finished sessions for
+  about half a second at most, so that Unity doesn't stand still. An AI that looks the work up again gets further back.
 - **"Delete the record" deletes Agen-Link's copy.** What an AI already got stays in that AI's own history.
 
 ## History
 
-- **It is empty for projects whose path has letters such as `ë` or `漢`,** and when Claude's settings folder was moved with
-  `CLAUDE_CONFIG_DIR`.
+- **Claude's chats are missing for projects whose path has letters such as `ë` or `漢`,** and when Claude's settings folder
+  was moved with `CLAUDE_CONFIG_DIR`. They are still in Claude's own history.
 - **Some of Claude's own notes show up as your words,** for example the summary it writes when a chat gets long.
 
 ## Terminal

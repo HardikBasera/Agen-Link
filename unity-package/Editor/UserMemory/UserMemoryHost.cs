@@ -209,7 +209,7 @@ namespace AgenLink.UserMemory
             }
         }
 
-        /// <summary>How many notes wait for the user's approval, or -1 when that cannot be told at this moment. Builds and reads nothing: before the first use of the memory it is 0.</summary>
+        /// <summary>How many notes wait for the user's approval, or -1 when that cannot be told at this moment. Builds and reads nothing: until the memory was opened (<see cref="CountWaitingNotes"/>) it is 0.</summary>
         internal static int WaitingForReview
         {
             get
@@ -261,6 +261,22 @@ namespace AgenLink.UserMemory
             // The files first: they may tell that another Editor switched the memory on, and the snapshot must know that.
             MemorySettings.WriteMirrorFiles();
             RefreshContext();
+            CountWaitingNotes();
+        }
+
+        /// <summary>
+        /// The tab's name says how many notes wait for the user, also after a script reload and a start of Unity. So a memory that is there
+        /// is opened once in the background. Where there is none, none is made.
+        /// </summary>
+        private static void CountWaitingNotes()
+        {
+            if (!MemorySettings.Enabled || NoBackgroundWork()) return;
+            string index = Path.Combine(Root(), "index.alm");
+            InBackground(() =>
+            {
+                MemoryStore store = File.Exists(index) ? Store : null;
+                if (store != null) store.Entries();
+            });
         }
 
         /// <summary>
@@ -587,13 +603,19 @@ namespace AgenLink.UserMemory
         {
             if (_trashEmptied) return;
             _trashEmptied = true;
+            InBackground(() => store.PurgeTrash());
+        }
+
+        /// <summary>Work on a background thread, counted like a request, so that a script reload waits for it. When it fails, the next Editor session or the next use of the memory tries again.</summary>
+        private static void InBackground(Action work)
+        {
             Interlocked.Increment(ref _running);
             try
             {
                 RunInBackground(() =>
                 {
-                    try { store.PurgeTrash(); }
-                    catch (Exception) { /* the next Editor session tries again */ }
+                    try { work(); }
+                    catch (Exception) { /* see above */ }
                     finally { Interlocked.Decrement(ref _running); }
                 });
             }

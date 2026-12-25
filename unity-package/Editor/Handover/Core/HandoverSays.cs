@@ -4,6 +4,7 @@ namespace AgenLink.Handover
     internal static class HandoverSays
     {
         public const string SeeIt = "See it", Hide = "Hide", TellAfterAll = "Tell it after all", TryAgain = "Try again", Delete = "Delete the record", DeleteSure = "Click again to delete it", Deleted = "The record is deleted";
+        public const string NotDeleted = "A file is in use. Click again in a moment";
         public const string GoOn = "Go on with this", GoOnWords = "Please go on with this.";
         public const string NewChat = "Starts fresh. No AI is told what you did before.";
         public const string SettingsToggle = "Tell the next AI what you were doing";

@@ -100,11 +100,12 @@ namespace AgenLink.Handover
         public static bool Usable() => !string.IsNullOrEmpty(Root()) && Protector().Available && !MemoryFiles.IsInside(Root(), ProjectFolder());
 
         /// <summary>"Delete the record": forgets what was done in this project. The conversations on screen go on and are recorded again.</summary>
-        public static void DeleteRecord()
+        /// <returns>False when a file is in use, so that it must be tried again. What is on screen then stays as it is, with its button.</returns>
+        public static bool DeleteRecord()
         {
-            Try(() => { Store()?.DeleteProject(); return true; }, false);
-            ChatRecord.ForgetWords(false);
             DateTime now = NextTime();
+            bool deleted = Try(() => Store()?.DeleteProject(now) ?? true, false);
+            ChatRecord.ForgetWords(false);
             // All of them, also the ones that are not kept on: a chat of another AI that comes back later must not bring its words back.
             foreach (Work work in Works())
             {
@@ -118,7 +119,8 @@ namespace AgenLink.Handover
             foreach (Work work in Works()) Record(work);
             _readAt.Clear();
             _files.Clear();
-            Raise();
+            if (deleted) Raise();
+            return deleted;
         }
 
         /// <summary>Reads everything again at the next question. For tests and after the switch.</summary>
@@ -208,9 +210,10 @@ namespace AgenLink.Handover
         public static DateTime NextTime() => Try(() => HandoverRules.NextTime(Clock(), Line(), Works()), Clock());
 
         /// <summary>Keeps a conversation as it is now. Every text in it must already be clean.</summary>
-        public static void Save(Work work)
+        /// <returns>False when nothing was written.</returns>
+        public static bool Save(Work work)
         {
-            Try(() =>
+            return Try(() =>
             {
                 if (!On || !Works().Contains(work)) return false;   // a work from before the switch was used
                 // Only next to words that may hold those of a note. A Terminal's words are not in the work.
@@ -275,7 +278,7 @@ namespace AgenLink.Handover
         public static void LeaveOut(Work self, HandoverMessage message)
         {
             HandoverRules.LeaveOut(self, Try(Line, default), message.ReadAt);
-            Save(self);
+            if (!Save(self)) DrawLine();   // else the user's no would be forgotten at the next recompile
             Raise();
         }
 

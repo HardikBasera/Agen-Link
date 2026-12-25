@@ -44,11 +44,13 @@ namespace AgenLink.Handover
         public List<Work> Load()
         {
             var works = new List<Work>();
+            DateTime gone = Gone();
             foreach (string file in Files(_folder))
             {
                 if (!file.EndsWith(".bin", StringComparison.OrdinalIgnoreCase)) continue;
                 Work work = Find(Path.GetFileNameWithoutExtension(file));
-                if (work != null) works.Add(work);
+                if (work != null && work.Started < gone) TryDelete(file);
+                else if (work != null) works.Add(work);
             }
             return works;
         }
@@ -70,7 +72,7 @@ namespace AgenLink.Handover
         }
 
         /// <summary>New chat: draws the line under everything done up to <paramref name="at"/> (UTC).</summary>
-        public bool DrawLine(DateTime at) => Write(LineName, new JObject { ["at"] = at.Ticks });
+        public bool DrawLine(DateTime at) => Write(LineName, new JObject { ["at"] = at.Ticks, ["gone"] = Gone().Ticks });
 
         /// <summary>Nothing done up to here is told: the last New chat, or the last use of the switch. The default value when there was neither.</summary>
         /// <param name="now">Taken when New chat's file is there but says nothing: in doubt nothing is told.</param>
@@ -112,15 +114,35 @@ namespace AgenLink.Handover
         }
 
         /// <summary>"Delete the record": every work of this project goes. The line of New chat stays.</summary>
-        public void DeleteProject()
+        /// <returns>False when a file is in use and nothing keeps its words from being told later.</returns>
+        public bool DeleteProject(DateTime now)
         {
+            bool all = true;
             foreach (string file in Files(_folder))
-                if (Path.GetFileName(file) != LineName) TryDelete(file);
+                if (Path.GetFileName(file) != LineName) all &= TryDelete(file);
+            return all || Write(LineName, new JObject { ["at"] = now.Ticks, ["gone"] = now.Ticks });
         }
 
-        /// <summary>In every project: removes works that are too old or too many, and folders without any.</summary>
+        /// <summary>What began before this time was deleted; a file that was in use then goes when the works are loaded.</summary>
+        private DateTime Gone()
+        {
+            DateTime gone = default, switched = SwitchedAt(_root);
+            try
+            {
+                JObject o = Open(LineName);
+                if (o != null) gone = Time(o, "gone");
+            }
+            catch (Exception)
+            {
+                // In use or damaged: then nothing at all is told, see Line.
+            }
+            return gone > switched ? gone : switched;
+        }
+
+        /// <summary>In every project: removes works that are too old or too many, and folders without any. While it is switched off, everything.</summary>
         public static void DeleteOld(string root, DateTime now)
         {
+            bool off = IsOff(root);
             foreach (string folder in Folders(root))
             {
                 List<string> files = Files(folder).Where(f => Path.GetFileName(f) != LineName).OrderByDescending(WrittenAt).ToList();
@@ -128,8 +150,8 @@ namespace AgenLink.Handover
                 foreach (string file in files)
                 {
                     bool tooMany = file.EndsWith(".bin", StringComparison.OrdinalIgnoreCase) && ++works > KeepWorks;
-                    if (tooMany || now - WrittenAt(file) > TimeSpan.FromDays(KeepDays)) TryDelete(file);
-                    else left++;
+                    bool goes = off || tooMany || now - WrittenAt(file) > TimeSpan.FromDays(KeepDays);
+                    if (!goes || !TryDelete(file)) left++;
                 }
                 if (left > 0) continue;
                 TryDelete(Path.Combine(folder, LineName));   // a line under nothing
@@ -237,15 +259,17 @@ namespace AgenLink.Handover
             }
         }
 
-        private static void TryDelete(string path)
+        /// <summary>False when it is still there, because another program has it open.</summary>
+        private static bool TryDelete(string path)
         {
             try
             {
                 File.Delete(path);
+                return true;
             }
             catch (Exception)
             {
-                // In use: the next clean-up gets it.
+                return false;
             }
         }
 

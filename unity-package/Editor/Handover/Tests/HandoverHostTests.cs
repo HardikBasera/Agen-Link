@@ -113,6 +113,68 @@ public class HandoverHostTests
         StringAssert.DoesNotContain("purple", Kept(chat));
     }
 
+    // ---- files in use while something is deleted or left out ----
+
+    /// <summary>A backup or a virus scanner is reading this file: nobody can delete or replace it now.</summary>
+    private static FileStream Reading(string file) => new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void DeletedWhileAFileIsInUse_ItsWordsNeverComeBack(bool thenNewChat)
+    {
+        string file = Files(_lab.Chat("claude", "make a door").Id + ".bin").Single();
+        _lab.Later();
+        using (Reading(file)) HandoverHost.DeleteRecord();
+        Assert.IsTrue(File.Exists(file));
+        _lab.Later();
+        if (thenNewChat) HandoverHost.DrawLine();
+        _lab.Recompile();
+        Assert.AreEqual("", Told("codex"));
+        Assert.IsFalse(File.Exists(file), "it goes as soon as it is free");
+    }
+
+    /// <summary>Not even the line can be drawn: then the window must not say that the record is deleted.</summary>
+    [Test]
+    public void DeletedWhileNothingCanBeWritten_ItSaysSo()
+    {
+        HandoverHost.DrawLine();
+        string file = Files(_lab.Chat("claude", "make a door").Id + ".bin").Single();
+        using (Reading(file))
+        using (Reading(Files("line.bin").Single())) Assert.IsFalse(HandoverHost.DeleteRecord());
+        Assert.IsTrue(HandoverHost.DeleteRecord(), "tried again");
+        _lab.Recompile();
+        Assert.AreEqual("", Told("codex"));
+    }
+
+    [Test]
+    public void SwitchedOffAndOnWhileAFileIsInUse_ItsWordsNeverComeBack()
+    {
+        string file = Files(_lab.Chat("claude", "make a door").Id + ".bin").Single();
+        using (Reading(file))
+        {
+            Switch(false, true);
+            Switch(true, true);
+            Assert.AreEqual("", Told("codex"));
+        }
+        _lab.Recompile();
+        Assert.AreEqual("", Told("codex"));
+        Assert.IsFalse(File.Exists(file), "it goes as soon as it is free");
+    }
+
+    [Test]
+    public void LeftOutWhileItsFileIsInUse_ItStaysLeftOut()
+    {
+        _lab.Chat("claude", "make a door");
+        Work chat = _lab.Chat("codex", "hello");
+        chat.Told = default;
+        HandoverMessage message = HandoverHost.For(chat);
+        StringAssert.Contains("make a door", message.Text);
+        using (Reading(Files(chat.Id + ".bin").Single())) HandoverHost.LeaveOut(chat, message);
+        _lab.Recompile();
+        Assert.AreEqual("", HandoverHost.For(HandoverHost.Current(Work.Chat)).Text);
+        StringAssert.DoesNotContain("make a door", HandoverHost.Read(Work.Chat, 1));
+    }
+
     // ---- files that cannot be read, and files that need not be ----
 
     /// <summary>In doubt nothing is told: New chat's file is there, but says nothing.</summary>

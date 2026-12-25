@@ -364,7 +364,7 @@ namespace AgenLink
             if (close) { Handover.TerminalHandover.Close(); OnHandoverChanged(); }
             else if (act && given) { _handoverOpen = !open; _handoverSure = false; }
             else if (act) RestartTerminal(withoutHandover: true);
-            else if (delete && _handoverSure) Handover.HandoverHost.DeleteRecord();
+            else if (delete && _handoverSure) { if (!Handover.HandoverHost.DeleteRecord()) ShowNotification(new GUIContent(Handover.HandoverSays.NotDeleted)); }
             else if (delete) _handoverSure = true;   // the first click asks, the second one deletes
             return open;
         }

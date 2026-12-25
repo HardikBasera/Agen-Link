@@ -58,7 +58,7 @@ namespace AgenLink.Handover
                     turns.Add(old);
                     continue;
                 }
-                WorkTurn turn = Read(all, n, to, id, at, facts.Busy && to == all.Length, facts);
+                WorkTurn turn = Read(all, n, to, id, at, facts.Busy && to == all.Length, turns, facts);
                 turns.Add(turn);
                 fresh.Add(turn);
             }
@@ -66,21 +66,27 @@ namespace AgenLink.Handover
             return fresh;
         }
 
-        private static WorkTurn Read(JObject[] all, int from, int to, string id, DateTime at, bool running, ChatFacts facts)
+        private static WorkTurn Read(JObject[] all, int from, int to, string id, DateTime at, bool running, List<WorkTurn> earlier, ChatFacts facts)
         {
             var turn = new WorkTurn { Key = id, At = at, End = running ? TurnEnd.Running : TurnEnd.CutOff, Undone = facts.Undone(id) };
-            string said = "";
-            var answers = new List<string>();
+            List<string> said = new List<string>(), answers = new List<string>();
             JObject ended = null;
             for (int n = from + 1; n < to; n++)
             {
                 JObject i = all[n];
                 switch (Kind(i))
                 {
-                    case "text": if (Text(i, "text").Trim().Length > 0) said = Text(i, "text"); break;
-                    case "step": if (Text(i, "status") == "fail") Add(turn.Failed, facts.Clean(Text(i, "label") + (Text(i, "why").Length > 0 ? ": " + Text(i, "why") : ""))); break;
-                    case "ask": if (Text(i, "status") == "denied") Add(turn.Refused, facts.Clean(Text(i, "title").Trim().TrimEnd('?'))); break;
-                    case "question": answers.AddRange(Answers(i)); break;
+                    case "text": if (Text(i, "text").Trim().Length > 0) said.Add(Text(i, "text")); break;
+                    case "step": if (Text(i, "status") == "fail") Add(turn.Failed, facts.Clean(Failure(i))); break;
+                    case "ask":
+                        string title = facts.Clean(Text(i, "title").Trim().TrimEnd('?'));
+                        if (Text(i, "status") == "allowed") foreach (WorkTurn t in earlier.Concat(new[] { turn })) t.Refused.RemoveAll(r => r == title);   // a yes after a no
+                        else if (Text(i, "status") == "denied" && title != "Run a command") Add(turn.Refused, title);   // that one doesn't say what was refused
+                        break;
+                    case "question":
+                        if (i["answers"] == null) said.Add(string.Join("\n", Objects(i, "questions").Select(Unanswered)));
+                        answers.AddRange(Answers(i));
+                        break;
                     case "changes": if (Text(i, "turn") == id) turn.Changes = Changes(i, facts); break;
                     case "turn": if (Text(i, "turn") == id) ended = i; break;
                 }
@@ -90,10 +96,11 @@ namespace AgenLink.Handover
             {
                 turn.End = End(ended);
                 if (turn.End == TurnEnd.Limit) turn.EndNote = Until(Text(ended, "until"), facts.Now, facts.Zone);
-                foreach (JToken step in ended["open"] as JArray ?? new JArray()) if (step.Type == JTokenType.String) Add(turn.Open, facts.Clean((string)step));
-                if (Text(ended, "status") == "error" && Same(said, Text(ended, "message"))) said = "";   // Claude repeats the program's error as its own words
+                foreach (JToken step in (ended["open"] as JArray ?? new JArray()).Where(s => s.Type == JTokenType.String).Take(MostPerList)) Add(turn.Open, facts.Clean((string)step));
+                if (Text(ended, "status") == "error" && Same(said.LastOrDefault(), Text(ended, "message"))) said.RemoveAt(said.Count - 1);   // Claude repeats the program's error as its own words
             }
-            turn.Said = facts.Clean(said);
+            // What it had found out stands in the texts before the last one, and only an answer sums it up.
+            turn.Said = string.Join("\n", said.Skip(turn.End == TurnEnd.Answered ? said.Count - 1 : 0).Select(facts.Clean));
             return turn;
         }
 
@@ -106,6 +113,16 @@ namespace AgenLink.Handover
                 parts.Add(clean("(with " + string.Join(", ", some.Select(a => (Text(a, "kind") == "unity" ? "the Unity object " : "") + Text(a, "name"))) + ")"));
             return string.Join("\n", parts.Where(p => p.Trim().Length > 0));
         }
+
+        /// <summary>A failed step with its reason. Empty when it was refused or stopped, and for commands: the first line of what they print can be anything.</summary>
+        private static string Failure(JObject step)
+        {
+            string tool = Text(step, "tool"), why = tool == "Bash" || tool == "PowerShell" || tool == "AskUserQuestion" ? "" : Text(step, "why");
+            return why.Length == 0 ? "" : Text(step, "label") + ": " + why;
+        }
+
+        private static string Unanswered(JObject question) =>
+            "(asked the user, no answer yet: " + (Text(question, "question") + " " + string.Join(" / ", Objects(question, "options").Select(o => Text(o, "label")))).Trim() + ")";
 
         private static IEnumerable<string> Answers(JObject question)
         {
@@ -158,10 +175,14 @@ namespace AgenLink.Handover
         }
 
         /// <summary>"until 15:24" on the same day, else "until 27 Dec 15:24"; empty when no time was given.</summary>
-        internal static string Until(string iso, DateTime now, TimeZoneInfo zone)
+        private static string Until(string iso, DateTime now, TimeZoneInfo zone)
         {
             DateTime at;
-            if (!DateTime.TryParse(iso, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out at)) return "";
+            return DateTime.TryParse(iso, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out at) ? Until(at, now, zone) : "";
+        }
+
+        internal static string Until(DateTime at, DateTime now, TimeZoneInfo zone)
+        {
             DateTime local = TimeZoneInfo.ConvertTimeFromUtc(at, zone), today = TimeZoneInfo.ConvertTimeFromUtc(now.ToUniversalTime(), zone);
             return "until " + local.ToString(local.Date == today.Date ? "HH:mm" : "d MMM HH:mm", CultureInfo.InvariantCulture);
         }
@@ -174,18 +195,16 @@ namespace AgenLink.Handover
 
         private static string Words(string text) => string.Join(" ", (text ?? "").Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
 
+        /// <summary>When there are too many, the oldest goes.</summary>
         private static void Add(List<string> list, string text)
         {
-            if (list.Count < MostPerList && !string.IsNullOrWhiteSpace(text)) list.Add(text.Trim());
+            if (string.IsNullOrWhiteSpace(text)) return;
+            list.Add(text.Trim());
+            if (list.Count > MostPerList) list.RemoveAt(0);
         }
 
         private static string Kind(JObject item) => Text(item, "kind");
-        /// <summary>A text field. A parser may have made a date out of it (ChatModel reads without that).</summary>
-        private static string Text(JObject o, string name)
-        {
-            object value = (o[name] as JValue)?.Value;
-            return value is DateTime ? ((DateTime)value).ToUniversalTime().ToString("o", CultureInfo.InvariantCulture) : value as string ?? "";
-        }
+        private static string Text(JObject o, string name) => (o[name] as JValue)?.Value as string ?? "";
         private static IEnumerable<JObject> Objects(JObject o, string name) => (o[name] as JArray ?? new JArray()).OfType<JObject>();
     }
 }

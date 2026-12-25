@@ -281,6 +281,7 @@ namespace AgenLink.Handover
         {
             DateTime at;
             if (Seen.TryGetValue(id, out at)) return at;
+            SessionState.EraseString(KeptKey + _model.CliId);   // the chat goes on, so its copy from an earlier switch is old
             Seen[id] = at = HandoverHost.NextTime();
             SeenKeep();
             return at;

@@ -546,6 +546,31 @@ namespace AgenLink.Handover.Tests
             Assert.AreEqual("make a wall", Chat.Turns.Single().Asked);
         }
 
+        /// <summary>The chat came back and went on. Then its helper stopped, and the user went on to another AI from the empty chat.</summary>
+        [TestCase(false)]
+        [TestCase(true)]
+        public void TheCopyOfAChatThatWentOn_DoesNotComeBack(bool recompiled)
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");
+            Switch("claude");
+            string claude = Chat.Id;
+            if (recompiled)
+            {
+                HandoverHost.Forget();   // what a recompile does to every static
+                Start("claude");
+                Snapshot("claude", User("i1", "make a door"), End("i2", "i1"), User("i3", "make a wall"), End("i4", "i3"));
+            }
+            else Say("i3", "make a wall", "i4");
+            Assert.AreEqual(2, Chat.Turns.Count);
+            Snapshot("claude");
+            Switch("codex");
+            Assert.IsNull(Switch("claude"), "it would show only the first message");
+            CollectionAssert.AreEqual(new[] { "make a door", "make a wall" }, HandoverHost.Find(claude).Turns.Select(t => t.Asked));
+            StringAssert.Contains("make a wall", _record.Message.Text);
+        }
+
         // ---- undo ----
 
         private Action _undoChanged;

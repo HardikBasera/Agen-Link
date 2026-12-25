@@ -76,7 +76,7 @@ const CODEX = {
   'account/read': () => ({ account: state().loggedIn ? { type: 'chatgpt', email: state().email, planType: 'plus' } : null, requiresOpenaiAuth: true }),
   'account/login/start': () => { login = 'l' + n++; save({ login }); if (++logins === state().loginWorksOn) setTimeout(() => { save({ loggedIn: true, email: 'new@example.test' }); note('account/login/completed', { loginId: login, success: true, error: null }); }, 50); return { type: 'chatgpt', loginId: login, authUrl: 'https://example.test/login' }; },
   'account/login/cancel': (p) => { save({ cancelled: p.loginId }); return {}; },
-  'account/logout': () => { save({ loggedIn: false }); return {}; },
+  'account/logout': () => { if (state().logoutFails) throw { code: -32000, message: 'no' }; save({ loggedIn: false }); return {}; },
   'model/list': () => ({ data: [model('big', 'Big', ['low', 'medium', 'ultra', 'persistent'], true), model('small', 'Small', ['low', 'medium'], false)] }),
   'thread/start': (p) => { save({ thread: p }); setTimeout(() => note('mcpServer/startupStatus/updated', { threadId: 'th', name: 'agenlink', status: 'ready' }), 5); return { thread: { id: 'th' }, model: p.model || state().configured || 'big', reasoningEffort: 'ultra' }; },
   'thread/inject_items': (p) => { if (state().refuseInject) throw { code: -32601, message: 'no thread/inject_items' }; save({ injected: [...(state().injected || []), ...p.items], injectedAt: turns }); return {}; },
@@ -133,7 +133,7 @@ const AGY = {
   'session/set_config_option': (p) => { if (p.configId === 'thought_level') level = p.value; save({ [p.configId]: p.value }); return { configOptions: options() }; },
   'session/prompt': (p) => { stopped = false; save({ turn: p }); return agyTurn(words(p.prompt)); },
   authenticate: async () => { if (++logins !== state().loginWorksOn) await wait(60000); save({ loggedIn: true }); return {}; },
-  logout: () => { save({ loggedIn: false }); return {}; },
+  logout: () => { if (state().logoutFails) throw { code: -32000, message: 'no' }; save({ loggedIn: false }); return {}; },
 };
 
 let buf = '';

@@ -117,9 +117,9 @@ class CodexSession extends RpcSession {
     this.set({ login: null, error: "Sign-in didn't finish. Please try again.", phase: this.signedIn ? 'ready' : 'signedOut' });
   }
   async signOut() {
-    if (this.turn) { this.closeAsks(); this.endTurn('stopped', 'Stopped.'); }
     const r = this.child ? await this.request('account/logout') : { error: true };
     if (r.error) return this.set({ error: "Signing out didn't work. Please try again." });
+    if (this.turn) { this.closeAsks(); this.endTurn('stopped', 'Stopped.'); }
     this.clear('account');
     return this.start();
   }

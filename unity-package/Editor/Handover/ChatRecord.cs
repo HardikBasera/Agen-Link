@@ -146,8 +146,9 @@ namespace AgenLink.Handover
         /// <param name="helperAlive">It still runs: another Agen-Link window has the chat from now on, and records it.</param>
         public void Disconnected(bool helperAlive)
         {
-            if (helperAlive) _mine = null;
-            else Save();   // a reply that was running is over
+            if (!helperAlive) { Save(); return; }   // a reply that was running is over
+            _mine = null;
+            _seen = null;   // the other window keeps the list from now on
         }
 
         // ---- telling ----

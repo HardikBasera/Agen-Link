@@ -745,6 +745,30 @@ namespace AgenLink.Handover.Tests
             });
         }
 
+        /// <summary>The second window went on with the chat, its helper stopped, and Restart in the first window begins a new one.</summary>
+        [Test]
+        public void RestartInTheWindowThatLostTheChat_BeginsANewConversation()
+        {
+            Snapshot("claude");
+            ChatModel firstModel = _model;
+            InASecondWindow(first =>
+            {
+                Snapshot("claude");
+                first.Disconnected(true);
+                Say("i1", "make a door", "i2");
+                Say("i3", "make it red", "i4");
+                string before = Chat.Id;
+                _record.Disconnected(false);
+                _record = first;
+                _model = firstModel;
+                Snapshot("claude");
+                Assert.AreNotEqual(before, Chat.Id);
+                Say("i1", "make a wall", "i2");
+                Assert.AreEqual("make a wall", Chat.Turns.Single().Asked);
+                Assert.AreEqual("make a door, make it red", string.Join(", ", HandoverHost.Find(before).Turns.Select(t => t.Asked)));
+            });
+        }
+
         /// <summary>In the first window the user picks an AI, after the second went on with another one or with the same.</summary>
         [TestCase("codex")]
         [TestCase("claude")]

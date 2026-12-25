@@ -178,6 +178,15 @@ for (const cli of Object.keys(CLIS)) {
     assert.equal(c.s.items.length, 0);
     assert.equal(c.state().loggedIn, false);
   });
+  test(`${cli}: when signing out fails during a reply, the reply goes on and can be stopped`, async () => {
+    const c = await chat(cli, { state: { logoutFails: true } });
+    c.say('slow'); await c.phase('working');
+    c.s.handle({ t: 'signOut' });
+    await c.until(() => /Signing out didn't work/.test(c.s.session.error), 'the error');
+    assert.equal(c.find('turn').length, 0);
+    c.s.handle({ t: 'stop' }); await c.phase('ready');
+    assert.equal(c.find('turn')[0].status, 'stopped');
+  });
   test(`${cli}: a handover reaches it once, not as the user's words, and shows behind them`, async () => {
     const c = await chat(cli);
     c.s.handle({ t: 'send', text: 'hi', handover: { from: 'Claude', text: HAND } }); await c.ended();

@@ -202,6 +202,8 @@ It is not the project notes (`AGENTS.md` and the `agen_memory_*` tools). Those l
 
 Everything in the memory is yours to see and change.
 
+![The Memory tab: a style note an AI saved, waiting for your approval](docs/images/memory.png)
+
 - **See and search.** The notes the AI would find come first, then every other note whose title, summary or tags hold what you typed. Filter by **To review**, **Style**, **Workflow**, **Mistakes**, **Techniques**, **Notes**, **Archived** or **Trash**.
 - **Edit** a note, or write one of your own.
 - **Pin** up to five approved notes. A pinned note is told to the AI once per session, with its text, the first time it looks at the project or at your memory. Pin only what should always apply. The bottom of the tab says what your pinned notes cost.

@@ -571,6 +571,28 @@ namespace AgenLink.Handover.Tests
             StringAssert.Contains("make a wall", _record.Message.Text);
         }
 
+        /// <summary>Signing out while the AI replies empties the list without an end of the reply, and so does a helper that died during a recompile.</summary>
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AReplyThatRanWhenItsChatEnded_WasCutOff(bool recompiled)
+        {
+            Snapshot("claude");
+            _now = _now.AddMinutes(1);
+            Item(User("i1", "make a door"));
+            string before = Chat.Id;
+            if (recompiled)
+            {
+                HandoverHost.Forget();   // what a recompile does to every static
+                Start("claude");
+                Snapshot("claude");
+            }
+            else _model.Apply("{\"t\":\"clear\",\"why\":\"account\"}");
+            StringAssert.DoesNotContain("still working on it", _record.Message.Text);
+            StringAssert.Contains("the answer was cut off (the chat was closed)", _record.Message.Text);
+            HandoverHost.Forget();
+            Assert.AreEqual(TurnEnd.CutOff, HandoverHost.Find(before).Turns.Single().End, "also on the disk");
+        }
+
         // ---- undo ----
 
         private Action _undoChanged;

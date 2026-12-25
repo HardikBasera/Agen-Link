@@ -63,6 +63,13 @@ namespace AgenLink.Handover
             if (begin)
             {
                 if (!messages) Seen = new Dictionary<string, DateTime>();
+                WorkTurn last = work?.Turns.LastOrDefault();
+                if (last != null && last.End == TurnEnd.Running)
+                {
+                    last.End = TurnEnd.CutOff;   // nothing works on it any more
+                    last.EndNote = "the chat was closed";
+                    HandoverHost.Save(work);
+                }
                 Work next = HandoverHost.Begin(_model.CliId, Work.Chat);
                 // The same chat is still on screen, so what the user left out of it stays left out.
                 if (_model.Lost && work != null && work.Id != _afterAll) { next.LeftOutFrom = work.LeftOutFrom; next.LeftOutTo = work.LeftOutTo; }

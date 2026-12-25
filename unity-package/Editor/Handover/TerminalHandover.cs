@@ -43,8 +43,7 @@ namespace AgenLink.Handover
                 return new TerminalLine
                 {
                     Text = ai + " has read what you did " + (from.Length > 0 ? "with " + from : "here before") + ".", Given = self.Given,
-                    Details = "This is what " + ai + " got. It can look up more if it needs to. Passwords and keys that Agen-Link recognises are taken out; " +
-                              "names, addresses and card numbers are not. Pictures aren't passed on.",
+                    Details = HandoverSays.Details(ai, true),
                 };
             return from.Length == 0 ? null : new TerminalLine { Text = ai + " will look up what you did with " + from + ". " + HandoverHost.CompanyOf(self.Ai) + " gets a short summary." };
         }

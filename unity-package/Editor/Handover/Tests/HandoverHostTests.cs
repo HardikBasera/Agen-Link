@@ -1,5 +1,6 @@
 using System.IO;
 using System.Linq;
+using System.Text;
 using AgenLink.Handover;
 using NUnit.Framework;
 
@@ -30,6 +31,9 @@ public class HandoverHostTests
     }
 
     private string[] Files(string pattern) => Directory.GetFiles(HandoverHost.Root(), pattern, SearchOption.AllDirectories);
+
+    /// <summary>What stands in the file of this conversation.</summary>
+    private string Kept(Work work) => Encoding.UTF8.GetString(HandoverHost.Protector().Unprotect(File.ReadAllBytes(Files(work.Id + ".bin").Single())));
 
     // ---- the switch ----
 
@@ -86,5 +90,23 @@ public class HandoverHostTests
         string text = Told("codex");
         StringAssert.Contains("said after", text);
         StringAssert.DoesNotContain("said while off", text);
+    }
+
+    // ---- what is kept ----
+
+    /// <summary>In the file of the next conversation the words would outlive the 30 days of the one they come from.</summary>
+    [Test]
+    public void TheTextAnAiGot_IsInNoFile()
+    {
+        _lab.Chat("claude", "make the purple door open");
+        TerminalHandover.Begin("codex", false);
+        StringAssert.Contains("purple", HandoverHost.Read(Work.Terminal, 0));
+        StringAssert.DoesNotContain("purple", Kept(HandoverHost.Current(Work.Terminal)));
+
+        Work chat = HandoverHost.Begin("antigravity", Work.Chat);
+        HandoverMessage message = HandoverHost.For(chat);
+        StringAssert.Contains("purple", message.Text);
+        HandoverHost.Given(chat, message);
+        StringAssert.DoesNotContain("purple", Kept(chat));
     }
 }

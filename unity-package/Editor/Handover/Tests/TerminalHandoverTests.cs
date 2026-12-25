@@ -263,8 +263,10 @@ public class TerminalHandoverTests
         List<string> args = Start("codex", without: true);
         Assert.AreEqual("developer_instructions=" + Toml.Str(CliProvider.SystemPrompt), args.Last());
         Assert.IsNull(TerminalHandover.Line());
-        Assert.AreEqual(HandoverHost.DeclinedSentence, HandoverHost.Read(Work.Terminal, 0));
-        Assert.AreEqual(HandoverHost.DeclinedSentence, HandoverHost.Read(Work.Terminal, 1));
+        // It names the way that exists here: the Terminal has no line and no button now.
+        const string declined = "The user has not shared earlier work in this conversation. They can share it by restarting the Terminal.";
+        Assert.AreEqual(declined, HandoverHost.Read(Work.Terminal, 0));
+        Assert.AreEqual(declined, HandoverHost.Read(Work.Terminal, 1));
         Assert.IsNull(TerminalHandover.Line());
 
         StringAssert.Contains(Sentence("Claude"), Start("codex").Last(), "an ordinary Restart offers it again");
@@ -294,6 +296,6 @@ public class TerminalHandoverTests
         _lab.InTerminal("hello");
         _lab.Later();
         Start("codex", without: true);
-        Assert.AreEqual(HandoverHost.DeclinedSentence, HandoverHost.Read(Work.Terminal, 0));
+        Assert.AreEqual(HandoverHost.DeclinedInTerminal, HandoverHost.Read(Work.Terminal, 0));
     }
 }

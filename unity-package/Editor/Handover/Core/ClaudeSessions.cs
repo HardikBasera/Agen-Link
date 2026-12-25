@@ -31,9 +31,9 @@ namespace AgenLink.Handover
             return name.ToString();
         }
 
-        protected override IEnumerable<SessionFile> Files(string projectFolder, DateTime from, DateTime to)
+        protected override IEnumerable<SessionFile> Files(string project, DateTime from, DateTime to)
         {
-            var folder = new DirectoryInfo(Path.Combine(_projects, FolderName(projectFolder)));
+            var folder = new DirectoryInfo(Path.Combine(_projects, FolderName(project)));
             if (!folder.Exists) return new SessionFile[0];
             Guid id;
             // Beside them lie copies that Claude set aside, with longer names.

@@ -52,32 +52,34 @@ namespace AgenLink.Handover
     {
         private const int MostFiles = 20;
 
+        /// <summary>A file of that time is there, but nobody can say what is in it.</summary>
+        protected bool Unread;
+
         /// <summary>The conversations that may hold a message of that time, the newest file first.</summary>
-        protected abstract IEnumerable<SessionFile> Files(string projectFolder, DateTime from, DateTime to);
+        /// <param name="project">The project's folder as <see cref="ProjectKey.Normalize"/> gives it.</param>
+        protected abstract IEnumerable<SessionFile> Files(string project, DateTime from, DateTime to);
 
         public List<Work> Find(string projectFolder, DateTime from, DateTime to, out bool unreadable)
         {
-            unreadable = false;
             var works = new List<Work>();
             var told = new HashSet<string>();   // a branched conversation begins with a copy of the old one
-            List<SessionFile> files;
+            Unread = false;
             try
             {
-                files = Files(projectFolder, from, to).Take(MostFiles).ToList();
+                string project = ProjectKey.Normalize(projectFolder);
+                foreach (SessionFile file in Files(project, from, to).Take(MostFiles))
+                {
+                    file.Read(project, from, to);
+                    Unread |= file.Unclear;
+                    List<WorkTurn> turns = file.Turns.Where(t => told.Add(t.At.Ticks + t.Asked)).OrderBy(t => t.At).ToList();
+                    if (turns.Count > 0) works.Add(new Work { Id = file.Id.Replace("-", ""), Ai = file.Ai, View = Work.Terminal, Started = turns[0].At, Turns = turns });
+                }
             }
             catch (Exception)
             {
-                unreadable = true;
-                return works;
+                Unread = true;
             }
-            foreach (SessionFile file in files)
-            {
-                file.Read(ProjectKey.Normalize(projectFolder), from, to);
-                unreadable |= file.Unclear;
-                List<WorkTurn> turns = file.Turns.Where(t => told.Add(t.At.Ticks + t.Asked)).OrderBy(t => t.At).ToList();
-                if (turns.Count > 0) works.Add(new Work { Id = file.Id.Replace("-", ""), Ai = file.Ai, View = Work.Terminal, Started = turns[0].At, Turns = turns });
-            }
-            unreadable &= works.Count == 0;
+            unreadable = Unread && works.Count == 0;
             return works.OrderByDescending(HandoverRules.LastOf).ToList();
         }
     }

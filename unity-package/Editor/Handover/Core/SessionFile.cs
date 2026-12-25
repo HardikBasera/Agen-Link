@@ -134,13 +134,16 @@ namespace AgenLink.Handover
         }
 
         /// <summary>The path inside the project with forward slashes, "" for the project itself, null for a path outside.</summary>
-        protected string InProject(string path)
+        /// <param name="project">As <see cref="ProjectKey.Normalize"/> gives it.</param>
+        public static string InProject(string project, string path)
         {
             if (string.IsNullOrEmpty(path)) return null;
-            string full = Path.GetFullPath(Path.Combine(_project, path)), normal = ProjectKey.Normalize(full);
-            if (normal == _project) return "";
-            return normal.StartsWith(_project + "/", StringComparison.Ordinal) ? full.Substring(_project.Length + 1, normal.Length - _project.Length - 1).Replace('\\', '/') : null;
+            string full = Path.GetFullPath(Path.Combine(project, path)), normal = ProjectKey.Normalize(full);
+            if (normal == project) return "";
+            return normal.StartsWith(project + "/", StringComparison.Ordinal) ? full.Substring(project.Length + 1, normal.Length - project.Length - 1).Replace('\\', '/') : null;
         }
+
+        protected string InProject(string path) => InProject(_project, path);
 
         // ---- small helpers for the readers ----
 

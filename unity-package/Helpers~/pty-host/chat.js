@@ -107,6 +107,11 @@ var require_policy = __commonJS({
       return action !== "save" || input.id === void 0 || input.id === null || input.id === "";
     }
     var oneLine = (s, max) => String(s == null ? "" : s).replace(/[\p{Cc}\u2028\u2029\s]+/gu, " ").trim().slice(0, max);
+    function some(names, all = names.length) {
+      const shown = names.slice(0, 3).map((n) => oneLine(n, 40));
+      if (all > shown.length) shown.push(`${all - shown.length} more`);
+      return shown.length > 1 ? `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}` : shown[0];
+    }
     var NOTE_FIELDS = ["title", "summary", "body", "type", "tags", "triggers", "scope", "links", "source"];
     function describeRemember(input) {
       const id = oneLine(input.id, 40);
@@ -180,11 +185,11 @@ var require_policy = __commonJS({
       const out = paths.filter((p) => !inside(cwd, p));
       const rel = (p) => inside(cwd, p) ? relOf(cwd, p) : where(cwd, p);
       const verb = (c) => c.kind === "delete" ? "Delete" : c.kind === "add" ? "Create" : "Change";
-      const deletes = list.some((c) => c.kind === "delete");
+      const deletes = list.some((c) => c.kind === "delete"), same = list.every((c) => verb(c) === verb(list[0]));
       return {
         key: !out.length && !deletes && !paths.some((p) => dotted(rel(p))) ? "files" : "file:" + paths.map((p) => where(cwd, p).toLowerCase()).join("|") + (deletes ? ":delete" : ""),
-        title: list.length === 1 ? `${verb(list[0])} ${nameOf(cwd, paths[0])}?` : `Change ${list.length} files?`,
-        detail: out.length ? `wants to write outside your project: ${unique(out.map((p) => where(cwd, p))).join(" and ")}` : list.length === 1 ? `wants to ${verb(list[0]).toLowerCase()} ${rel(paths[0])}.` : `wants to change ${list.length} files in your project.`,
+        title: `${same ? verb(list[0]) : "Change"} ${list.length === 1 ? nameOf(cwd, paths[0]) : some(list.map((c) => nameOf(cwd, c.path)))}?`,
+        detail: out.length ? `wants to write outside your project: ${unique(out.map((p) => where(cwd, p))).join(" and ")}` : list.length === 1 ? `wants to ${verb(list[0]).toLowerCase()} ${rel(paths[0])}.` : `wants to ${same ? verb(list[0]).toLowerCase() : "change"} ${list.length} files in your project.`,
         code: clip(list.length === 1 ? list[0].diff : list.map((c) => `${verb(c)} ${rel(c.path)}
 ${c.diff || ""}`).join("\n\n"))
       };
@@ -200,7 +205,8 @@ ${c.diff || ""}`).join("\n\n"))
         return { key: JSON.stringify([tool, places, filters]), title: "Look outside your project?", detail: `wants to look at ${places.map((p) => plain(p) ? p : JSON.stringify(p)).join(" and ") || "another folder"}.`, code: clip(filters.map((f) => typeof f === "string" ? f : JSON.stringify(f)).join("\n")) };
       }
       if (tool === "Bash" || tool === "PowerShell") {
-        return { key: "cmd:" + input.command, title: "Run a command?", detail: "wants to run a command on your computer" + (input.description ? `: ${input.description}` : "."), code: clip(input.command) };
+        const what = String(input.description || "").trim(), name = oneLine(what, 80).replace(/[.?!]+$/, "");
+        return { key: "cmd:" + input.command, title: name ? `Run a command: ${name}?` : "Run a command?", detail: "wants to run a command on your computer" + (what.length > 80 ? `: ${what}` : "."), code: clip(input.command) };
       }
       if (tool === "WebFetch") {
         let host = "";
@@ -212,10 +218,11 @@ ${c.diff || ""}`).join("\n\n"))
       }
       if (tool === "WebSearch") return { key: "websearch", title: "Search the web?", detail: "wants to look something up online.", code: clip(input.query) };
       if (mine === "agen_delete_gameobjects") {
-        return { key: mine, title: targets.length === 1 ? "Delete an object?" : `Delete ${targets.length} objects?`, detail: "wants to remove this from your scene.", code: clip(targets.join("\n")) };
+        const names = targets.map((t) => t.split("/").pop()).filter((t) => t && !/^-?\d+$/.test(t));
+        return { key: mine, title: names.length ? `Delete ${some(names, targets.length)}?` : targets.length === 1 ? "Delete an object?" : `Delete ${targets.length} objects?`, detail: "wants to remove this from your scene.", code: clip(targets.join("\n")) };
       }
       if (mine === "agen_manage_scene") {
-        const title = { save: "Save your scene?", create: "Create a new scene?" }[input.action] || "Open another scene?";
+        const title = { save: "Save your scene?", create: "Create a new scene?" }[input.action] || (input.path ? `Open ${oneLine(path.posix.basename(String(input.path)), 80)}?` : "Open another scene?");
         return { key: `${mine}:${input.action}:${!!input.force}`, title, detail: input.force ? "wants to do this and throw away unsaved changes." : `wants to ${input.action} a scene.`, code: clip(input.path) };
       }
       if (mine === "agen_manage_asset") {
@@ -224,7 +231,7 @@ ${c.diff || ""}`).join("\n\n"))
       }
       if (mine === "agen_remember") return describeRemember(input);
       if (mine === "agen_execute_code") return { key: "code:" + input.code, title: "Run code inside Unity?", detail: "wants to run this code in your Editor.", code: clip(input.code) };
-      if (mine === "agen_execute_menu_item") return { key: "menu:" + input.menuPath, title: "Use a Unity menu?", detail: "wants to click this menu item.", code: clip(input.menuPath) };
+      if (mine === "agen_execute_menu_item") return { key: "menu:" + input.menuPath, title: input.menuPath ? `Use the menu ${oneLine(input.menuPath, 80)}?` : "Use a Unity menu?", detail: "wants to click this menu item.", code: clip(input.menuPath) };
       if (mine === "agen_apply_fixes") {
         return { key: mine, title: "Apply performance fixes?", detail: "Ctrl+Z can undo scene changes, but not changes to textures, sounds or models.", code: clip((input.fixes || []).map((f) => `${f.type}  ${f.target}`).join("\n")) };
       }
@@ -388,8 +395,9 @@ var require_labels = __commonJS({
           return { key: "Edit " + file, text: fixed(`Changing ${file}`, `Changed ${file}`) };
         case "Patch": {
           const list = input.changes || [], one = list.length === 1 ? path.win32.basename(String(list[0].path)) : "";
-          const [doing, did] = one && list[0].kind === "add" ? ["Writing", "Wrote"] : one && list[0].kind === "delete" ? ["Deleting", "Deleted"] : ["Changing", "Changed"];
-          return { key: "Patch " + (one || list.length), text: fixed(`${doing} ${one || "files"}`, `${did} ${one || list.length + " files"}`) };
+          const all = (kind) => list.length > 0 && list.every((c) => c.kind === kind);
+          const [doing, did] = all("add") ? ["Writing", "Wrote"] : all("delete") ? ["Deleting", "Deleted"] : ["Changing", "Changed"];
+          return { key: `Patch ${did} ${one || list.length}`, text: fixed(`${doing} ${one || "files"}`, `${did} ${one || list.length + " files"}`) };
         }
         case "Glob":
         case "Grep":
@@ -403,6 +411,7 @@ var require_labels = __commonJS({
         case "WebFetch":
           return { key: "page", text: counted("Reading", "Read", "a web page", "web pages") };
         case "TodoWrite":
+        case "update_steps":
         case "TaskCreate":
         case "TaskUpdate":
         case "TaskList":
@@ -641,7 +650,7 @@ var require_session = __commonJS({
         text = String((o.error || {}).message || o.message || text);
       } catch (_) {
       }
-      const why = hint || (/not logged in|\/login|authenticat|unauthorized|oauth token|\b401\b/i.test(text) ? "signin" : /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|fetch failed|unable to connect|connection (error|dropped|refused|reset)|ECONNRESET|network (issue|error)|error sending request|stream disconnected/i.test(text) ? "offline" : LIMIT.test(text) ? "limit" : "");
+      const why = hint || (/not logged in|\/login|authenticat|unauthorized|oauth token|\b401\b/i.test(text) ? "signin" : /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|fetch failed|unable to connect|connection (error|dropped|refused|reset)|ECONNRESET|network (issue|error)|error sending request/i.test(text) ? "offline" : LIMIT.test(text) ? "limit" : "");
       if (why === "signin") return { why, signedOut: true, text: "You need to sign in again." };
       if (why === "offline") return { why, text: ai + " can't be reached. Check your internet connection, then try again." };
       return { why, text: text || "Something went wrong. Try sending that again." };
@@ -654,6 +663,7 @@ var require_session = __commonJS({
       return line.length > 200 ? line.slice(0, 201).replace(/\S*$/, "").trim() : line;
     }
     var left = (steps, key) => (Array.isArray(steps) ? steps : []).filter((s) => s && s.status !== "completed" && s[key]).map((s) => String(s[key]));
+    var titleOf = (m) => (m.text || ((m.attachments || [])[0] || {}).name || "New chat").slice(0, 80);
     function killTree(child) {
       if (process.platform === "win32" && child.pid) spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", timeout: 5e3 });
       child.kill();
@@ -702,12 +712,14 @@ var require_session = __commonJS({
         this.live = null;
         this.stopping = false;
         this.held = null;
+        this.resets = 0;
       }
       /**
        * After an Agen-Link update Unity hands over the items the old helper showed, in a file that is read once and deleted.
        * Called before anyone connects, so the first snapshot already holds them. Without them the chat goes on, with a note.
        */
       restore(file) {
+        this.unseen = !!this.cfg.resume;
         if (!file) return;
         let items = null;
         try {
@@ -724,7 +736,7 @@ var require_session = __commonJS({
           return;
         }
         for (const i of items) {
-          if ((i.kind === "ask" || i.kind === "question") && i.status === "open") i.status = "denied";
+          if ((i.kind === "ask" || i.kind === "question") && i.status === "open") i.status = "closed";
           if (i.kind === "step" && i.status === "run") {
             i.running = 0;
             i.failed = i.count;
@@ -734,14 +746,24 @@ var require_session = __commonJS({
           if (n) this.nextId = Math.max(this.nextId, Number(n[1]) + 1);
         }
         this.items = items;
+        this.unseen = false;
+        const first = items.find((i) => i.kind === "user");
+        if (first) this.session.title = titleOf(first);
       }
       // ---- telling Unity ----
       snapshot() {
         return { t: "snapshot", session: this.session, items: this.items, ...this.lost ? { lost: true } : {} };
       }
-      /** The AI's own conversation is gone (deleted, or cleaned up). Unity is told once, so that it counts what follows as a new one. */
+      /**
+       * Every start without the AI's own conversation comes here: it is gone (deleted, or cleaned up), or never began, because the program
+       * was ended first. Unity is told once, so that it counts what follows as a new one.
+       */
       lose() {
-        this.put({ kind: "turn", status: "note", message: `${this.ai} lost this chat and starts without the earlier messages.` });
+        const message = `${this.ai} lost this chat and starts without the earlier messages.`;
+        const since = this.items.slice(this.items.findLastIndex((i) => i.message === message) + 1);
+        if (!this.unseen && !since.some((i) => i.kind === "user")) return;
+        this.unseen = false;
+        this.put({ kind: "turn", status: "note", message });
         this.lost = true;
         if (this.out(this.snapshot()) !== false) this.lost = false;
       }
@@ -774,6 +796,7 @@ var require_session = __commonJS({
       async start(resume) {
         const run = this.run = {};
         this.set({ phase: "starting", error: "", login: null });
+        if (resume) this.sid = resume;
         const who = await account.status(this.cfg);
         if (this.run !== run) return;
         this.set({ account: { email: who.email, plan: who.plan, method: who.method } });
@@ -794,10 +817,8 @@ var require_session = __commonJS({
         ];
         if (s.model && s.model !== "default") args.push("--model", s.model);
         if (s.effort) args.push("--effort", s.effort);
-        if (resume) {
-          args.push("--resume", resume);
-          this.sid = resume;
-        }
+        if (resume) args.push("--resume", resume);
+        else this.lose();
         const child = this.spawnCli(args);
         this.resuming = !!resume;
         const init = await this.control({ subtype: "initialize" });
@@ -864,7 +885,6 @@ var require_session = __commonJS({
             this.child = null;
             this.resetRun();
             this.sid = null;
-            this.lose();
             this.start();
             return;
           }
@@ -937,7 +957,7 @@ var require_session = __commonJS({
           if (unity !== this.session.unity) this.set({ unity });
         } else if (m.type === "rate_limit_event") {
           const r = m.rate_limit_info || {};
-          if (this.turn) this.turn.resets = r.status === "rejected" ? r.resetsAt : 0;
+          this.resets = r.status === "rejected" ? r.resetsAt : 0;
         } else if (m.parent_tool_use_id) {
         } else if (m.type === "stream_event") {
           this.held = null;
@@ -1009,6 +1029,7 @@ var require_session = __commonJS({
         if (this.resuming) return void 0;
         if (this.held && m.num_turns === 0 && !m.is_error && (m.user_message_uuid ? m.user_message_uuid === this.held : !m.result)) {
           this.held = null;
+          if (this.stopping) this.interrupt();
           return void 0;
         }
         if (this.stopping) return this.finishStop();
@@ -1018,7 +1039,7 @@ var require_session = __commonJS({
           return this.set({ phase: "ready" });
         }
         const limited = m.api_error === "usage_limit_reached" || m.api_error_status === 429;
-        return this.failTurn(m.result || (m.errors || []).join("\n"), limited ? "limit" : "", limited && this.turn ? iso(this.turn.resets) : "");
+        return this.failTurn(m.result || (m.errors || []).join("\n"), limited ? "limit" : "", limited ? iso(this.resets) : "");
       }
       failTurn(text, hint, until) {
         const f = friendly(text, this.ai, hint);
@@ -1058,6 +1079,7 @@ var require_session = __commonJS({
           if (d.allow) return yes(input);
           key = d.key;
           item = { kind: "ask", title: d.title, detail: d.detail, code: d.code, status: "open" };
+          if (!/^(Write|Edit|MultiEdit|NotebookEdit|Patch)$/.test(tool)) item.act = crypto.createHash("sha256").update(d.key + "\n" + d.code).digest("hex").slice(0, 16);
         }
         this.put(item);
         this.open.set(item.id, { item, yes, no, key, input, request });
@@ -1072,8 +1094,9 @@ var require_session = __commonJS({
         act(a);
         if (!this.open.size && this.turn && !this.stopping) this.set({ phase: "working" });
       }
+      /** Not 'denied': that is only a click on No, and the next AI is told what the user refused. */
       closeAsks(request) {
-        for (const [id, a] of [...this.open]) if (!request || a.request === request) this.settle(id, "denied", (x) => {
+        for (const [id, a] of [...this.open]) if (!request || a.request === request) this.settle(id, "closed", (x) => {
           if (!request) x.no(NO);
         });
       }
@@ -1136,6 +1159,7 @@ var require_session = __commonJS({
         }
       }
       async send(c) {
+        this.news = [this.news, c.news].filter(Boolean).join("\n");
         if (this.session.phase === "paused") return this.out({ t: "rejected", text: c.text, attachments: c.attachments || [], message: `${this.ai} is paused for an update. Send your message again when it's back.` });
         if (this.session.phase !== "ready") return this.out({ t: "rejected", text: c.text, attachments: c.attachments || [], message: `${this.ai} isn't ready yet.` });
         let content;
@@ -1146,19 +1170,20 @@ var require_session = __commonJS({
         }
         const user = this.put({ kind: "user", text: c.text || "", attachments: (c.attachments || []).map(({ name, kind, path: path2 }) => ({ name, kind, path: path2 })) });
         const turn = this.turn = { user: user.id, at: Date.now(), changes: { objects: [], files: [] }, open: [] };
-        this.set({ phase: "working", error: "", title: this.session.title || (c.text || (c.attachments[0] || {}).name || "New chat").slice(0, 80) });
+        this.set({ phase: "working", error: "", title: this.session.title || titleOf(c) });
         const hand = c.handover && String(c.handover.text || "").trim() ? c.handover : null;
-        const hidden = [c.news && `[From Agen-Link] ${c.news}`, hand && hand.text].filter(Boolean).join("\n\n");
+        const hidden = [this.news && `[From Agen-Link] ${this.news}`, hand && hand.text].filter(Boolean).join("\n\n");
         if (hidden) {
           const way = await this.tell(content, hidden);
           if (this.turn !== turn) return void 0;
-          if (hand) this.put({ kind: "handover", from: String(hand.from || ""), text: hand.text, way });
+          if (way) this.news = "";
+          if (way && hand) this.put({ kind: "handover", from: String(hand.from || ""), text: hand.text, way });
         }
         return this.deliver(content);
       }
       /**
        * Gives the AI a text that is not the user's words, without breaking their @file and /command. Claude keeps such a message for its
-       * next request and does not answer it. @returns how it went, for the item Unity keeps
+       * next request and does not answer it. @returns how it went, for the item Unity keeps; empty when it can't go with this message
        */
       async tell(content, text) {
         if (number(this.version) < number(HOLDS)) return this.behind(content, text);
@@ -1220,6 +1245,8 @@ var require_session = __commonJS({
         this.kill();
         this.resetRun();
         this.items = [];
+        this.unseen = false;
+        this.news = "";
         this.allowed.clear();
         this.sid = null;
         this.session.title = "";
@@ -1243,6 +1270,10 @@ var require_session = __commonJS({
         });
       }
       async signOut() {
+        if (this.turn) {
+          this.closeAsks();
+          this.endTurn("stopped", "Stopped.");
+        }
         this.clear("account");
         this.set({ phase: "starting", error: "" });
         await account.signOut(this.cfg);
@@ -1344,8 +1375,8 @@ var require_codex = __commonJS({
     function kindOf(info) {
       if (typeof info === "string") return /limit|budget/i.test(info) ? "limit" : info === "unauthorized" ? "signin" : "";
       if (!info || typeof info !== "object") return "";
-      const { httpStatusCode: status } = Object.values(info)[0] || {};
-      return !status ? "offline" : status === 401 ? "signin" : status === 429 ? "limit" : "";
+      const [name] = Object.keys(info), { httpStatusCode: status } = info[name] || {};
+      return status === 401 ? "signin" : status === 429 ? "limit" : !status && /ConnectionFailed$/.test(name) ? "offline" : "";
     }
     var patch = (changes) => ({ changes: (changes || []).map((c) => ({ path: c.path, to: (c.kind || {}).move_path || void 0, kind: (c.kind || {}).type, diff: c.diff })) });
     var CodexSession2 = class _CodexSession extends RpcSession {
@@ -1358,6 +1389,7 @@ var require_codex = __commonJS({
       async start(resume) {
         const run = this.run = {};
         this.set({ phase: "starting", error: "", login: null });
+        if (resume) this.sid = resume;
         const child = this.spawnCli([...this.cfg.exeArgs || [], "app-server", ...this.cfg.args || [], "-c", `mcp_servers.${SERVER}.default_tools_approval_mode="prompt"`]);
         const stale = () => this.run !== run || this.child !== child;
         const hello = await this.request("initialize", { clientInfo: CLIENT, capabilities: null });
@@ -1380,15 +1412,15 @@ var require_codex = __commonJS({
         const params = { cwd: this.cfg.cwd, model, ...this.cfg.prompt ? { developerInstructions: this.cfg.prompt } : {}, ...this.safety(true) };
         let thread = resume ? await this.request("thread/resume", { threadId: resume, ...params }) : { error: true };
         if (stale()) return;
-        const lost = resume && thread.error;
-        if (thread.error) thread = await this.request("thread/start", params);
+        const anew = thread.error;
+        if (anew) thread = await this.request("thread/start", params);
         if (stale()) return;
         if (thread.error) {
           this.kill();
           return this.set({ phase: "error", error: thread.error.message || `${this.ai} couldn't start a chat.` });
         }
         this.sid = thread.thread.id;
-        if (lost) this.lose();
+        if (anew) this.lose();
         const usable = !models.length || models.some((m) => m.id === thread.model);
         const picked = usable ? thread.model : ((list.data || []).find((m) => m.isDefault) || { model: models[0].id }).model;
         const wanted = !models.length ? "" : s.model && s.model !== "default" && !model ? s.model : usable ? "" : thread.model;
@@ -1643,7 +1675,7 @@ var require_antigravity = __commonJS({
         default:
       }
       if (call.kind === "edit" || diffs.length) {
-        const changes = diffs.length ? diffs.map((d) => ({ path: local(d.path), kind: d.oldText == null ? "add" : "update", diff: d.oldText == null ? d.newText || "" : [lines(d.oldText, "- "), lines(d.newText, "+ ")].filter(Boolean).join("\n") })) : (at.length ? at : [a.Path].filter(Boolean)).map((p) => ({ path: p, kind: call.name === "write_file" && !a.Overwrite && !fs.existsSync(p) ? "add" : "update", diff: a.Content || "" }));
+        const changes = diffs.length ? diffs.map((d) => ({ path: local(d.path), kind: d.oldText == null ? "add" : "update", diff: d.oldText == null ? d.newText || "" : [lines(d.oldText, "- "), lines(d.newText, "+ ")].filter(Boolean).join("\n") })) : (at.length ? at : [a.Path].filter(Boolean)).map((p) => ({ path: p, kind: fs.existsSync(p) ? "update" : "add", diff: a.Content || "" }));
         return ["Patch", { changes }];
       }
       if (call.kind === "read" && place) return ["Read", { file_path: place }];
@@ -1657,6 +1689,7 @@ var require_antigravity = __commonJS({
       async start(resume) {
         const run = this.run = {};
         this.set({ phase: "starting", error: "", login: null });
+        if (resume) this.sid = resume;
         const dir = path.join(this.cfg.home, "antigravity-cli");
         try {
           fs.mkdirSync(dir, { recursive: true });
@@ -1686,7 +1719,7 @@ var require_antigravity = __commonJS({
         }
         this.signedIn = true;
         this.sid = resumed ? resume : s.sessionId;
-        if (resume && !resumed) this.lose();
+        if (!resumed) this.lose();
         const tier = (((s._meta || {}).antigravity || {}).tier || {}).name || this.session.account.plan;
         this.set({ account: { email: "", plan: tier || "", method: "google" }, unity: mcp ? this.session.unity : "missing" });
         const { model, effort } = this.session;
@@ -1744,6 +1777,7 @@ var require_antigravity = __commonJS({
       // ---- talking ----
       /** A document in the message. agy keeps it in the user's message, so the mark at its end is what a reader cuts it out by. */
       async tell(content, text) {
+        if (/^\s*\/(usage|compact)\s*$/i.test(content.find((c) => c.type === "text").text)) return "";
         if (!this.embeds) return this.behind(content, text);
         content.push({ type: "told", text: text.endsWith("\n" + END) ? text : `${text}
 ${END}` });
@@ -1763,13 +1797,11 @@ ${END}` });
         if (this.stopping) return this.finishStop();
         this.closeAsks();
         if (r.error) return this.failTurn(r.error.message);
-        const own = this.warning;
-        if (own && !r.usage) {
+        if (this.warning) {
+          const said = this.warning.text.replace(/^\s*⚠\s*/, "").trim();
           this.warning = null;
-          const said = own.text.replace(/^\s*⚠\s*/, "").trim();
           return this.failTurn((/Message: (.+?), Status:/.exec(said) || [])[1] || said);
         }
-        this.showWarning();
         const cut = { max_tokens: "The reply was too long and was cut off. Ask it to carry on.", max_turn_requests: "It stopped after a lot of steps. Ask it to carry on.", refusal: `${this.ai} can't help with that.` }[r.stopReason];
         this.endTurn(cut ? "error" : "ok", cut || "");
         return this.set({ phase: "ready" });
@@ -1779,7 +1811,7 @@ ${END}` });
       }
       onNote(method, p) {
         const u = p.update || {};
-        if (method !== "session/update" || p.sessionId !== this.sid) return;
+        if (method !== "session/update" || p.sessionId !== this.sid || this.session.phase === "starting") return;
         if (u.sessionUpdate === "config_option_update") this.readOptions(u.configOptions);
         else if (!this.turn) {
         } else if (u.sessionUpdate === "agent_message_chunk" && u.content && u.content.type === "text") {
@@ -1787,7 +1819,8 @@ ${END}` });
           this.showWarning();
           if (id !== this.liveId && /^\n⚠ [^]+\n$/.test(text)) this.warning = { id, text };
           else this.stream(id, text);
-        } else if (u.sessionUpdate === "plan") this.turn.open = left(u.entries, "content");
+        } else if (u.sessionUpdate === "usage_update") this.showWarning();
+        else if (u.sessionUpdate === "plan") this.turn.open = left(u.entries, "content");
         else if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update") this.onTool(u);
       }
       /** It was Gemini's own words after all. */

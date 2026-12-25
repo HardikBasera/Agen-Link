@@ -1368,7 +1368,7 @@ var ring = Buffer.alloc(0);
 var client = null;
 var cols = COLS;
 var rows = ROWS;
-for (const name of Object.keys(process.env)) if (/^(UBPTY_|AGEN_LINK_LIVE$)/i.test(name)) delete process.env[name];
+for (const name of Object.keys(process.env)) if (/^(UBPTY_|(AGEN_LINK_LIVE|CLAUDECODE|CLAUDE_CODE_ENTRYPOINT)$)/i.test(name)) delete process.env[name];
 var term = pty.spawn(CMD, ARGS, {
   name: "xterm-256color",
   cols,
@@ -1449,10 +1449,6 @@ function touchLive() {
   try {
     fs.utimesSync(LIVE, now, now);
   } catch (_) {
-    try {
-      fs.writeFileSync(LIVE, "");
-    } catch (_2) {
-    }
   }
 }
 if (PARENT_PID) {

@@ -1,0 +1,468 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using AgenLink.Chat;
+using AgenLink.UserMemory;
+using Newtonsoft.Json.Linq;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEngine.UIElements;
+
+namespace AgenLink.Handover.Tests
+{
+    /// <summary>
+    /// The Chat's side of the handover, with the real host in a folder of its own. The chat helper is a stand-in: these tests send
+    /// its events. The user's own record is never read or written.
+    /// </summary>
+    public class ChatRecordTests
+    {
+        private sealed class TurnAround : IKeyProtector
+        {
+            public string Name => "test";
+            public bool Available => true;
+            public byte[] Protect(byte[] key) => key.Select(b => (byte)~b).ToArray();
+            public byte[] Unprotect(byte[] wrapped) => wrapped.Select(b => (byte)~b).ToArray();
+        }
+
+        private static readonly string[] Keys =
+        {
+            "AgenLink.Handover.chat", "AgenLink.Handover.terminal", "AgenLink.Handover.Seen", "AgenLink.Handover.Sent", "AgenLink.Chat.Kept.claude", "AgenLink.Chat.Kept.codex",
+            "AgenLink.Chat.Kept.antigravity", "AgenLink.Chat.Cli",
+        };
+
+        private readonly Dictionary<string, string> _before = new Dictionary<string, string>();
+        private string _top, _real;
+        private string[] _realFiles;
+        private Func<string> _root, _project;
+        private Func<DateTime> _clock;
+        private Func<IKeyProtector> _protector;
+        private Func<string, IAiSessions> _sessions;
+        private DateTime _now;
+
+        private ChatModel _model;
+        private ChatRecord _record;
+        private Action _changed;
+
+        [SetUp]
+        public void SetUp()
+        {
+            foreach (string key in Keys) { _before[key] = SessionState.GetString(key, ""); SessionState.EraseString(key); }
+            _root = HandoverHost.Root; _project = HandoverHost.ProjectFolder; _clock = HandoverHost.Clock; _protector = HandoverHost.Protector; _sessions = HandoverHost.Sessions;
+            _real = _root();
+            _realFiles = Files(_real);
+            _top = Path.Combine(Path.GetTempPath(), "agenlink-record-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path.Combine(_top, "My Game", "Assets"));
+            _now = new DateTime(2026, 12, 25, 9, 0, 0, DateTimeKind.Utc);
+            HandoverHost.Root = () => Path.Combine(_top, "handover");
+            HandoverHost.ProjectFolder = () => Path.Combine(_top, "My Game");
+            HandoverHost.Clock = () => _now;
+            HandoverHost.Protector = () => new TurnAround();
+            HandoverHost.Sessions = ai => null;
+            HandoverHost.Forget();
+            Start("claude");
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            HandoverHost.Changed -= _changed;
+            HandoverHost.Root = _root; HandoverHost.ProjectFolder = _project; HandoverHost.Clock = _clock; HandoverHost.Protector = _protector; HandoverHost.Sessions = _sessions;
+            HandoverHost.Forget();
+            foreach (KeyValuePair<string, string> k in _before) if (k.Value.Length > 0) SessionState.SetString(k.Key, k.Value); else SessionState.EraseString(k.Key);
+            Directory.Delete(_top, true);
+        }
+
+        private static string[] Files(string folder) => string.IsNullOrEmpty(folder) || !Directory.Exists(folder) ? new string[0] : Directory.GetFiles(folder, "*", SearchOption.AllDirectories).OrderBy(f => f).ToArray();
+
+        /// <summary>A chat window that connects: wired as the Chat's view does it.</summary>
+        private void Start(string ai)
+        {
+            if (_changed != null) HandoverHost.Changed -= _changed;
+            SessionState.SetString("AgenLink.Chat.Cli", ai);
+            _model = new ChatModel();
+            _record = new ChatRecord(_model);
+            _changed = _record.Changed;
+            HandoverHost.Changed += _changed;
+            _model.Reset = _record.Opened;
+            _model.ItemChanged = (item, isNew) => { if (isNew) _record.Item(item); };
+        }
+
+        private void Snapshot(string ai, params string[] items) =>
+            _model.Apply(("{'t':'snapshot','session':{'phase':'ready','cli':'" + ai + "','conversation':'c-" + ai + "'},'items':[" + string.Join(",", items) + "]}").Replace('\'', '"'));
+
+        private void Item(string json) => _model.Apply("{\"t\":\"item\",\"item\":" + json.Replace('\'', '"') + "}");
+
+        private static string User(string id, string text) => "{'id':'" + id + "','kind':'user','text':'" + text + "'}";
+        private static string End(string id, string turn, string status = "ok") => "{'id':'" + id + "','kind':'turn','turn':'" + turn + "','status':'" + status + "'}";
+
+        private void Say(string id, string text, string turn, string status = "ok")
+        {
+            _now = _now.AddMinutes(1);
+            Item(User(id, text));
+            _now = _now.AddMinutes(1);
+            Item(End(turn, id, status));
+        }
+
+        /// <summary>As the user picks another AI: the chat is left and the new helper starts, with the earlier chat if there is one.</summary>
+        private ChatView.HelperStart Switch(string to)
+        {
+            _record.Leave();
+            SessionState.SetString("AgenLink.Chat.Cli", to);
+            _model.Clear();
+            ChatView.HelperStart back = _record.Back(to);
+            Snapshot(to, back == null ? new string[0] : back.Items.Select(i => i.ToString()).ToArray());
+            return back;
+        }
+
+        private JObject Send()
+        {
+            var command = new JObject { ["t"] = "send", ["text"] = "next" };
+            _record.Sending(command);
+            return command;
+        }
+
+        private static Work Chat => HandoverHost.Current(Work.Chat);
+
+        [Test]
+        public void Switch_TellsTheNextAi_OnceTheMessageCarriedIt()
+        {
+            Snapshot("claude");
+            Say("i1", "make the door open", "i2");
+            Switch("codex");
+            Assert.IsTrue(_record.Message.Waiting);
+            Assert.AreEqual("Claude", _record.Message.From);
+            Assert.AreEqual("make the door open", _record.Message.LastAsked);
+
+            JObject command = Send();
+            Assert.AreEqual("Claude", (string)command["handover"]["from"]);
+            StringAssert.Contains("make the door open", (string)command["handover"]["text"]);
+            Item(User("i1", "next"));
+            Assert.IsTrue(_record.Message.Waiting, "only the item of the summary proves that it arrived");
+            Item("{'id':'i2','kind':'handover','from':'Claude','text':'x'}");
+            Assert.IsFalse(_record.Message.Waiting);
+            Assert.AreEqual((string)command["handover"]["text"], Chat.Given);
+            Assert.AreEqual("codex", Chat.Ai);
+            Item(End("i3", "i1"));
+            Assert.AreEqual("next", Chat.Turns.Single().Asked);
+        }
+
+        [Test]
+        public void GoingBack_BringsTheChatBack_AndTellsOnlyWhatHappenedMeanwhile()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            string claude = Chat.Id;
+            Assert.IsNull(Switch("codex"));
+            Send();
+            Say("i1", "make it red", "i2");
+            Item("{'id':'i3','kind':'handover','from':'Claude','text':'x'}");
+
+            ChatView.HelperStart back = Switch("claude");
+            Assert.AreEqual("c-claude", back.Conversation);
+            Assert.AreEqual("make a door", (string)back.Items[0]["text"]);
+            Assert.AreEqual(claude, Chat.Id);
+            Assert.AreEqual("ChatGPT", _record.Message.From);
+            StringAssert.Contains("make it red", _record.Message.Text);
+            StringAssert.DoesNotContain("make a door", _record.Message.Text);
+            Assert.AreEqual(1, Chat.Turns.Count, "nothing is recorded twice");
+        }
+
+        [Test]
+        public void NewChat_DrawsALine_AndForgetsTheOtherChats()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");
+            _model.Apply("{\"t\":\"clear\",\"why\":\"new\"}");
+            Assert.IsFalse(_record.Message.Waiting);
+            Assert.IsNull(Switch("claude"), "Claude starts fresh too");
+            Assert.IsFalse(_record.Message.Waiting);
+        }
+
+        [Test]
+        public void SigningIn_StartsANewChat_ThatIsToldTheOldOne()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            string first = Chat.Id;
+            _model.Apply("{\"t\":\"clear\",\"why\":\"account\"}");
+            Assert.AreNotEqual(first, Chat.Id);
+            Assert.IsTrue(_record.Message.Waiting && _record.Message.SameAi);
+        }
+
+        [Test]
+        public void ARefusedMessage_LeavesEverythingWaiting()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");
+            Send();
+            _record.Rejected();
+            Assert.IsTrue(_record.Message.Waiting);
+            Assert.IsFalse(_record.Failed);
+            Assert.AreEqual("", Chat.Given);
+        }
+
+        [Test]
+        public void WhenItDidNotArrive_ItSaysSo_AndTheNextMessageCarriesItAgain()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");
+            Send();
+            Say("i1", "next", "i2");
+            Assert.IsTrue(_record.Failed);
+            Assert.IsTrue(_record.Message.Waiting);
+            _record.TryAgain();
+            Assert.IsFalse(_record.Failed);
+            Assert.IsNotNull(Send()["handover"]);
+        }
+
+        [Test]
+        public void LeavingItOut_AndTellingItAfterAll()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");
+            _record.LeaveOut();
+            Assert.IsFalse(_record.Message.Waiting);
+            Assert.AreEqual("Claude", _record.Left.From);
+            Assert.IsNull(Send()["handover"]);
+            _record.TellAfterAll();
+            Assert.IsTrue(_record.Message.Waiting && _record.Message.AfterAll);
+            Send();
+            Item(User("i1", "next"));
+            Item("{'id':'i2','kind':'handover','from':'Claude','text':'x'}");
+            Assert.IsFalse(HandoverRules.LeftOut(Chat));
+            Assert.IsFalse(_record.Left.Waiting);
+        }
+
+        [Test]
+        public void DeleteTheRecord_WhatWasSaidBeforeIsNotRecordedAgain()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");
+            HandoverHost.DeleteRecord();
+            Assert.IsFalse(_record.Message.Waiting);
+            Assert.AreEqual(0, Files(_top).Count(f => f.EndsWith(".bin")));
+            Switch("claude");   // back to the kept chat, whose words are gone from the record
+            Assert.IsNotEmpty(_model.Items, "the chat itself is still there");
+            Assert.IsEmpty(Chat.Turns);
+            Say("i3", "make a wall", "i4");
+            Assert.AreEqual("make a wall", Chat.Turns.Single().Asked);
+        }
+
+        [Test]
+        public void ARecompile_GoesOnWithTheSameChat_AndSeesASummaryThatArrivedMeanwhile()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");
+            JObject command = Send();
+            Item(User("i1", "next"));
+            string id = Chat.Id;
+
+            HandoverHost.Forget();   // what a recompile does to every static
+            Start("codex");
+            Snapshot("codex", User("i1", "next"), "{'id':'i2','kind':'handover','from':'Claude','text':'x'}", End("i3", "i1"));
+            Assert.AreEqual(id, Chat.Id);
+            Assert.AreEqual((string)command["handover"]["text"], Chat.Given);
+            Assert.IsFalse(_record.Message.Waiting);
+            Assert.AreEqual(1, Chat.Turns.Count);
+        }
+
+        [Test]
+        public void AStopForTheSwitch_WasNotTheUsersWishToEndTheWork()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2", "stopped");
+            _record.Leave();
+            Assert.AreEqual(TurnEnd.CutOff, Chat.Turns.Single().End);
+            Assert.AreEqual("the user switched AI", Chat.Turns.Single().EndNote);
+        }
+
+        [Test]
+        public void SwitchedOff_NothingIsKept_AndOnAgainOnlyWhatIsSaidFromThenOn()
+        {
+            Snapshot("claude");
+            HandoverHost.On = false;
+            Say("i1", "make a door", "i2");
+            Assert.IsEmpty(Files(_top).Where(f => f.EndsWith(".bin")));
+            HandoverHost.On = true;
+            Say("i3", "make a wall", "i4");
+            Assert.AreEqual("make a wall", Chat.Turns.Single().Asked);
+        }
+
+        [Test]
+        public void AReplyThatRanWhenUnityClosed_WasCutOff()
+        {
+            Snapshot("claude");
+            _now = _now.AddMinutes(1);
+            Item(User("i1", "make a door"));   // the helper sends this before it says "working"
+            Assert.AreEqual(TurnEnd.Running, Chat.Turns.Single().End);
+            string before = Chat.Id;
+            HandoverHost.Forget();
+            SessionState.EraseString("AgenLink.Handover.chat");   // Unity was closed
+            Start("claude");
+            Snapshot("claude");
+            Assert.AreEqual(TurnEnd.CutOff, HandoverHost.Find(before).Turns.Single().End);
+            Assert.AreEqual("the chat was closed", HandoverHost.Find(before).Turns.Single().EndNote);
+            StringAssert.Contains("make a door", _record.Message.Text);
+            Assert.IsTrue(_record.Message.SameAi);
+        }
+
+        [Test]
+        public void NothingIsWrittenOutsideTheTestFolder()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");
+            Send();
+            Say("i1", "next", "i2");
+            _record.LeaveOut();
+            HandoverHost.DeleteRecord();
+            CollectionAssert.AreEqual(_realFiles, Files(_real), "the user's own record is untouched");
+            Assert.IsTrue(Files(_top).All(f => f.StartsWith(_top)));
+        }
+
+        [Test]
+        public void AKeptChatWhoseHelperDidNotStart_LosesNothing()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            string claude = Chat.Id;
+            Switch("codex");
+            _record.Leave();
+            SessionState.SetString("AgenLink.Chat.Cli", "claude");
+            _model.Clear();
+            Assert.IsNotNull(_record.Back("claude"));
+            _record.Save();   // what the chat does when the helper stops
+            Assert.AreEqual("make a door", HandoverHost.Find(claude).Turns.Single().Asked);
+            _record.Leave();   // on to another AI before it ever started
+            Assert.IsNotNull(_record.Back("claude"), "still kept");
+        }
+
+        [Test]
+        public void AHelperThatStops_EndsTheReply()
+        {
+            Snapshot("claude");
+            _now = _now.AddMinutes(1);
+            Item(User("i1", "make a door"));
+            _model.Phase = "offline";
+            _record.Save();
+            Assert.AreEqual(TurnEnd.CutOff, Chat.Turns.Single().End);
+        }
+
+        [Test]
+        public void ALostConversation_IsANewOne_ThatIsToldTheOldOne()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            string first = Chat.Id;
+            _model.Apply(("{'t':'snapshot','lost':true,'session':{'phase':'ready','cli':'claude'},'items':[" + User("i1", "make a door") + "," + End("i2", "i1") + "]}").Replace('\'', '"'));
+            Assert.AreNotEqual(first, Chat.Id);
+            Assert.IsEmpty(Chat.Turns, "the messages on screen belong to the lost conversation");
+            Assert.IsTrue(_record.Message.Waiting && _record.Message.SameAi);
+        }
+
+        // ---- the switch and the menu ----
+
+        [Test]
+        public void Settings_OffDeletesWhatWasKept_AndIsHiddenWhereNothingCanBeKept()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Assert.IsTrue(HandoverHost.On && HandoverHost.Usable());
+            Assert.IsNotEmpty(Files(_top).Where(f => f.EndsWith(".bin")));
+            HandoverHost.On = false;
+            Assert.IsEmpty(Files(_top).Where(f => f.EndsWith(".bin")));
+            Assert.IsFalse(HandoverHost.On);
+            Switch("codex");
+            Assert.IsFalse(_record.Message.Waiting);
+            HandoverHost.Root = () => null;
+            HandoverHost.Forget();
+            Assert.IsFalse(HandoverHost.Usable());
+            Assert.IsFalse(HandoverHost.On);
+        }
+
+        [Test]
+        public void TheMenu_SaysThatTheChatIsKept_OnlyWhenThereIsOne()
+        {
+            Snapshot("claude");
+            var menu = new VisualElement();
+            ChatMenus.FillAi(menu, _model, id => { });
+            StringAssert.Contains("Switching AI starts a new chat", TextOf(menu));
+            Say("i1", "make a door", "i2");
+            ChatMenus.FillAi(menu = new VisualElement(), _model, id => { });
+            StringAssert.Contains("Your chat with Claude is kept. The new AI gets a short summary of it.", TextOf(menu));
+        }
+
+        [Test]
+        public void From_NamesTheOtherAis_NotTheOneThatAsks()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");
+            Say("i1", "make a wall", "i2");
+            _model.Apply("{\"t\":\"clear\",\"why\":\"account\"}");
+            Assert.AreEqual("Claude", _record.Message.From, "its own earlier chat is in the text, but no news about another AI");
+            Assert.IsFalse(_record.Message.SameAi);
+        }
+
+        // ---- the line and the chat ----
+
+        private static string TextOf(VisualElement e) => string.Join(" ", e.Query<Label>().ToList().Where(l => ChatUpdate.Shown(l)).Select(l => l.text));
+
+        [Test]
+        public void TheLine_SaysWhatWaits_AndGoesAwayWithIt()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            var line = new HandoverLine(_model, _record);
+            _record.Redraw = line.Draw;
+            Assert.IsFalse(ChatUpdate.Shown(line), "nothing was done elsewhere");
+
+            Switch("codex");
+            Assert.AreEqual("ChatGPT will know what you did with Claude. OpenAI gets a short summary with your next message.", line.Line.text);
+            Assert.AreEqual("Start without it", line.LeaveButton.Q<Label>().text);
+            Assert.IsFalse(ChatUpdate.Shown(line.TellButton));
+
+            _record.LeaveOut();
+            Assert.AreEqual("ChatGPT doesn't know about your work with Claude.", line.Line.text);
+            Assert.IsTrue(ChatUpdate.Shown(line.TellButton) && !ChatUpdate.Shown(line.LeaveButton) && !ChatUpdate.Shown(line.SeeButton));
+
+            _record.TellAfterAll();
+            Send();
+            Say("i1", "next", "i2");
+            Assert.AreEqual("ChatGPT didn't get the summary.", line.Line.text);
+            Assert.IsTrue(ChatUpdate.Shown(line.AgainButton));
+            _record.TryAgain();
+            Assert.AreEqual("Leave it out", line.LeaveButton.Q<Label>().text, "the chat has messages now");
+            Send();
+            Item("{'id':'i3','kind':'handover','from':'Claude','text':'x'}");
+            Assert.IsFalse(ChatUpdate.Shown(line));
+        }
+
+        [Test]
+        public void TheThread_ShowsTheSummaryAndTheEmptyChatOffersToGoOn()
+        {
+            Snapshot("claude");
+            Say("i1", "make a door", "i2");
+            Switch("codex");
+            string suggested = null, switched = null;
+            var thread = new ChatThread(_model, c => { }, t => suggested = t, () => _record.Message, id => switched = id);
+            thread.Rebuild();
+            StringAssert.Contains("Last you asked Claude: \"make a door\"", TextOf(thread));
+            StringAssert.DoesNotContain("Build a cannon", TextOf(thread));
+            StringAssert.Contains("Go on with this", TextOf(thread));
+
+            Snapshot("codex", User("i1", "next"), "{'id':'i2','kind':'handover','from':'Claude','text':'the exact text'}", "{'id':'i3','kind':'turn','turn':'i1','status':'error','why':'limit','message':'You have reached your limit.'}");
+            thread.Rebuild();
+            StringAssert.Contains("ChatGPT got a short summary of your work with Claude. See it", TextOf(thread));
+            StringAssert.DoesNotContain("the exact text", TextOf(thread));
+            Assert.IsTrue(suggested == null && switched == null);
+        }
+    }
+}

@@ -6,6 +6,7 @@ using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
+using AgenLink.Handover;
 using static AgenLink.Chat.ChatUi;
 
 namespace AgenLink.Chat
@@ -15,16 +16,19 @@ namespace AgenLink.Chat
     {
         private readonly ChatModel _model;
         private readonly Action<JObject> _send;
-        private readonly Action<string> _suggest;
+        private readonly Action<string> _suggest, _switch;
+        private readonly Func<HandoverMessage> _waiting;
         private readonly Dictionary<string, VisualElement> _rows = new Dictionary<string, VisualElement>();
         private readonly HashSet<string> _showCode = new HashSet<string>(), _opened = new HashSet<string>();
         private readonly VisualElement _col;
         private bool _details;
         private ChatItem _late;
 
-        public ChatThread(ChatModel model, Action<JObject> send, Action<string> suggest) : base(ScrollViewMode.Vertical)
+        /// <param name="waiting">What the next message tells the AI about earlier work.</param>
+        /// <param name="switchAi">Goes on with another AI, as its button in the menu does.</param>
+        public ChatThread(ChatModel model, Action<JObject> send, Action<string> suggest, Func<HandoverMessage> waiting = null, Action<string> switchAi = null) : base(ScrollViewMode.Vertical)
         {
-            _model = model; _send = send; _suggest = suggest;
+            _model = model; _send = send; _suggest = suggest; _waiting = waiting ?? (() => HandoverMessage.Nothing); _switch = switchAi ?? (id => { });
             AddToClassList("thread");
             Add(_col = Box("col"));
         }
@@ -44,6 +48,7 @@ namespace AgenLink.Chat
         public void Changed(ChatItem item, bool isNew)
         {
             if (isNew && _model.Items.Count == 1) { Rebuild(); return; }
+            if (isNew && item.Kind == "user") foreach (ChatItem i in _model.Items) if (IsLimit(i)) Place(i);   // its offer to go on elsewhere is over
             // A long reply is laid out again for every few words that arrive, so the longer it is, the less often.
             if (!isNew && item.Kind == "text" && item.Str("text").Length > 3000 && _model.Busy)
             {
@@ -96,8 +101,37 @@ namespace AgenLink.Chat
                 case "ask": DrawAsk(row, item); break;
                 case "question": DrawQuestion(row, item); break;
                 case "changes": DrawChanges(row, item); break;
-                case "turn": if (item.Str("status") != "ok") row.Add(Selectable(item.Str("message"), item.Str("status") == "error" ? "notice bad" : "notice")); break;
+                case "handover": DrawHandover(row, item); break;
+                case "turn":
+                    if (item.Str("status") != "ok") row.Add(Selectable(item.Str("message"), item.Str("status") == "error" ? "notice bad" : "notice"));
+                    if (IsLimit(item) && _model.Items[_model.Items.Count - 1] == item) DrawGoOnWith(row);
+                    break;
             }
+        }
+
+        private static bool IsLimit(ChatItem i) => i.Kind == "turn" && i.Str("why") == "limit";
+
+        /// <summary>Under a reached limit: the other AIs that are installed.</summary>
+        private void DrawGoOnWith(VisualElement row)
+        {
+            VisualElement buttons = Box("buttons");
+            foreach (Cli.CliProvider p in Cli.CliRegistry.All)
+            {
+                Setup.Program? program = ChatUpdate.ProgramOf(p.Id);
+                if (p.Id == _model.CliId || program == null || Setup.SetupState.Has(program.Value) != true) continue;
+                string id = p.Id;
+                buttons.Add(Button(null, HandoverSays.GoOnWith(p.ChatName), "btn", () => _switch(id)));
+            }
+            if (buttons.childCount > 0) row.Add(buttons);
+        }
+
+        /// <summary>"ChatGPT got a short summary of your work with Claude." with a way to read it.</summary>
+        private void DrawHandover(VisualElement row, ChatItem i)
+        {
+            bool show = _showCode.Contains(i.Id);
+            row.Add(Box("handover-line", Text(HandoverSays.Got(_model.Ai, i.Str("from")), "hint wrap handover-text"),
+                Button(null, show ? HandoverSays.Hide : HandoverSays.SeeIt, "link", () => { if (!_showCode.Remove(i.Id)) _showCode.Add(i.Id); Changed(i, false); })));
+            if (show) row.Add(HandoverLine.DetailsOf(_model.Ai, i.Str("text"), true));
         }
 
         // ---- steps ----
@@ -355,6 +389,13 @@ namespace AgenLink.Chat
             Label title = Text("What do you want to make?", "empty-title wrap");
             _col.Add(title);
             _col.Add(Text("Describe it in your own words. " + _model.Ai + " can see your open scene.", "empty-sub wrap"));
+            HandoverMessage waiting = _waiting();
+            if (waiting.Waiting && waiting.LastAsked.Length > 0)
+            {
+                _col.Add(Text(HandoverSays.LastAsked(waiting.LastAi, waiting.LastAsked), "last-asked wrap"));
+                _col.Add(Button("right", HandoverSays.GoOn, "suggest", () => _suggest(HandoverSays.GoOnWords)));
+                return;
+            }
             foreach ((string icon, string text) in new[]
                      {
                          ("cube", "Build a cannon that knocks over a tower of blocks"), ("eye", "Explain what's in this scene"),

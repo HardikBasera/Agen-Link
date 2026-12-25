@@ -1,0 +1,191 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+
+namespace AgenLink.Handover
+{
+    /// <summary>What only Unity knows about the chat on screen. Given from outside, so that the rest needs no Unity.</summary>
+    internal sealed class ChatFacts
+    {
+        /// <summary>A reply is running now.</summary>
+        public bool Busy;
+        /// <summary>When the user's message with this item id was seen first (UTC).</summary>
+        public Func<string, DateTime> Time = id => default;
+        /// <summary>The user took that reply's scene changes back.</summary>
+        public Func<string, bool> Undone = id => false;
+        /// <summary>Takes our own texts and recognised secrets out.</summary>
+        public Func<string, string> Clean = text => text;
+        /// <summary>The name of a changed scene object; null when it can't be told.</summary>
+        public Func<JObject, string> ObjectName = o => (string)o["name"];
+        /// <summary>A changed file inside the project with its time and size now; null for a file outside.</summary>
+        public Func<string, WorkChange> File = path => new WorkChange { Name = path };
+        public DateTime Now = DateTime.UtcNow;
+        public TimeZoneInfo Zone = TimeZoneInfo.Local;
+    }
+
+    /// <summary>
+    /// Turns the items of the Chat into the turns of its record. Words only: never commands, results, file contents or pictures.
+    /// </summary>
+    internal static class ChatTurns
+    {
+        private const int MostPerList = 20;
+
+        /// <summary>
+        /// Brings <paramref name="work"/> up to date with the items on screen. A turn that ended is read once; only "undone" can still
+        /// change. Messages from before <see cref="Work.Started"/> (after "Delete the record") are not recorded.
+        /// </summary>
+        /// <returns>The turns that were read now.</returns>
+        public static List<WorkTurn> Update(Work work, IEnumerable<JObject> items, ChatFacts facts)
+        {
+            JObject[] all = items.ToArray();
+            Dictionary<string, WorkTurn> known = work.Turns.Where(t => t.Key.Length > 0).GroupBy(t => t.Key).ToDictionary(g => g.Key, g => g.Last());
+            var turns = new List<WorkTurn>();
+            var fresh = new List<WorkTurn>();
+            for (int n = 0; n < all.Length; n++)
+            {
+                if (Kind(all[n]) != "user") continue;
+                int to = n + 1;
+                while (to < all.Length && Kind(all[to]) != "user") to++;
+                string id = Text(all[n], "id");
+                WorkTurn old;
+                DateTime at = known.TryGetValue(id, out old) ? old.At : facts.Time(id);
+                if (at < work.Started) continue;
+                if (old != null && old.End != TurnEnd.Running && old.End != TurnEnd.Unknown)
+                {
+                    if (facts.Undone(id)) old.Undone = true;
+                    turns.Add(old);
+                    continue;
+                }
+                WorkTurn turn = Read(all, n, to, id, at, facts.Busy && to == all.Length, facts);
+                turns.Add(turn);
+                fresh.Add(turn);
+            }
+            work.Turns = turns;
+            return fresh;
+        }
+
+        private static WorkTurn Read(JObject[] all, int from, int to, string id, DateTime at, bool running, ChatFacts facts)
+        {
+            var turn = new WorkTurn { Key = id, At = at, End = running ? TurnEnd.Running : TurnEnd.CutOff, Undone = facts.Undone(id) };
+            string said = "";
+            var answers = new List<string>();
+            JObject ended = null;
+            for (int n = from + 1; n < to; n++)
+            {
+                JObject i = all[n];
+                switch (Kind(i))
+                {
+                    case "text": if (Text(i, "text").Trim().Length > 0) said = Text(i, "text"); break;
+                    case "step": if (Text(i, "status") == "fail") Add(turn.Failed, facts.Clean(Text(i, "label") + (Text(i, "why").Length > 0 ? ": " + Text(i, "why") : ""))); break;
+                    case "ask": if (Text(i, "status") == "denied") Add(turn.Refused, facts.Clean(Text(i, "title").Trim().TrimEnd('?'))); break;
+                    case "question": answers.AddRange(Answers(i)); break;
+                    case "changes": if (Text(i, "turn") == id) turn.Changes = Changes(i, facts); break;
+                    case "turn": if (Text(i, "turn") == id) ended = i; break;
+                }
+            }
+            turn.Asked = Asked(all[from], answers, facts.Clean);
+            if (ended != null)
+            {
+                turn.End = End(ended);
+                if (turn.End == TurnEnd.Limit) turn.EndNote = Until(Text(ended, "until"), facts.Now, facts.Zone);
+                foreach (JToken step in ended["open"] as JArray ?? new JArray()) if (step.Type == JTokenType.String) Add(turn.Open, facts.Clean((string)step));
+                if (Text(ended, "status") == "error" && Same(said, Text(ended, "message"))) said = "";   // Claude repeats the program's error as its own words
+            }
+            turn.Said = facts.Clean(said);
+            return turn;
+        }
+
+        /// <summary>The user's words, the answers given to the AI's questions, and the names of what was attached: pictures last, because the text for the next AI says that it can't see them.</summary>
+        private static string Asked(JObject user, List<string> answers, Func<string, string> clean)
+        {
+            var parts = new List<string> { clean(Text(user, "text")) };
+            parts.AddRange(answers.Select(clean));
+            foreach (IGrouping<bool, JObject> some in Objects(user, "attachments").GroupBy(a => Text(a, "kind") == "image").OrderBy(g => g.Key))
+                parts.Add(clean("(with " + string.Join(", ", some.Select(a => (Text(a, "kind") == "unity" ? "the Unity object " : "") + Text(a, "name"))) + ")"));
+            return string.Join("\n", parts.Where(p => p.Trim().Length > 0));
+        }
+
+        private static IEnumerable<string> Answers(JObject question)
+        {
+            var given = question["answers"] as JObject;
+            foreach (JObject q in Objects(question, "questions"))
+            {
+                string asked = Text(q, "question"), answer = given == null ? "" : (string)(given[asked] as JValue) ?? "";
+                if (answer.Length > 0) yield return "(answered \"" + asked + "\" with \"" + answer + "\")";
+            }
+        }
+
+        private static List<WorkChange> Changes(JObject changes, ChatFacts facts)
+        {
+            var found = new List<WorkChange>();
+            foreach (JObject o in Objects(changes, "objects"))
+            {
+                string name = facts.ObjectName(o);
+                found.Add(new WorkChange { Verb = Verb(Text(o, "verb")), Name = string.IsNullOrEmpty(name) ? "an object" : OneName(name, facts.Clean), InScene = true });
+            }
+            foreach (JObject f in Objects(changes, "files"))
+            {
+                WorkChange file = facts.File(Text(f, "path"));
+                if (file == null) continue;
+                file.Verb = Verb(Text(f, "verb"));
+                file.Name = OneName(file.Name, facts.Clean);
+                if (file.Verb == "deleted") { file.FileTime = default; file.FileSize = 0; }
+                found.Add(file);
+            }
+            return found;
+        }
+
+        /// <summary>A name in a sentence, so that a filter that takes a lone word for a password leaves "Cube1" alone.</summary>
+        private static string OneName(string name, Func<string, string> clean)
+        {
+            const string before = "the name ";
+            string cleaned = clean(before + name.Replace('\n', ' ').Replace('\r', ' '));
+            return cleaned.StartsWith(before, StringComparison.Ordinal) ? cleaned.Substring(before.Length) : "(left out)";
+        }
+
+        private static string Verb(string shown) => shown == "Added" || shown == "Created" ? "created" : shown == "Removed" ? "deleted" : "changed";
+
+        private static TurnEnd End(JObject ended)
+        {
+            string status = Text(ended, "status"), why = Text(ended, "why"), message = Text(ended, "message");
+            if (status == "ok") return TurnEnd.Answered;
+            // Texts of the chat helper from before it said why.
+            bool cut = message.StartsWith("Paused before", StringComparison.Ordinal) || message.StartsWith("Restarted before", StringComparison.Ordinal) || message.EndsWith("stopped before it finished.", StringComparison.Ordinal);
+            if (status == "stopped") return cut ? TurnEnd.CutOff : TurnEnd.Stopped;
+            return why == "limit" ? TurnEnd.Limit : why == "signin" ? TurnEnd.SignedOut : why == "offline" ? TurnEnd.NoConnection : why == "stopped" || cut ? TurnEnd.CutOff : TurnEnd.Failed;
+        }
+
+        /// <summary>"until 15:24" on the same day, else "until 27 Dec 15:24"; empty when no time was given.</summary>
+        internal static string Until(string iso, DateTime now, TimeZoneInfo zone)
+        {
+            DateTime at;
+            if (!DateTime.TryParse(iso, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out at)) return "";
+            DateTime local = TimeZoneInfo.ConvertTimeFromUtc(at, zone), today = TimeZoneInfo.ConvertTimeFromUtc(now.ToUniversalTime(), zone);
+            return "until " + local.ToString(local.Date == today.Date ? "HH:mm" : "d MMM HH:mm", CultureInfo.InvariantCulture);
+        }
+
+        private static bool Same(string said, string message)
+        {
+            string a = Words(said), b = Words(message);
+            return a.Length > 0 && b.Length > 0 && (a == b || b.Contains(a) || a.Contains(b));
+        }
+
+        private static string Words(string text) => string.Join(" ", (text ?? "").Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
+
+        private static void Add(List<string> list, string text)
+        {
+            if (list.Count < MostPerList && !string.IsNullOrWhiteSpace(text)) list.Add(text.Trim());
+        }
+
+        private static string Kind(JObject item) => Text(item, "kind");
+        /// <summary>A text field. A parser may have made a date out of it (ChatModel reads without that).</summary>
+        private static string Text(JObject o, string name)
+        {
+            object value = (o[name] as JValue)?.Value;
+            return value is DateTime ? ((DateTime)value).ToUniversalTime().ToString("o", CultureInfo.InvariantCulture) : value as string ?? "";
+        }
+        private static IEnumerable<JObject> Objects(JObject o, string name) => (o[name] as JArray ?? new JArray()).OfType<JObject>();
+    }
+}

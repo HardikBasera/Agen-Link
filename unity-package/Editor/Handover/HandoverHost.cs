@@ -82,13 +82,16 @@ namespace AgenLink.Handover
         {
             Try(() => { Store()?.DeleteProject(); return true; }, false);
             DateTime now = NextTime();
-            Works().RemoveAll(w => w != Current(Work.Chat) && w != Current(Work.Terminal));
+            // All of them, also the ones that are not kept on: a chat of another AI that comes back later must not bring its words back.
             foreach (Work work in Works())
             {
                 work.Turns.Clear();
+                work.Given = "";
+                work.LeftOutFrom = work.LeftOutTo = default;
                 work.Started = now;   // what was said in it before is not recorded again
-                Save(work);
             }
+            Works().RemoveAll(w => w != Current(Work.Chat) && w != Current(Work.Terminal));
+            foreach (Work work in Works()) Save(work);
             _readAt.Clear();
             Raise();
         }
@@ -139,6 +142,9 @@ namespace AgenLink.Handover
             return work;
         }
 
+        /// <summary>A conversation of this project by its id, or null.</summary>
+        public static Work Find(string id) => Works().FirstOrDefault(w => w.Id == id);
+
         /// <summary>The time for the user's next chat message (UTC).</summary>
         public static DateTime NextTime() => Try(() => HandoverRules.NextTime(Clock(), Store()?.Line() ?? default, Works()), Clock());
 
@@ -178,7 +184,8 @@ namespace AgenLink.Handover
                 var message = new HandoverMessage
                 {
                     Text = HandoverText.Build(plan, self.Ai, NameOf, Live(), Clock(), TimeZoneInfo.Local), ReadAt = NextTime(), AfterAll = afterAll,
-                    From = Join(plan.Works.Select(w => NameOf(w.Ai)).Distinct().ToList()), SameAi = plan.Works.All(w => w.Ai == self.Ai),
+                    // Its own earlier work is not news about another AI, unless there is nothing else.
+                    From = Join(plan.Works.Where(w => w.Ai != self.Ai || plan.Works.All(x => x.Ai == self.Ai)).Select(w => NameOf(w.Ai)).Distinct().ToList()), SameAi = plan.Works.All(w => w.Ai == self.Ai),
                     LastAi = NameOf(plan.Works[0].Ai), LastAsked = last == null ? "" : OneLine(last.Asked, 160), Notes = plan.Works.SelectMany(w => w.Notes).Distinct().ToList(),
                 };
                 return message;
@@ -256,7 +263,19 @@ namespace AgenLink.Handover
             return _store;
         }
 
-        private static List<Work> Works() => _works ?? (_works = Try(() => On ? Store().Load() : new List<Work>(), new List<Work>()));
+        private static List<Work> Works()
+        {
+            if (_works != null) return _works;
+            _works = Try(() => On ? Store().Load() : new List<Work>(), new List<Work>());
+            // A reply that was still running when Unity closed never got its end.
+            string onScreen = SessionState.GetString(KeyOf(Work.Chat), "");
+            foreach (WorkTurn t in _works.Where(w => w.View == Work.Chat && w.Id != onScreen).SelectMany(w => w.Turns).Where(t => t.End == TurnEnd.Running))
+            {
+                t.End = TurnEnd.CutOff;
+                t.EndNote = "the chat was closed";
+            }
+            return _works;
+        }
 
         /// <summary>Fills in the words of the Terminal's conversations, from the AI programs' own files. A finished one is read once.</summary>
         private static void ReadTerminals()

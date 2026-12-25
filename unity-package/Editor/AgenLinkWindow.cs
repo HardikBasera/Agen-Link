@@ -711,6 +711,15 @@ namespace AgenLink
             if (memoryNext != memoryOn) UserMemory.MemorySettings.Enabled = memoryNext;
             EditorGUILayout.LabelField(UserMemory.MemoryTexts.SettingsHint, EditorStyles.miniLabel);
 
+            if (Handover.HandoverHost.Usable())
+            {
+                EditorGUILayout.Space(8);
+                bool tellOn = Handover.HandoverHost.On;
+                bool tellNext = EditorGUILayout.ToggleLeft(Handover.HandoverSays.SettingsToggle, tellOn);
+                if (tellNext != tellOn) Handover.HandoverHost.On = tellNext;
+                EditorGUILayout.LabelField(Handover.HandoverSays.SettingsHint, EditorStyles.wordWrappedMiniLabel);
+            }
+
             EditorGUILayout.Space(8);
             EditorGUILayout.LabelField("Terminal", EditorStyles.boldLabel);
 

@@ -104,6 +104,8 @@ namespace AgenLink
             set { SessionState.SetString("AgenLink.Chat.Cli", value); EditorPrefs.SetString("AgenLink.Chat.Cli", value); }
         }
         public static int ChatHostPid { get => SessionState.GetInt("AgenLink.Chat.Pid", 0); set => SessionState.SetInt("AgenLink.Chat.Pid", value); }
+        /// <summary>When the chat helper started (UTC ticks): Windows gives the number of an ended program out again.</summary>
+        public static long ChatHostStarted { get => long.TryParse(SessionState.GetString("AgenLink.Chat.Started", ""), out long at) ? at : 0; set => SessionState.SetString("AgenLink.Chat.Started", value.ToString()); }
         public static int ChatHostPort { get => SessionState.GetInt("AgenLink.Chat.Port", 0); set => SessionState.SetInt("AgenLink.Chat.Port", value); }
         public static string ChatHostToken { get => SessionState.GetString("AgenLink.Chat.Token", ""); set => SessionState.SetString("AgenLink.Chat.Token", value); }
         /// <summary>HelperStore.Id of the running chat helper, as for the terminal.</summary>

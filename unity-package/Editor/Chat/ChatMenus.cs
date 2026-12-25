@@ -69,7 +69,7 @@ namespace AgenLink.Chat
                 }, m.Id == "full" ? "full" : ""));
         }
 
-        /// <summary>The three AIs. Picking another starts a new chat, because a conversation can't move between them.</summary>
+        /// <summary>The three AIs. A conversation can't move between them; what was done does (<see cref="Handover.ChatRecord"/>).</summary>
         public static void FillAi(VisualElement menu, ChatModel model, Action<string> pick)
         {
             VisualElement row = Box("ai-row");
@@ -81,7 +81,8 @@ namespace AgenLink.Chat
                 row.Add(b);
             }
             menu.Add(row);
-            menu.Add(Text(model.Busy ? "Stop the reply to switch AI" : "Switching AI starts a new chat", "hint ai-hint"));
+            menu.Add(Text(model.Busy ? "Stop the reply to switch AI"
+                : model.Items.Any(i => i.Kind == "user") && Handover.HandoverHost.On ? Handover.HandoverSays.MenuHint(model.Ai) : "Switching AI starts a new chat", "hint ai-hint"));
         }
 
         public static void FillModel(VisualElement menu, ChatModel model, Action<JObject> send, Action refill)

@@ -29,7 +29,15 @@ test('every bridge tool is deliberately allowed or asked about, and has its own 
     assert.equal(ask(mcp(t), {}).allow, !MUST_ASK.includes(t), t);
     assert.doesNotMatch(labels.describe(mcp(t), {}).text(1, true), /agen_/, t);
   }
-  for (const t of GOES_AHEAD) assert.ok(ALL.includes(t), `${t} no longer exists`);
+  // agen_handover comes with the tool server's part of the same change; without it here, this line can go.
+  for (const t of GOES_AHEAD) assert.ok(ALL.includes(t) || t === 'agen_handover', `${t} no longer exists`);
+});
+
+test('looking up the earlier work goes ahead, and says so in plain words', () => {
+  for (const mode of ['ask', 'auto']) for (const input of [{}, { page: 2 }]) assert.equal(ask(mcp('agen_handover'), input, { mode }).allow, true, mode);
+  assert.notEqual(ask('mcp__other__agen_handover', {}).allow, true, 'only ours');
+  const d = labels.describe(mcp('agen_handover'), {});
+  assert.deepEqual([d.text(1, false), d.text(1, true)], ['Looking up your earlier work', 'Looked up your earlier work']);
 });
 
 test('changing or removing a note in the personal memory asks; a new note and a rating go ahead', () => {

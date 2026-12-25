@@ -527,8 +527,8 @@ public class ClaudeSessionsTests
         WorkTurn turn = _lab.Works("claude", _project, _lab.At(0), _lab.At(60)).Single().Turns.Single();
         Assert.That(turn.Asked.Length, Is.InRange(HandoverStore.MaxAsked - 100, HandoverStore.MaxAsked));
         Assert.That(turn.Said.Length, Is.InRange(HandoverStore.MaxSaid - 100, HandoverStore.MaxSaid));
-        Assert.IsTrue(turn.Asked.StartsWith("the log\na few") && turn.Asked.EndsWith("\na few words\nwhats wrong with the second key??") && turn.Asked.Contains("left out)\n"), turn.Asked);
-        Assert.IsTrue(turn.Said.StartsWith("my plan\nsome") && turn.Said.EndsWith("\nsome more words\nShall I start with the hit detection?") && turn.Said.Contains("left out)\n"), turn.Said);
+        Assert.IsTrue(turn.Asked.StartsWith("the log\na few") && turn.Asked.EndsWith("\na few words\nwhats wrong with the second key??") && turn.Asked.Contains(" ... "), turn.Asked);
+        Assert.IsTrue(turn.Said.StartsWith("my plan\nsome") && turn.Said.EndsWith("\nsome more words\nShall I start with the hit detection?") && turn.Said.Contains(" ... "), turn.Said);
     }
 
     /// <summary>What it had found out stands in the words before the last ones, and nobody summed it up. A code block that never ends hides only its own text.</summary>

@@ -316,6 +316,14 @@ test('the AI is told when its changes were undone, without it showing in the cha
   assert.deepEqual(c.kinds(), ['user', 'text', 'turn']); assert.equal(c.find('user')[0].text, 'hi'); assert.equal(c.find('turn')[0].status, 'ok');
 });
 
+test('an undo note waits when its message is refused, because Unity says it only once', async () => {
+  const { h, c } = await ready();
+  c.cmd({ t: 'send', text: 'look', attachments: [{ kind: 'file', name: 'x.txt', path: 'gone.txt' }], news: 'Undone.' });
+  await c.until(() => c.rejected, 'rejection'); assert.equal(h.state().held, undefined);
+  c.say('hi'); await ended(c); assert.deepEqual(h.state().held, [[{ type: 'text', text: '[From Agen-Link] Undone.' }]]);
+  c.say('hi'); await ended(c, 2); assert.equal(h.state().held.length, 1, 'once');
+});
+
 const HAND = '[Handover from Agen-Link]\n> user: make a door\n[End of the handover]';
 test('a handover reaches Claude as a message of its own, shows behind the words, and does not end the reply', async () => {
   const { h, c } = await ready();

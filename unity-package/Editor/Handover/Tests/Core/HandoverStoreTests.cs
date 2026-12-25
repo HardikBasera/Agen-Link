@@ -70,10 +70,10 @@ public class HandoverStoreTests
     [Test]
     public void Line_IsKept()
     {
-        Assert.AreEqual(default(DateTime), Store().Line());
+        Assert.AreEqual(default(DateTime), Store().Line(DateTime.UtcNow));
         var at = new DateTime(2026, 12, 25, 9, 0, 0, DateTimeKind.Utc);
         Assert.IsTrue(Store().DrawLine(at));
-        Assert.AreEqual(at, Store().Line());
+        Assert.AreEqual(at, Store().Line(DateTime.UtcNow));
         Assert.AreEqual(0, Store().Load().Count);
     }
 
@@ -206,7 +206,7 @@ public class HandoverStoreTests
         File.SetLastWriteTimeUtc(Path.Combine(folder, "line.bin"), now.AddDays(-40));
         HandoverStore.DeleteOld(_root, now);
         Assert.AreEqual("newnewnew1", Store().Load().Single().Id);
-        Assert.AreNotEqual(default(DateTime), Store().Line());
+        Assert.AreNotEqual(default(DateTime), Store().Line(DateTime.UtcNow));
         HandoverStore.DeleteOld(_root, now.AddDays(31));
         Assert.IsFalse(Directory.Exists(folder));
     }
@@ -255,7 +255,7 @@ public class HandoverStoreTests
         Store().DrawLine(DateTime.UtcNow);
         Store().DeleteProject();
         Assert.AreEqual(0, Store().Load().Count);
-        Assert.AreNotEqual(default(DateTime), Store().Line());
+        Assert.AreNotEqual(default(DateTime), Store().Line(DateTime.UtcNow));
     }
 
     [Test]

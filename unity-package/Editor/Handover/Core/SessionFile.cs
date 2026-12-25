@@ -20,6 +20,8 @@ namespace AgenLink.Handover
         public readonly string Ai, Id, Source;
         /// <summary>Only what stands before this byte counts.</summary>
         public long End = long.MaxValue;
+        /// <summary>As <see cref="JsonLines.Stamp"/> gave it before the file was read.</summary>
+        public string Stamp;
 
         /// <summary>The user's messages of the wanted time, newest first.</summary>
         public readonly List<WorkTurn> Turns = new List<WorkTurn>();
@@ -68,6 +70,7 @@ namespace AgenLink.Handover
             catch (Exception)
             {
                 Unclear = true;
+                Stamp = "";   // in use: read as soon as it can be opened
             }
         }
 

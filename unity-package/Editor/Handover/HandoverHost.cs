@@ -61,6 +61,7 @@ namespace AgenLink.Handover
         private static List<Work> _works;                                                          // every work of the project; the current ones are the same objects as in _current
         private static readonly Dictionary<string, Work> _current = new Dictionary<string, Work>();   // view -> the conversation on screen
         private static readonly Dictionary<string, DateTime> _readAt = new Dictionary<string, DateTime>(); // Terminal work -> when its words were read
+        private static readonly Dictionary<string, SessionFile> _files = new Dictionary<string, SessionFile>(); // and what was read of the AIs' own files
         private const string SwitchedKey = "AgenLink.Handover.Switched";   // the last use of the switch that this Editor has seen
 
         // ---- the switch and the record ----
@@ -118,6 +119,7 @@ namespace AgenLink.Handover
             Works().RemoveAll(w => w != Current(Work.Chat) && w != Current(Work.Terminal));
             foreach (Work work in Works()) Record(work);
             _readAt.Clear();
+            _files.Clear();
             Raise();
         }
 
@@ -128,6 +130,7 @@ namespace AgenLink.Handover
             _works = null;
             _current.Clear();
             _readAt.Clear();
+            _files.Clear();
         }
 
         // ---- the conversations on screen ----
@@ -204,7 +207,7 @@ namespace AgenLink.Handover
         public static Work Find(string id) => Works().FirstOrDefault(w => w.Id == id);
 
         /// <summary>The time for the user's next chat message (UTC).</summary>
-        public static DateTime NextTime() => Try(() => HandoverRules.NextTime(Clock(), Store()?.Line() ?? default, Works()), Clock());
+        public static DateTime NextTime() => Try(() => HandoverRules.NextTime(Clock(), Line(), Works()), Clock());
 
         /// <summary>Keeps a conversation as it is now. Every text in it must already be clean.</summary>
         public static void Save(Work work)
@@ -241,7 +244,7 @@ namespace AgenLink.Handover
             {
                 if (!On || self == null) return HandoverMessage.Nothing;
                 ReadTerminals();
-                HandoverPlan plan = HandoverRules.Plan(Works(), Store().Line(), self, afterAll);
+                HandoverPlan plan = HandoverRules.Plan(Works(), Line(), self, afterAll);
                 if (!plan.Waiting) return HandoverMessage.Nothing;
                 Work lastWork;
                 WorkTurn last = HandoverText.LastAsked(plan, out lastWork);
@@ -274,7 +277,7 @@ namespace AgenLink.Handover
         /// <summary>"Start without it", "Leave it out".</summary>
         public static void LeaveOut(Work self, HandoverMessage message)
         {
-            HandoverRules.LeaveOut(self, Try(() => Store()?.Line() ?? default, default), message.ReadAt, message.Unfinished);
+            HandoverRules.LeaveOut(self, Try(Line, default), message.ReadAt, message.Unfinished);
             Save(self);
             Raise();
         }
@@ -289,11 +292,11 @@ namespace AgenLink.Handover
                 if (!On || self == null) return NothingSentence;
                 ReadTerminals();
                 bool declined;
-                List<Work> works = HandoverRules.MayRead(Works(), Store().Line(), self, out declined);
+                List<Work> works = HandoverRules.MayRead(Works(), Line(), self, out declined);
                 if (works.Count == 0) return !declined ? NothingSentence : view == Work.Terminal ? DeclinedInTerminal : DeclinedSentence;
                 if (page > 0) return HandoverText.Page(works, page, NameOf, Clock(), TimeZoneInfo.Local);
                 string text = HandoverText.Build(new HandoverPlan { Works = works }, self.Ai, NameOf, Live(), Clock(), TimeZoneInfo.Local);
-                Given(self, new HandoverMessage { Text = text, ReadAt = NextTime(), Unfinished = HandoverRules.Unfinished(Works(), Store().Line(), self), Notes = works.SelectMany(w => w.Notes).Distinct().ToList() });
+                Given(self, new HandoverMessage { Text = text, ReadAt = NextTime(), Unfinished = HandoverRules.Unfinished(Works(), Line(), self), Notes = works.SelectMany(w => w.Notes).Distinct().ToList() });
                 return text;
             }, NothingSentence);
         }
@@ -347,21 +350,28 @@ namespace AgenLink.Handover
             return _works;
         }
 
+        /// <summary>Nothing done up to here is told. When New chat's file cannot be read, that is everything done until now.</summary>
+        private static DateTime Line() => Store()?.Line(HandoverRules.NextTime(Clock(), default, Works())) ?? default;
+
         /// <summary>Fills in the words of the Terminal's conversations, from the AI programs' own files. A finished one is read once.</summary>
         private static void ReadTerminals()
         {
-            DateTime now = Clock();
+            DateTime now = Clock(), line = Line();
+            var readers = new Dictionary<string, IAiSessions>();
             foreach (Work work in Works().Where(w => w.View == Work.Terminal).ToList())
             {
                 DateTime until = Store().LiveUntil(work.Id), read;
                 work.Running = work == Current(Work.Terminal) && now - until < TimeSpan.FromSeconds(15);
                 work.Until = work.Running ? now : until < work.Started ? work.Started : until;
-                if (_readAt.TryGetValue(work.Id, out read) && !work.Running && read > work.Until.AddSeconds(15)) continue;
+                DateTime to = work.Until.AddSeconds(5);
+                if (to <= line || (_readAt.TryGetValue(work.Id, out read) && !work.Running && read > work.Until.AddSeconds(15))) continue;
+                IAiSessions reader;
+                if (!readers.TryGetValue(work.Ai, out reader)) readers[work.Ai] = reader = Sessions(work.Ai);
                 bool unreadable = false;
-                List<Work> found = Try(() => Sessions(work.Ai)?.Find(ProjectFolder(), work.Started, work.Until.AddSeconds(5), out unreadable), null) ?? new List<Work>();
+                List<Work> found = Try(() => reader?.Find(ProjectFolder(), work.Started, to, out unreadable, _files), null) ?? new List<Work>();
                 work.Turns = found.SelectMany(w => w.Turns).OrderBy(t => t.At).ToList();
                 work.Unreadable = work.Turns.Count == 0 && unreadable;
-                _readAt[work.Id] = now;
+                if (!unreadable) _readAt[work.Id] = now;
             }
         }
 

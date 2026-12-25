@@ -38,6 +38,10 @@ internal sealed class TerminalLab : IDisposable, IAiSessions
     public DateTime Now = new DateTime(2026, 12, 25, 10, 0, 0, DateTimeKind.Utc);
     /// <summary>What the AIs' own programs wrote down: the user's messages in the Terminal.</summary>
     public readonly List<Work> Written = new List<Work>();
+    /// <summary>Another program has those files open, so that nobody can read them.</summary>
+    public bool InUse;
+    /// <summary>How often somebody looked into them.</summary>
+    public int Looks;
 
     private sealed class TurnAround : IKeyProtector
     {
@@ -143,9 +147,10 @@ internal sealed class TerminalLab : IDisposable, IAiSessions
         return File.ReadAllText(Path.Combine(Temp, "bridge", "port-" + Port + ".token")).Split('\n')[0];
     }
 
-    public List<Work> Find(string projectFolder, DateTime from, DateTime to, out bool unreadable)
+    public List<Work> Find(string projectFolder, DateTime from, DateTime to, out bool unreadable, IDictionary<string, SessionFile> read = null)
     {
-        unreadable = false;
-        return Written.Select(w => w.With(w.Turns.Where(t => t.At >= from && t.At <= to).ToList())).Where(w => w.Turns.Count > 0).ToList();
+        Looks++;
+        unreadable = InUse;
+        return InUse ? new List<Work>() : Written.Select(w => w.With(w.Turns.Where(t => t.At >= from && t.At <= to).ToList())).Where(w => w.Turns.Count > 0).ToList();
     }
 }

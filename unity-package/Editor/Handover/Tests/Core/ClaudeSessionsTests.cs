@@ -288,6 +288,33 @@ public class ClaudeSessionsTests
     }
 
     [Test]
+    public void ALockedFile_IsReadAsSoonAsItIsFree()
+    {
+        Talk talk = Start();
+        talk.Ask(_lab.At(1), "x");
+        var read = new Dictionary<string, SessionFile>();
+        bool unreadable;
+        using (new FileStream(Save(talk), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            AiSessions.For("claude", _lab.Home).Find(_project, _lab.At(0), _lab.At(60), out unreadable, read);
+        Assert.AreEqual(1, AiSessions.For("claude", _lab.Home).Find(_project, _lab.At(0), _lab.At(60), out unreadable, read).Count);
+        Assert.IsFalse(unreadable);
+    }
+
+    /// <summary>Whoever asks must know that there may be more, and look again.</summary>
+    [Test]
+    public void OneOfTwoFilesLocked_IsSaidToo()
+    {
+        Talk one = Start(), two = Start();
+        one.Ask(_lab.At(1), "one");
+        two.Ask(_lab.At(2), "two");
+        Save(one);
+        bool unreadable;
+        using (new FileStream(Save(two), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Assert.AreEqual(1, AiSessions.For("claude", _lab.Home).Find(_project, _lab.At(0), _lab.At(60), out unreadable).Count);
+        Assert.IsTrue(unreadable);
+    }
+
+    [Test]
     public void LimitReached_WithTheTimeInOurWords()
     {
         DateTime resets = _lab.At(30);

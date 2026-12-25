@@ -116,11 +116,25 @@ namespace AgenLink.Handover
             }
         }
 
-        /// <summary>The reply's scene changes were taken back.</summary>
+        /// <summary>A reply's scene changes were taken back, or brought back by Redo.</summary>
         public void UndoChanged()
         {
             Work work = Now;
-            if (work != null && work.Turns.Any(t => !t.Undone && ChatUndo.WasUndone(t.Key))) { Save(); Look(); }
+            if (work != null && work.Turns.Any(t => !t.Undone && ChatUndo.WasUndone(t.Key))) Save();
+            if (Message.Waiting) Look();   // the text can speak of it
+        }
+
+        /// <summary>
+        /// Writes it into the record of the conversation the reply belongs to. That isn't always the one on screen: the user went to another
+        /// AI before Redo, or the AI has lost the conversation and the list stayed.
+        /// </summary>
+        internal static void Mark(string id, string turn, bool undone)
+        {
+            Work work = HandoverHost.Find(id);
+            WorkTurn reply = work?.Turns.FirstOrDefault(t => t.Key == turn);
+            if (reply == null) return;
+            reply.Undone = undone;
+            HandoverHost.Save(work);
         }
 
         /// <summary>Brings the record up to date. A message that was seen while nothing is kept is not recorded later either.</summary>
@@ -251,7 +265,8 @@ namespace AgenLink.Handover
             if (!HandoverHost.On || _model.Conversation.Length == 0) return;
             string items = new JArray(_model.Items.Select(i => i.Data)).ToString(Formatting.None);
             if (items.Length > MostKept) return;   // going back then starts a new chat, which is told about this one
-            SessionState.SetString(KeptKey + _model.CliId, new JObject { ["work"] = work.Id, ["conversation"] = _model.Conversation, ["seen"] = SeenJson(), ["items"] = items }.ToString(Formatting.None));
+            var undone = new JArray(_model.Items.Select(i => i.Id).Where(ChatUndo.WasUndone));
+            SessionState.SetString(KeptKey + _model.CliId, new JObject { ["work"] = work.Id, ["conversation"] = _model.Conversation, ["seen"] = SeenJson(), ["undone"] = undone, ["items"] = items }.ToString(Formatting.None));
         }
 
         /// <summary>
@@ -270,7 +285,9 @@ namespace AgenLink.Handover
                 Work work = HandoverHost.Find((string)kept["work"]);
                 if (work == null) work = Begin();   // after "Delete the record"
                 else HandoverHost.Continue(work);
-                ChatUndo.Restore(work.Turns.Where(t => t.Undone).Select(t => t.Key), work.Turns.Count > 0 && work.Turns.Last().Undone);
+                // What Redo brought back meanwhile, only the record knows.
+                List<string> undone = kept["undone"].Select(id => (string)id).Where(id => !work.Turns.Any(t => t.Key == id && !t.Undone)).ToList();
+                ChatUndo.Restore(undone, undone.Contains((string)items.LastOrDefault(i => (string)i["kind"] == "user")?["id"]));
                 return new ChatView.HelperStart { Conversation = (string)kept["conversation"], Items = items };
             }
             catch (Exception)

@@ -14,7 +14,7 @@ delete process.env.UBCHAT_TOKEN; // the AI's own commands inherit our environmen
 let client = null;
 const write = (sock, event) => { try { sock.write(encode(T.CHAT_EVT, Buffer.from(JSON.stringify(event)))); } catch (_) { /* closing */ } };
 const Session = { codex: CodexSession, antigravity: AntigravitySession }[CONFIG.cli] || ChatSession;
-const session = new Session(CONFIG, (event) => { if (client) write(client, event); });
+const session = new Session(CONFIG, (event) => { if (client) write(client, event); return !!client; });
 session.restore(CONFIG.restore); // given after an update, with what the old helper showed
 
 const server = net.createServer((sock) => {
@@ -29,6 +29,7 @@ const server = net.createServer((sock) => {
         client = sock;
         session.flush();
         write(sock, session.snapshot());
+        session.lost = false; // said once
       } else if (f.type === T.CHAT_CMD) {
         let command; try { command = JSON.parse(f.payload.toString()); } catch (_) { continue; }
         Promise.resolve(session.handle(command)).catch((e) => session.set({ error: String(e.message || e) }));

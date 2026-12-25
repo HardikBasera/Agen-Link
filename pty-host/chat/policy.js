@@ -1,4 +1,5 @@
 // Decides which actions may go ahead and which must wait for the person. Anything not listed here asks.
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -14,6 +15,10 @@ const GOES_AHEAD = new Set([
   'agen_graph_systems', 'agen_graph_name_systems', 'agen_audit_scene', 'agen_audit_assets', 'agen_perf_start',
   'agen_perf_status', 'agen_perf_report', 'agen_find_gameobjects', 'agen_get_gameobject', 'agen_capture_screenshot',
   'agen_memory_list', 'agen_memory_search', 'agen_memory_append',
+  // looking into the user's own private memory (agen_remember is judged by what it is asked to do: see plainRemember)
+  'agen_recall',
+  // what was done in this project with another AI; Unity shows it only what the user has not left out
+  'agen_handover',
   // scene edits that Unity can undo, and running the game
   'agen_create_gameobject', 'agen_modify_gameobject', 'agen_manage_component', 'agen_set_component_properties',
   'agen_set_selection', 'agen_playmode', 'agen_run_tests', 'agen_refresh_assets',
@@ -23,6 +28,52 @@ const INTERNAL = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', '
 const READERS = new Set(['Read', 'Glob', 'Grep', 'LS']);
 const WRITERS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const MAX_CODE = 20000;
+
+// agen_remember, the user's private memory. A new note goes ahead: the Editor checks it and keeps it unconfirmed until
+// the user approves it. So does a rating. Changing a note, removing one, or saving although a similar note exists
+// (force) waits for the person: a poisoned file must not be able to rewrite or remove what the user keeps.
+const ADDS_OR_RATES = new Set(['save', 'helped', 'wrong']);
+function plainRemember(input) {
+  const action = input.action === undefined ? 'save' : input.action;
+  if (!ADDS_OR_RATES.has(action)) return false;
+  if (input.force !== undefined && input.force !== false) return false;
+  // A new note names no existing one. With an id this is no plain save, whatever the Editor would make of it.
+  return action !== 'save' || input.id === undefined || input.id === null || input.id === '';
+}
+/** One line for a card: no line breaks or control characters, and never longer than a title may be. */
+const oneLine = (s, max) => String(s == null ? '' : s).replace(/[\p{Cc}\u2028\u2029\s]+/gu, ' ').trim().slice(0, max);
+/** What a title names: up to three, and how many more there are. Another assistant is told only the titles of what the user refused. */
+function some(names, all = names.length) {
+  const shown = names.slice(0, 3).map((n) => oneLine(n, 40));
+  if (all > shown.length) shown.push(`${all - shown.length} more`);
+  return shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}` : shown[0];
+}
+const NOTE_FIELDS = ['title', 'summary', 'body', 'type', 'tags', 'triggers', 'scope', 'links', 'source'];
+function describeRemember(input) {
+  const id = oneLine(input.id, 40);
+  const sent = NOTE_FIELDS.filter((f) => input[f] !== undefined && input[f] !== null);
+  const forced = input.force !== undefined && input.force !== false;
+  const [title, asks] = input.action === 'forget' ? ['Remove a note from your memory?', 'wants to remove this note from your memory.']
+    : input.action === 'update' ? ['Change a note in your memory?', 'wants to change this note in your memory.']
+      : forced && (input.action === undefined || input.action === 'save') ? ['Save a similar note to your memory?', 'wants to save this note although a similar one is in your memory already.']
+        : ['Change your memory?', 'wants to change your memory.'];
+  return {
+    // The key is a fingerprint of the whole request, so "allow for this chat" covers this one change only, and no
+    // text of the note is kept in it.
+    key: 'memory:' + crypto.createHash('sha256').update(JSON.stringify(input)).digest('hex'),
+    title,
+    // Everything the user approves stands in the detail, which the card always shows. A code of more than one line
+    // would wait behind "Show details" (DrawAsk in ChatThread.cs).
+    detail: [asks, ...(input.action === 'forget'
+      // The id only: a title that comes with a removal is the caller's word for the note, and could be a lie.
+      ? [id && `[${id}]`, "Takes this note out of use. It stays in the Memory tab's archive."]
+      // What the note will say in a list, and which parts of it are written. The text itself is read and approved in
+      // the Memory tab; until then the note stays unconfirmed.
+      : [[id && `[${id}]`, oneLine(input.title, 100)].filter(Boolean).join(' '), oneLine(input.summary, 200), sent.length > 0 && `Changes: ${sent.join(', ')}`]
+    )].filter(Boolean).join('\n'),
+    code: '',
+  };
+}
 
 /** Follow links even when the last part of the path does not exist yet. */
 function real(p) {
@@ -93,11 +144,11 @@ function describePatch(input, cwd) {
   const out = paths.filter((p) => !inside(cwd, p));
   const rel = (p) => (inside(cwd, p) ? relOf(cwd, p) : where(cwd, p));
   const verb = (c) => (c.kind === 'delete' ? 'Delete' : c.kind === 'add' ? 'Create' : 'Change');
-  const deletes = list.some((c) => c.kind === 'delete');
+  const deletes = list.some((c) => c.kind === 'delete'), same = list.every((c) => verb(c) === verb(list[0]));
   return {
     key: !out.length && !deletes && !paths.some((p) => dotted(rel(p))) ? 'files' : 'file:' + paths.map((p) => where(cwd, p).toLowerCase()).join('|') + (deletes ? ':delete' : ''),
-    title: list.length === 1 ? `${verb(list[0])} ${nameOf(cwd, paths[0])}?` : `Change ${list.length} files?`,
-    detail: out.length ? `wants to write outside your project: ${unique(out.map((p) => where(cwd, p))).join(' and ')}` : list.length === 1 ? `wants to ${verb(list[0]).toLowerCase()} ${rel(paths[0])}.` : `wants to change ${list.length} files in your project.`,
+    title: `${same ? verb(list[0]) : 'Change'} ${list.length === 1 ? nameOf(cwd, paths[0]) : some(list.map((c) => nameOf(cwd, c.path)))}?`,
+    detail: out.length ? `wants to write outside your project: ${unique(out.map((p) => where(cwd, p))).join(' and ')}` : list.length === 1 ? `wants to ${verb(list[0]).toLowerCase()} ${rel(paths[0])}.` : `wants to ${same ? verb(list[0]).toLowerCase() : 'change'} ${list.length} files in your project.`,
     code: clip(list.length === 1 ? list[0].diff : list.map((c) => `${verb(c)} ${rel(c.path)}\n${c.diff || ''}`).join('\n\n')),
   };
 }
@@ -115,7 +166,8 @@ function describe(tool, input, cwd) {
     return { key: JSON.stringify([tool, places, filters]), title: 'Look outside your project?', detail: `wants to look at ${places.map((p) => (plain(p) ? p : JSON.stringify(p))).join(' and ') || 'another folder'}.`, code: clip(filters.map((f) => (typeof f === 'string' ? f : JSON.stringify(f))).join('\n')) };
   }
   if (tool === 'Bash' || tool === 'PowerShell') {
-    return { key: 'cmd:' + input.command, title: 'Run a command?', detail: 'wants to run a command on your computer' + (input.description ? `: ${input.description}` : '.'), code: clip(input.command) };
+    const what = String(input.description || '').trim(), name = oneLine(what, 80).replace(/[.?!]+$/, '');
+    return { key: 'cmd:' + input.command, title: name ? `Run a command: ${name}?` : 'Run a command?', detail: 'wants to run a command on your computer' + (what.length > 80 ? `: ${what}` : '.'), code: clip(input.command) };
   }
   if (tool === 'WebFetch') {
     let host = '';
@@ -125,18 +177,20 @@ function describe(tool, input, cwd) {
   if (tool === 'WebSearch') return { key: 'websearch', title: 'Search the web?', detail: 'wants to look something up online.', code: clip(input.query) };
 
   if (mine === 'agen_delete_gameobjects') {
-    return { key: mine, title: targets.length === 1 ? 'Delete an object?' : `Delete ${targets.length} objects?`, detail: 'wants to remove this from your scene.', code: clip(targets.join('\n')) };
+    const names = targets.map((t) => t.split('/').pop()).filter((t) => t && !/^-?\d+$/.test(t));   // the number of an object says nothing to anybody
+    return { key: mine, title: names.length ? `Delete ${some(names, targets.length)}?` : targets.length === 1 ? 'Delete an object?' : `Delete ${targets.length} objects?`, detail: 'wants to remove this from your scene.', code: clip(targets.join('\n')) };
   }
   if (mine === 'agen_manage_scene') {
-    const title = { save: 'Save your scene?', create: 'Create a new scene?' }[input.action] || 'Open another scene?';
+    const title = { save: 'Save your scene?', create: 'Create a new scene?' }[input.action] || (input.path ? `Open ${oneLine(path.posix.basename(String(input.path)), 80)}?` : 'Open another scene?');
     return { key: `${mine}:${input.action}:${!!input.force}`, title, detail: input.force ? 'wants to do this and throw away unsaved changes.' : `wants to ${input.action} a scene.`, code: clip(input.path) };
   }
   if (mine === 'agen_manage_asset') {
     const verb = { move: 'Move', copy: 'Copy', delete: 'Delete' }[input.action] || 'Replace';
     return { key: `${mine}:${input.action}`, title: `${verb} ${path.posix.basename(String(input.path || 'a file'))}?`, detail: "This changes files in your project. Ctrl+Z can't undo it.", code: clip([input.path, input.destination].filter(Boolean).join('\nto ')) };
   }
+  if (mine === 'agen_remember') return describeRemember(input);
   if (mine === 'agen_execute_code') return { key: 'code:' + input.code, title: 'Run code inside Unity?', detail: 'wants to run this code in your Editor.', code: clip(input.code) };
-  if (mine === 'agen_execute_menu_item') return { key: 'menu:' + input.menuPath, title: 'Use a Unity menu?', detail: 'wants to click this menu item.', code: clip(input.menuPath) };
+  if (mine === 'agen_execute_menu_item') return { key: 'menu:' + input.menuPath, title: input.menuPath ? `Use the menu ${oneLine(input.menuPath, 80)}?` : 'Use a Unity menu?', detail: 'wants to click this menu item.', code: clip(input.menuPath) };
   if (mine === 'agen_apply_fixes') {
     return { key: mine, title: 'Apply performance fixes?', detail: "Ctrl+Z can undo scene changes, but not changes to textures, sounds or models.", code: clip((input.fixes || []).map((f) => `${f.type}  ${f.target}`).join('\n')) };
   }
@@ -187,6 +241,7 @@ function safe(tool, input, cwd) {
   const mine = ours(tool);
   if (!mine) return false;
   if (GOES_AHEAD.has(mine)) return true;
+  if (mine === 'agen_remember') return plainRemember(input);
   // A new colour means a new material file, so asking each time would be noise. Replacing a file still asks.
   return mine === 'agen_manage_asset' && /^create_(material|prefab)$/.test(input.action || '') && !!input.path && plain(input.path)
     && inside(path.join(cwd, 'Assets'), path.resolve(cwd, input.path)) && !fs.existsSync(path.resolve(cwd, input.path));

@@ -28,11 +28,11 @@ async function chat(cli, { mode = 'ask', loggedIn = true, state = {}, wait = tru
   fs.mkdirSync(cwd);
   fs.writeFileSync(file, JSON.stringify({ loggedIn, email: 'me@example.test', ...state }));
   process.env.FAKE_STATE = file; // read once by each stand-in as it starts; tests run one at a time
-  const s = new CLIS[cli]({ cli, name: cli, exe: process.execPath, exeArgs: [path.join(__dirname, '..', 'fixtures', 'fake-rpc.js')], cwd, home: path.join(root, 'home' + count), mcp: { command: 'node', args: ['x.js'], env: { AGEN_LINK_PORT: '1' } }, mode, ...config }, (e) => { if (e.t === 'rejected') c.rejected = e; check(); });
+  const s = new CLIS[cli]({ cli, name: cli, exe: process.execPath, exeArgs: [path.join(__dirname, '..', 'fixtures', 'fake-rpc.js')], cwd, home: path.join(root, 'home' + count), mcp: { command: 'node', args: ['x.js'], env: { AGEN_LINK_PORT: '1' } }, mode, ...config }, (e) => { if (e.t === 'rejected') c.rejected = e; if (e.t === 'snapshot') c.lost.push(!!e.lost); if (e.t === 'clear') c.cleared.push(e.why); check(); });
   const waiters = [];
   const check = () => { for (const w of [...waiters]) if (w.when()) { waiters.splice(waiters.indexOf(w), 1); clearTimeout(w.timer); w.resolve(); } };
   open.push(s);
-  const c = { s, cwd, state: () => JSON.parse(fs.readFileSync(file, 'utf8')), find: (k) => s.items.filter((i) => i.kind === k) };
+  const c = { s, cwd, lost: [], cleared: [], state: () => JSON.parse(fs.readFileSync(file, 'utf8')), find: (k) => s.items.filter((i) => i.kind === k) };
   c.until = (when, what) => new Promise((resolve, reject) => { if (when()) resolve(); else waiters.push({ when, resolve, timer: setTimeout(() => reject(new Error(`timed out: ${what} ${s.session.phase} ${JSON.stringify(s.items)} ${fs.readFileSync(file, 'utf8')}`)), 9000) }); });
   c.phase = (p) => c.until(() => s.session.phase === p, p);
   c.say = (text, attachments) => s.handle({ t: 'send', text, attachments });
@@ -43,6 +43,7 @@ async function chat(cli, { mode = 'ask', loggedIn = true, state = {}, wait = tru
   return c;
 }
 
+const HAND = '[Handover from Agen-Link]\n> user: make a door\n[End of the handover]';
 for (const cli of Object.keys(CLIS)) {
   test(`${cli}: a reply streams in, and nothing but the reply is shown`, async () => {
     const c = await chat(cli);
@@ -55,7 +56,7 @@ for (const cli of Object.keys(CLIS)) {
     const c = await chat(cli);
     c.say('cube then delete'); await c.phase('waiting');
     assert.equal(c.find('ask').length, 1);
-    assert.equal(c.find('ask')[0].title, 'Delete an object?');
+    assert.equal(c.find('ask')[0].title, 'Delete Cube?');
     c.answer(true); await c.ended();
     assert.deepEqual(c.find('step').map((x) => [x.status, x.label]), [['ok', 'Created an object'], ['ok', 'Deleted objects']]);
     assert.equal(c.find('changes')[0].objects[0].name, 'Cube');
@@ -72,6 +73,7 @@ for (const cli of Object.keys(CLIS)) {
     assert.equal(c.find('ask')[0].title, 'Create hi.txt?');
     assert.match(c.find('ask')[0].code, /hi/);
     c.answer(false); await c.ended();
+    assert.equal(c.find('ask')[0].status, 'denied');
     assert.ok(!fs.existsSync(hi));
     assert.equal(c.find('changes').length, 0);
     assert.equal(c.find('step')[0].status, 'fail');
@@ -110,7 +112,7 @@ for (const cli of Object.keys(CLIS)) {
     assert.equal(c.find('turn')[0].status, 'stopped');
     c.say('write'); await c.phase('waiting');
     c.s.handle({ t: 'stop' }); await c.ended(2);
-    assert.equal(c.find('ask')[0].status, 'denied');
+    assert.equal(c.find('ask')[0].status, 'closed', 'the user never said no');
     c.say('hi'); await c.ended(3);
     assert.equal(c.find('turn')[2].status, 'ok');
     assert.equal(c.state().starts, 1);
@@ -176,6 +178,101 @@ for (const cli of Object.keys(CLIS)) {
     assert.equal(c.s.items.length, 0);
     assert.equal(c.state().loggedIn, false);
   });
+  test(`${cli}: when signing out fails during a reply, the reply goes on and can be stopped`, async () => {
+    const c = await chat(cli, { state: { logoutFails: true } });
+    c.say('slow'); await c.phase('working');
+    c.s.handle({ t: 'signOut' });
+    await c.until(() => /Signing out didn't work/.test(c.s.session.error), 'the error');
+    assert.equal(c.find('turn').length, 0);
+    c.s.handle({ t: 'stop' }); await c.phase('ready');
+    assert.equal(c.find('turn')[0].status, 'stopped');
+  });
+  test(`${cli}: a handover reaches it once, not as the user's words, and shows behind them`, async () => {
+    const c = await chat(cli);
+    c.s.handle({ t: 'send', text: 'hi', handover: { from: 'Claude', text: HAND } }); await c.ended();
+    assert.deepEqual(c.s.items.map((i) => i.kind), ['user', 'handover', 'text', 'turn']);
+    const { id, ...given } = c.s.items[1];
+    assert.deepEqual(given, { kind: 'handover', from: 'Claude', text: HAND, way: cli === 'codex' ? 'inject' : 'resource' });
+    if (cli === 'codex') {
+      assert.deepEqual(c.state().injected, [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: HAND }] }]);
+      assert.equal(c.state().injectedAt, 0, 'before the user\'s words');
+      assert.deepEqual(c.state().turn.input.map((i) => i.text), ['hi']);
+    } else assert.deepEqual(c.state().turn.prompt, [{ type: 'text', text: 'hi' }, { type: 'resource', resource: { uri: 'agen-link://handover', mimeType: 'text/markdown', text: HAND } }]);
+    c.say('hi'); await c.ended(2);
+    assert.equal(c.find('handover').length, 1);
+    assert.equal(cli === 'codex' ? c.state().injected.length : c.state().turn.prompt.length, 1);
+  });
+  test(`${cli}: a program that refuses the better way gets it behind the words`, async () => {
+    const c = await chat(cli, { state: cli === 'codex' ? { refuseInject: true } : { noEmbed: true } });
+    c.s.handle({ t: 'send', text: 'hi', handover: { from: 'Claude', text: HAND } }); await c.ended();
+    assert.equal(c.find('handover')[0].way, 'behind');
+    const sent = cli === 'codex' ? c.state().turn.input : c.state().turn.prompt;
+    assert.deepEqual(sent.map((i) => i.text), ['hi', HAND]);
+  });
+  test(`${cli}: the undo note goes the same hidden way`, async () => {
+    const c = await chat(cli);
+    c.s.handle({ t: 'send', text: 'hi', news: 'Undone.' }); await c.ended();
+    assert.deepEqual(c.s.items.map((i) => i.kind), ['user', 'text', 'turn']);
+    if (cli === 'codex') assert.equal(c.state().injected[0].content[0].text, '[From Agen-Link] Undone.');
+    else assert.equal(c.state().turn.prompt[1].resource.text, '[From Agen-Link] Undone.\n[End of the handover]'); // so that a reader can cut it out again
+  });
+  test(`${cli}: a message that is refused leaves no trace of the handover`, async () => {
+    const c = await chat(cli);
+    c.s.handle({ t: 'send', text: 'look', attachments: [{ kind: 'file', name: 'x.txt', path: 'gone.txt' }], handover: { from: 'Claude', text: HAND } });
+    await c.until(() => c.rejected, 'rejection');
+    assert.equal(c.s.items.length, 0); assert.equal(c.state().injected, undefined); assert.equal(c.state().turn, undefined);
+  });
+  test(`${cli}: how a reply ended: a limit, no connection, stopped`, async () => {
+    const resetsAt = Math.floor(Date.now() / 1000) + 5000;
+    const c = await chat(cli, { state: { resetsAt } });
+    c.say('fails'); await c.ended();
+    assert.equal(c.find('turn')[0].why, 'limit');
+    assert.equal(c.find('turn')[0].until, cli === 'codex' ? new Date(resetsAt * 1000).toISOString() : undefined); // agy doesn't say
+    c.say('noserver'); await c.ended(2);
+    assert.deepEqual([c.find('turn')[1].status, c.find('turn')[1].why], ['error', 'offline']);
+    c.say('slow'); await c.until(() => c.find('text').length >= 1, 'text'); c.s.handle({ t: 'stop' }); await c.ended(3);
+    assert.deepEqual([c.find('turn')[2].status, c.find('turn')[2].why], ['stopped', 'stopped']);
+    c.say('hi'); await c.ended(4); assert.equal(c.find('turn')[3].why, undefined);
+  });
+  test(`${cli}: a failed step keeps the first line of its error, a refused one does not`, async () => {
+    const c = await chat(cli);
+    c.say('broken'); await c.ended();
+    assert.deepEqual([c.find('step')[0].status, c.find('step')[0].why], ['fail', cli === 'codex' ? 'Cannot find path gone.txt' : 'The system cannot find the file.']);
+    c.say('command'); await c.phase('waiting'); c.answer(false); await c.ended(2);
+    c.say('cube from a stranger'); await c.phase('waiting'); c.answer(false); await c.ended(3);
+    for (const step of c.find('step').slice(1)) assert.deepEqual([step.status, step.why], ['fail', undefined], step.label);
+  });
+  test(`${cli}: the steps of the newest plan that are left are kept with the end of the reply`, async () => {
+    const c = await chat(cli);
+    c.say('plan'); await c.ended(); assert.deepEqual(c.find('turn')[0].open, ['Make it open']);
+    c.say('hi'); await c.ended(2); assert.equal(c.find('turn')[1].open, undefined);
+  });
+  test(`${cli}: a conversation that is gone is said, with lost on one snapshot`, async () => {
+    const c = await chat(cli);
+    c.say('hi'); await c.ended();
+    const old = c.s.sid;
+    c.s.kill(); await gone(c.state().pid); // while a stand-in runs, only it writes its file
+    fs.writeFileSync(process.env.FAKE_STATE, JSON.stringify({ ...c.state(), gone: old }));
+    await c.s.handle({ t: 'restart' }); await c.phase('ready');
+    const note = c.find('turn')[1];
+    assert.deepEqual([note.status, note.message], ['note', `${cli} lost this chat and starts without the earlier messages.`]);
+    assert.deepEqual(c.lost, [true]); assert.equal(c.s.snapshot().lost, undefined);
+    assert.equal(c.state().resumed, undefined);
+    await c.s.handle({ t: 'restart' }); await c.phase('ready');
+    assert.equal(c.find('turn').length, 2, 'nothing was said since, so nothing more is lost'); assert.deepEqual(c.lost, [true]);
+    c.say('hi'); await c.ended(3); assert.equal(c.find('user').length, 2, 'the messages stay on screen');
+    c.s.handle({ t: 'newChat' }); await c.until(() => !c.s.items.length && c.s.session.phase === 'ready', 'new chat');
+    c.s.handle({ t: 'signOut' }); await c.phase('signedOut');
+    assert.deepEqual(c.cleared, ['new', 'account']);
+  });
+  test(`${cli}: an empty chat that is gone is not called lost`, async () => {
+    const c = await chat(cli);
+    c.s.kill(); await gone(c.state().pid);
+    fs.writeFileSync(process.env.FAKE_STATE, JSON.stringify({ ...c.state(), gone: c.s.sid }));
+    await c.s.handle({ t: 'restart' }); await c.phase('ready');
+    assert.deepEqual(c.s.items, []); assert.deepEqual(c.lost, []);
+    c.say('hi'); await c.ended();
+  });
   test(`${cli}: pictures are sent as pictures`, async () => {
     const c = await chat(cli);
     fs.writeFileSync(path.join(c.cwd, 'a.png'), 'png');
@@ -216,6 +313,14 @@ test('codex: our approval setting comes last, its sandbox follows the mode, and 
   assert.equal(c.state().turn.sandboxPolicy.type, 'dangerFullAccess');
   assert.equal(c.state().turn.approvalPolicy, 'untrusted');
 });
+// ChatGPT's own Terminal gives every message an id, and the handover tells Terminal and Chat apart by it (CodexSessions.cs).
+test('codex: a message from the chat carries no id of its own', async () => {
+  const c = await chat('codex');
+  c.s.handle({ t: 'send', text: 'hi', handover: { from: 'Claude', text: HAND } }); await c.ended();
+  assert.deepEqual(Object.keys(c.state().turn).filter((k) => /id$/i.test(k)), ['threadId']);
+  assert.doesNotMatch(JSON.stringify([c.state().turn, c.state().injected]), /client_?id|message_?id/i);
+});
+
 test('codex: approve for me lets commands that only look go ahead', async () => {
   const c = await chat('codex', { mode: 'auto' });
   c.say('look'); await c.ended();
@@ -244,6 +349,14 @@ test('codex: a model from its settings that this account cannot use says so once
   c.s.handle({ t: 'newChat' }); await c.until(() => !c.s.items.length && c.s.session.phase === 'ready', 'new chat');
   c.say('hi'); await c.ended(1);
   assert.equal(notes(c).length, 0);
+});
+test('codex: a lost chat is said although a note about the model came after the last message', async () => {
+  const c = await chat('codex', { state: { configured: 'too-new' } });
+  c.say('hi'); await c.ended(2);
+  c.s.kill(); await gone(c.state().pid);
+  fs.writeFileSync(process.env.FAKE_STATE, JSON.stringify({ ...c.state(), gone: c.s.sid }));
+  await c.s.handle({ t: 'restart' }); await c.phase('ready');
+  assert.match(notes(c)[1], /lost this chat/);
 });
 test('codex: a saved model that is gone is mentioned', async () => {
   const c = await chat('codex', { model: 'retired' });
@@ -287,6 +400,53 @@ test('antigravity: its own settings folder is written with rules that ask, and u
 test('both are given the instructions for the chat', async () => {
   assert.equal((await chat('codex', { prompt: 'be kind' })).state().thread.developerInstructions, 'be kind');
   assert.equal((await chat('antigravity', { prompt: 'be kind' })).state().thread._meta.antigravity.systemPrompt.append, 'be kind');
+});
+test('codex: the kind of an error that it names itself counts, whatever its words', async () => {
+  const c = await chat('codex');
+  const ended = async (codexErrorInfo, message = 'Something odd') => { c.s.turn = { user: 'i1', at: Date.now(), changes: { objects: [], files: [] }, open: [] }; c.s.onTurnEnd({ id: 'x', status: 'failed', error: { message, codexErrorInfo } }); return c.find('turn').pop(); };
+  assert.equal((await ended('organizationSpendLimitExceeded')).why, 'limit');
+  assert.equal((await ended({ httpConnectionFailed: { httpStatusCode: null } })).why, 'offline');
+  assert.equal((await ended({ responseStreamConnectionFailed: { httpStatusCode: null } })).why, 'offline');
+  assert.equal((await ended({ responseStreamDisconnected: { httpStatusCode: 503 } })).why, undefined);
+  const server = await ended({ responseStreamDisconnected: { httpStatusCode: null } }, 'The server had an error (request ID req_123).');
+  assert.deepEqual([server.why, server.message], [undefined, 'The server had an error (request ID req_123).'], 'there was a connection');
+  assert.equal((await ended({ activeTurnNotSteerable: { turnKind: 'review' } })).why, undefined);
+  assert.equal((await ended('contextWindowExceeded')).why, undefined);
+  assert.equal((await ended({ httpConnectionFailed: { httpStatusCode: 401 } })).why, 'signin'); assert.equal(c.s.session.phase, 'signedOut');
+});
+test('antigravity: its own errors come as a finished reply; they are shown as the error they are, not as its words', async () => {
+  const c = await chat('antigravity');
+  c.say('quota'); await c.ended();
+  assert.deepEqual(c.s.items.map((i) => i.kind), ['user', 'turn']);
+  assert.deepEqual([c.find('turn')[0].status, c.find('turn')[0].why, c.find('turn')[0].message], ['error', 'limit', 'You have exhausted your quota on this model.']);
+  const end = () => { const { status, why, message } = c.find('turn').pop(); return [status, why, message]; };
+  // The usual moment: after some steps, whose tokens were counted.
+  c.say('quota before'); await c.ended(2);
+  assert.deepEqual(c.find('text').map((t) => t.text), ['Let me look first. '], 'what it had said stays');
+  assert.deepEqual(end(), ['error', 'limit', 'You have exhausted your quota on this model.']);
+  c.say('noserver before'); await c.ended(3); assert.deepEqual(end().slice(0, 2), ['error', 'offline']);
+  c.say('overloaded before'); await c.ended(4); assert.deepEqual(end(), ['error', undefined, 'The model is overloaded.']);
+  c.say('careful'); await c.ended(5);
+  assert.deepEqual([c.find('text').pop().text, end()[0]], ['\n⚠ This deletes the door.\n', 'ok'], 'a line that only looks like it is a reply');
+});
+test('antigravity: a command that it carries out itself goes alone, and what is hidden goes with the next message', async () => {
+  const c = await chat('antigravity'), handover = { from: 'Claude', text: HAND };
+  const send = async (text, more) => { const n = c.find('turn').length + 1; c.s.handle({ t: 'send', text, ...more }); await c.ended(n); return c.state().turn.prompt.map((p) => p.text || p.resource.text); };
+  assert.deepEqual(await send('/usage', { handover, news: 'Undone.' }), ['/usage']); // with anything beside it, it would be a question to the model
+  assert.equal(c.find('handover').length, 0, 'so Unity gives it again');
+  assert.equal(c.find('user')[0].untold, true, 'and knows that the undo was not told, should this helper end now');
+  assert.deepEqual(await send(' /compact\n', { handover }), [' /compact\n']);
+  assert.deepEqual(await send('/plan a door', { handover, news: 'Undone again.' }), ['/plan a door', '[From Agen-Link] Undone.\nUndone again.\n\n' + HAND], 'this one is work for the model');
+  assert.deepEqual(c.find('user').map((u) => !!u.untold), [true, true, false]);
+  assert.deepEqual(await send('hi'), ['hi'], 'once'); assert.equal(c.find('handover').length, 1);
+  await send('/usage', { news: 'Undone.' }); c.s.handle({ t: 'newChat' }); await c.until(() => c.s.items.length === 0 && c.s.session.phase === 'ready', 'fresh chat');
+  assert.deepEqual(await send('hi'), ['hi'], 'it was about the old chat');
+});
+test('antigravity: a conversation that could not be opened at once is tried again', async () => {
+  const c = await chat('antigravity', { state: { busyOnce: true } });
+  c.s.kill(); await gone(c.state().pid);
+  c.s.sid = 's1'; await c.s.handle({ t: 'restart' }); await c.phase('ready');
+  assert.equal(c.state().resumed, 's1'); assert.deepEqual(c.lost, []); assert.equal(c.find('turn').length, 0);
 });
 test('antigravity: effort changes reach the CLI', async () => {
   const c = await chat('antigravity', { effort: 'low' });

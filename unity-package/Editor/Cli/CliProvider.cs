@@ -4,6 +4,7 @@ using System.Diagnostics;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
+using AgenLink.Handover;
 using AgenLink.History;
 
 namespace AgenLink.Cli
@@ -43,7 +44,12 @@ namespace AgenLink.Cli
         public abstract string ResolveExe();
 
         /// <summary>Wire this CLI's Unity bridge and return its argv. Never throws.</summary>
-        public abstract List<string> BuildArgs();
+        /// <param name="view">Where it runs: <see cref="Work.Chat"/> or <see cref="Work.Terminal"/>.</param>
+        /// <param name="handover">The AIs whose work waits for this start of the Terminal ("Claude and Gemini"), or empty.</param>
+        public abstract List<string> BuildArgs(string view, string handover);
+
+        /// <summary>The same for a Terminal with nothing waiting.</summary>
+        public List<string> BuildArgs() => BuildArgs(Work.Terminal, "");
 
         /// <summary>What the Chat tab calls it: the name people know, which is not always the CLI's.</summary>
         public virtual string ChatName => DisplayName;
@@ -57,8 +63,78 @@ namespace AgenLink.Cli
             "command interrupts them with a question, so use those only when no other tool can do the job, and do not run code or " +
             "take screenshots just to double-check a simple edit. Keep replies short and in plain words.";
 
+        /// <summary>
+        /// What tells an AI about the user's personal memory. Exactly the sentence the tool server sends as its own
+        /// instructions (MEMORY_INSTRUCTIONS in mcp-server/src/userMemory.ts): change both or neither.
+        /// </summary>
+        public const string MemoryPrompt =
+            "This user has a private game-dev memory. Before a new kind of task, but not for simple editor operations, " +
+            "and when an error repeats, call agen_recall with a few words. When the user corrects you or states a lasting preference, save it with agen_remember. " +
+            "Never copy memory notes into project files.";
+
+        /// <summary>The same for a project that reads the memory without adding to it (MEMORY_INSTRUCTIONS_USE).</summary>
+        public const string MemoryPromptUseOnly =
+            "This user has a private game-dev memory. Before a new kind of task, but not for simple editor operations, " +
+            "and when an error repeats, call agen_recall with a few words. Never copy memory notes into project files.";
+
+        /// <summary>
+        /// What a newly started AI is told while the user's work with other AIs waits for it. Exactly the sentence of the
+        /// tool server (handoverSentence in mcp-server/src/says.ts): change both or neither.
+        /// </summary>
+        /// <param name="from">The AIs as people know them: "Claude", "Claude and Gemini". Never a word of what was said.</param>
+        public static string HandoverPrompt(string from) =>
+            "The user worked on this project with " + from + " and has now switched to you. " +
+            "Before your first answer, call the tool agen_handover once: it returns a short record of that work.";
+
+        /// <summary>
+        /// <see cref="SystemPrompt"/> for a session that starts now: with the memory sentence while the personal memory
+        /// is on for this project, without it otherwise. Also tells the memory which AI is starting.
+        /// </summary>
+        public string SystemPromptNow() => WithMemory(SystemPrompt, out _);
+
+        /// <summary>
+        /// As above. <paramref name="memory"/> says whether the memory sentence was added: the launcher then sets
+        /// <see cref="MemoryPromptEnv"/> for this AI's tool server, so the sentence reaches the AI once and not twice.
+        /// </summary>
+        public string SystemPromptNow(out bool memory) => WithMemory(SystemPrompt, out memory);
+
+        /// <summary>As above, and before everything else the sentence about the work that waits for this start.</summary>
+        public string SystemPromptNow(string handover, out bool memory) =>
+            (handover.Length > 0 ? HandoverPrompt(handover) + " " : "") + SystemPromptNow(out memory);
+
+        /// <summary><see cref="ChatPrompt"/> for a session that starts now. See <see cref="SystemPromptNow()"/>.</summary>
+        public string ChatPromptNow() => WithMemory(ChatPrompt, out _);
+
+        /// <summary><see cref="ChatPrompt"/> for a session that starts now, and whether it carries the memory sentence.</summary>
+        public string ChatPromptNow(out bool memory) => WithMemory(ChatPrompt, out memory);
+
+        /// <summary>
+        /// Set to "1" in the environment of an AI's tool server when that AI's start prompt already carries the memory
+        /// sentence. The server then leaves out its own copy. Never set where the launcher has no way to add to the
+        /// prompt (Gemini in the Terminal): there the server's copy is the only one.
+        /// </summary>
+        public const string MemoryPromptEnv = "AGEN_LINK_MEMORY_PROMPT";
+
+        private string WithMemory(string prompt, out bool memory)
+        {
+            memory = false;
+            try
+            {
+                AgenLink.UserMemory.UserMemoryHost.NoteAiStarting(ChatName);
+                string sentence = AgenLink.UserMemory.MemorySettings.Instructions;
+                if (string.IsNullOrEmpty(sentence)) return prompt;
+                memory = true;
+                return string.IsNullOrEmpty(prompt) ? sentence : prompt + " " + sentence;
+            }
+            catch (Exception)
+            {
+                memory = false;
+                return prompt;   // the memory must never keep an AI from starting
+            }
+        }
+
         /// <summary>What the chat helper needs to start this CLI, besides the path, folder, model and mode.</summary>
-        public virtual JObject BuildChatConfig() => new JObject { ["args"] = new JArray(BuildArgs().ToArray()) };
+        public virtual JObject BuildChatConfig() => new JObject { ["args"] = new JArray(BuildArgs(Work.Chat, "").ToArray()) };
 
         /// <summary>Conversations for the History tab. Never throws; returns empty on failure.</summary>
         public abstract List<Conversation> LoadHistory(string projectRoot);

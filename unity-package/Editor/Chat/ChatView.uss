@@ -132,6 +132,17 @@ Label { padding: 0; margin: 0; }
 .suggest > .icon { margin-right: 11px; -unity-background-image-tint-color: var(--accent); }
 .suggest > .b-text { white-space: normal; flex-shrink: 1; }
 
+/* The line about earlier work with another AI, above the message box and in the chat. */
+.handover-dock { flex-shrink: 0; padding: 6px 12px 0 12px; align-items: center; }
+.handover { width: 100%; max-width: 724px; }
+.handover-line { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.handover-text { flex-shrink: 1; min-width: 200px; margin-right: 8px; }
+.link { color: var(--accent); font-size: 12px; -unity-font-style: bold; padding: 2px 4px; margin-right: 6px; border-radius: 4px; }
+.link:hover { color: var(--text); background-color: var(--hover); }
+.handover-details { margin-top: 5px; }
+.handover-details .card-code { max-height: 240px; }
+.col > .last-asked { font-size: 14px; margin-bottom: 8px; }
+
 /* Message box */
 .dock { flex-shrink: 0; padding: 6px 12px 12px 12px; align-items: center; }
 .composer-note { width: 100%; max-width: 724px; }
@@ -219,3 +230,87 @@ Label { padding: 0; margin: 0; }
 .setup-log { margin: 6px 0 0 74px; padding: 6px 8px; border-radius: 5px; background-color: var(--code); }
 .setup-log Label { font-size: 11px; }
 .setup-foot { flex-direction: row; justify-content: flex-end; margin-top: 14px; }
+
+/* The Memory tab. It wears the chat's colours: every rule here uses the variables of ".chat". */
+.mem-head { padding-right: 12px; }
+.mem-name { font-size: 15px; -unity-font-style: bold; margin-right: 14px; flex-shrink: 0; }
+.mem-search { flex-grow: 1; flex-shrink: 1; }
+.mem .mem-field { min-height: 24px; font-size: 13px; border-width: 1px; border-color: var(--line); border-radius: 5px; background-color: var(--raise); }
+.mem .mem-field:focus { border-color: #6fa8dc; }
+.mem .mem-area { min-height: 120px; max-height: 280px; }
+.mem .mem-lines { min-height: 56px; }
+.mem-search > .placeholder { left: 8px; top: 4px; font-size: 13px; }
+.mem-chips { flex-direction: row; flex-wrap: wrap; flex-shrink: 0; padding: 7px 12px 2px 16px; }
+.mem-chip { padding: 2px 9px; border-radius: 11px; border-color: var(--line); margin: 0 6px 5px 0; color: var(--mute); flex-shrink: 0; }
+.mem-chip:hover { background-color: var(--raise); color: var(--text); }
+.mem-chip.on { background-color: var(--chip); border-color: var(--chip); color: var(--chip-text); }
+/* How many notes wait for the user's approval. It shows with every chip, and a click lists them. */
+.mem-review { align-self: flex-start; flex-shrink: 0; margin: 0 12px 6px 16px; padding: 2px 9px; border-radius: 11px; border-width: 1px; border-color: var(--warn); color: var(--warn); }
+.mem-review:hover { background-color: var(--raise); }
+.mem .btn:disabled { opacity: 0.45; }
+.mem-body { flex-grow: 1; flex-shrink: 1; flex-direction: row; overflow: hidden; border-top-width: 1px; border-color: var(--soft); }
+.mem-list-pane { width: 40%; min-width: 220px; max-width: 420px; border-right-width: 1px; border-color: var(--soft); }
+.mem-detail-pane { flex-grow: 1; flex-shrink: 1; flex-basis: 0; }
+.mem-list, .mem-detail { flex-grow: 1; }
+.mem-detail .unity-scroll-view__content-container { padding: 10px 16px 16px 16px; }
+.mem-row { align-items: flex-start; padding: 6px 10px 6px 12px; border-bottom-color: var(--soft); }
+.mem-row:hover { background-color: var(--raise); }
+.mem-row.at { background-color: var(--hover); }
+.mem-row.on { background-color: var(--bubble); }
+.mem-mark { width: 7px; height: 7px; border-radius: 4px; margin: 5px 8px 0 0; flex-shrink: 0; }
+.mem-mark.new { background-color: var(--warn); }
+.mem-mark.pin { background-color: var(--accent); }
+.mem-row-text { flex-grow: 1; flex-shrink: 1; flex-basis: 0; overflow: hidden; }
+.mem-row-title, .mem-row-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mem-row-detail { font-size: 11px; margin-top: 1px; }
+.mem-none { padding: 14px 16px; }
+.mem-more { margin: 8px 12px; align-self: flex-start; }
+.mem-back { display: none; align-self: flex-start; margin-bottom: 6px; }
+.mem-title { font-size: 17px; -unity-font-style: bold; margin-bottom: 3px; }
+.mem-meta { margin-bottom: 8px; }
+.mem-flag { color: var(--warn); font-size: 12px; margin-bottom: 6px; }
+.mem-when { -unity-font-style: italic; margin-bottom: 8px; }
+.mem-text { margin-bottom: 10px; }
+.mem-pair { flex-direction: row; margin-bottom: 3px; }
+.mem-pair-name { width: 90px; flex-shrink: 0; }
+.mem-pair-text { flex-grow: 1; flex-shrink: 1; flex-basis: 0; }
+.mem-counts { margin-top: 6px; }
+.mem-sub { font-size: 12px; -unity-font-style: bold; color: var(--mute); margin-top: 14px; margin-bottom: 3px; }
+.mem-link { color: var(--accent); padding: 2px 0; align-self: flex-start; }
+.mem-link:hover { color: var(--text); }
+.mem-label { margin-top: 9px; margin-bottom: 3px; }
+.mem-hint { font-size: 11px; margin-top: 2px; }
+.mem-types { flex-direction: row; flex-wrap: wrap; }
+.mem-screen { flex-grow: 1; align-items: center; justify-content: center; padding: 24px; }
+.mem-screen-col { max-width: 520px; }
+.mem-screen-line { margin-top: 8px; }
+.mem-screen-folder { margin-top: 14px; }
+.mem-notice { flex-shrink: 0; flex-direction: row; align-items: center; }
+.mem-notice > .mem-status { flex-grow: 1; flex-shrink: 1; }
+.mem-status { flex-shrink: 0; padding: 5px 16px; border-top-width: 1px; border-color: var(--soft); }
+.mem-foot { flex-shrink: 0; padding: 7px 12px 9px 16px; border-top-width: 1px; border-color: var(--soft); background-color: var(--pop); }
+.mem-modes { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.mem-foot-name { margin: 0 9px 5px 0; }
+.mem-foot-row { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.mem-folder { flex-grow: 1; flex-shrink: 1; flex-basis: 0; min-width: 160px; margin-right: 8px; }
+/* Unity 2022 measures a wrapping row inside a wrapping row too small and moved the last button to a second line. */
+.mem-foot-buttons { flex-shrink: 0; flex-wrap: nowrap; }
+.mem-narrow .mem-foot-buttons { flex-wrap: wrap; width: 100%; }
+.mem-warn { color: var(--warn); margin-top: 4px; }
+/* A narrow window shows the list or the note, never both. */
+.mem-narrow .mem-list-pane { width: auto; max-width: none; flex-grow: 1; border-right-width: 0; }
+.mem-narrow .mem-detail-pane { display: none; }
+.mem-narrow.mem-open .mem-list-pane { display: none; }
+.mem-narrow.mem-open .mem-detail-pane { display: flex; }
+.mem-narrow .mem-back { display: flex; }
+/* With no list to show, the form has the whole width. */
+.mem-solo .mem-list-pane { display: none; }
+.mem-solo .mem-detail-pane { display: flex; }
+.mem-solo .mem-back { display: none; }
+/* The small window that asks for a passphrase. */
+.chat.mem-pass { top: 0; padding: 14px 16px; }
+.mem-pass-intro { margin-bottom: 4px; }
+.mem-own { margin: 10px 0 0 0; }
+.mem-own .unity-toggle__text { white-space: normal; flex-shrink: 1; color: var(--text); }
+/* The id an approval card in the Chat names. Small, below everything else. */
+.mem-id { font-size: 10px; margin-top: 6px; }

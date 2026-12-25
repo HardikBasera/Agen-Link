@@ -56,12 +56,12 @@ namespace AgenLink.Cli
         /// LOUDLY, because without it the CLI has zero agen_* tools and silently falls back to asking
         /// the user / writing editor scripts.
         /// </summary>
-        public override List<string> BuildArgs()
+        public override List<string> BuildArgs(string view, string handover)
         {
             var args = new List<string>();
             try
             {
-                string mcp = ConfigBuilder.WriteMcpConfigTemp();   // throws with the reason when Node or the helpers are missing
+                string mcp = ConfigBuilder.WriteMcpConfigTemp(false, view, handover);   // throws with the reason when Node or the helpers are missing
                 args.Add("--mcp-config");
                 args.Add(mcp);
                 LaunchDiagnostics.McpFailure = null;
@@ -69,7 +69,16 @@ namespace AgenLink.Cli
                 if (HelpMentions(ResolveExe(), "--append-system-prompt", "AgenLink.Claude.AppendSysPrompt"))
                 {
                     args.Add("--append-system-prompt");
-                    args.Add(SystemPrompt);
+                    args.Add(SystemPromptNow(handover, out bool memory));
+                    // The prompt already tells Claude about the personal memory, so the same config is written once
+                    // more with the mark that keeps the tool server from sending the sentence a second time.
+                    if (memory) MarkPromptCarriesTheMemorySentence(view, handover);
+                    if (handover.Length > 0)
+                    {
+                        // Adds to the user's own rules, so Claude looks the record up without a question. A rule of the user against it wins.
+                        args.Add("--allowedTools");
+                        args.Add("mcp__agenlink__agen_handover");
+                    }
                 }
             }
             catch (Exception e)
@@ -77,6 +86,17 @@ namespace AgenLink.Cli
                 TerminalConfigBuilder.ReportMcpFailure(e.Message);
             }
             return args;
+        }
+
+        /// <summary>
+        /// Writes the config file again, now with <see cref="CliProvider.MemoryPromptEnv"/>. The file was written a
+        /// moment ago, so this hardly fails; when it does, the only cost is that Claude is told the sentence twice.
+        /// It must not look like a missing tool server, so the failure stays here.
+        /// </summary>
+        private static void MarkPromptCarriesTheMemorySentence(string view, string handover)
+        {
+            try { ConfigBuilder.WriteMcpConfigTemp(true, view, handover); }
+            catch (Exception) { /* the config without the mark is still in place */ }
         }
 
         public override List<Conversation> LoadHistory(string projectRoot) => TranscriptReader.LoadAll(projectRoot);

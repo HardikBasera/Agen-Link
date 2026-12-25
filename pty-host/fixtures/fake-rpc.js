@@ -1,5 +1,5 @@
 // Stand-in for `codex app-server` and `agy acp`, replaying the message shapes recorded from the real ones
-// (codex-cli 0.177.4, agy 1.5.30). What the user says picks what happens.
+// (codex-cli 0.177.4, agy 1.5.30 and 1.6.4). What the user says picks what happens.
 const fs = require('node:fs');
 const path = require('node:path');
 const codex = process.argv.includes('app-server');
@@ -10,9 +10,11 @@ const out = (o) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...o })
 const note = (method, params) => out({ method, params });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const asks = new Map();
-let n = 100, stopped = false, level = 'high', turns = 0, login = null, logins = 0;
+let n = 100, stopped = false, level = 'high', turns = 0, login = null, logins = 0, tried = 0;
+const words = (parts) => (parts.find((p) => p.type === 'text') || {}).text || ''; // the user's own; anything of ours comes besides
 const ask = (method, params) => new Promise((r) => { const id = codex ? n++ : String(n++); asks.set(id, r); out({ id, method, params }); });
 save({ args: process.argv.slice(2), starts: (state().starts || 0) + 1, pid: process.pid });
+if (state().failStarts) { save({ failStarts: state().failStarts - 1 }); process.exit(1); } // as when it is being updated right now
 
 // ---- Codex ----
 const T = { threadId: 'th' };
@@ -28,7 +30,17 @@ async function codexTurn(text, params) {
   started({ type: 'reasoning', id: 'r' + id });
   if (/crash/.test(text)) process.exit(3);
   if (/raw/.test(text)) return end('failed', { message: JSON.stringify({ type: 'error', status: 400, error: { message: 'That model is not supported.' } }) });
-  if (/fails/.test(text)) return end('failed', { message: "You've hit your usage limit. Try again at 5 PM." });
+  if (/fails/.test(text)) {
+    note('account/rateLimits/updated', { rateLimits: { limitId: 'codex', primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: state().resetsAt }, secondary: { usedPercent: 40, windowDurationMins: 10080, resetsAt: 9999999999 } } });
+    return end('failed', { message: "You've hit your usage limit. Try again at 5 PM.", codexErrorInfo: 'usageLimitExceeded', additionalDetails: null });
+  }
+  if (/noserver/.test(text)) return end('failed', { message: 'stream disconnected before completion: error sending request', codexErrorInfo: 'other', additionalDetails: null });
+  if (/plan/.test(text)) for (const status of ['pending', 'completed']) note('turn/plan/updated', { ...T, turnId: id, explanation: null, plan: [{ step: 'Add a door', status: 'completed' }, { step: 'Make it open', status: 'inProgress' }, { step: 'Add a sound', status }] });
+  if (/broken/.test(text)) {
+    const item = { type: 'commandExecution', id: 'b' + id, command: 'Get-Content gone.txt', commandActions: [], status: 'inProgress' };
+    started(item);
+    done({ ...item, status: 'failed', exitCode: 1, aggregatedOutput: 'Cannot find path gone.txt\nAt line 1' });
+  }
   if (/slow/.test(text)) { for (let i = 0; i < 200 && !stopped; i++) { note('item/agentMessage/delta', { ...T, turnId: id, itemId: 'm' + id, delta: 'word ' }); await wait(20); } if (stopped) return end('interrupted'); }
   if (/write/.test(text)) {
     const p = /outside/.test(text) ? path.resolve(process.cwd(), '..', 'x.txt') : path.join(process.cwd(), 'hi.txt');
@@ -64,11 +76,12 @@ const CODEX = {
   'account/read': () => ({ account: state().loggedIn ? { type: 'chatgpt', email: state().email, planType: 'plus' } : null, requiresOpenaiAuth: true }),
   'account/login/start': () => { login = 'l' + n++; save({ login }); if (++logins === state().loginWorksOn) setTimeout(() => { save({ loggedIn: true, email: 'new@example.test' }); note('account/login/completed', { loginId: login, success: true, error: null }); }, 50); return { type: 'chatgpt', loginId: login, authUrl: 'https://example.test/login' }; },
   'account/login/cancel': (p) => { save({ cancelled: p.loginId }); return {}; },
-  'account/logout': () => { save({ loggedIn: false }); return {}; },
+  'account/logout': () => { if (state().logoutFails) throw { code: -32000, message: 'no' }; save({ loggedIn: false }); return {}; },
   'model/list': () => ({ data: [model('big', 'Big', ['low', 'medium', 'ultra', 'persistent'], true), model('small', 'Small', ['low', 'medium'], false)] }),
   'thread/start': (p) => { save({ thread: p }); setTimeout(() => note('mcpServer/startupStatus/updated', { threadId: 'th', name: 'agenlink', status: 'ready' }), 5); return { thread: { id: 'th' }, model: p.model || state().configured || 'big', reasoningEffort: 'ultra' }; },
-  'thread/resume': (p) => { save({ resumed: p.threadId }); return { thread: { id: p.threadId }, model: p.model || 'big', reasoningEffort: 'ultra' }; },
-  'turn/start': (p) => { stopped = false; setImmediate(() => codexTurn(p.input[p.input.length - 1].text, p)); return { turn: { id: 'tu' + (turns + 1) } }; },
+  'thread/inject_items': (p) => { if (state().refuseInject) throw { code: -32601, message: 'no thread/inject_items' }; save({ injected: [...(state().injected || []), ...p.items], injectedAt: turns }); return {}; },
+  'thread/resume': (p) => { if (p.threadId === state().gone) throw { code: -32600, message: `no rollout found for thread id ${p.threadId}` }; save({ resumed: p.threadId }); return { thread: { id: p.threadId }, model: p.model || 'big', reasoningEffort: 'ultra' }; },
+  'turn/start': (p) => { stopped = false; setImmediate(() => codexTurn(words(p.input), p)); return { turn: { id: 'tu' + (turns + 1) } }; },
   'turn/interrupt': () => { stopped = true; return {}; },
 };
 
@@ -76,7 +89,9 @@ const CODEX = {
 const options = () => [{ id: 'model', options: [{ value: 'gem', name: 'Gem' }], currentValue: 'gem' }, { id: 'thought_level', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }], currentValue: level }];
 const update = (u) => note('session/update', { sessionId: 's1', update: u });
 async function agyTurn(text) {
-  const say = (t) => { for (const w of t.match(/\S+\s*/g)) update({ sessionUpdate: 'agent_message_chunk', messageId: 'm' + turns, content: { type: 'text', text: w } }); };
+  let usage; // all tokens of this reply, counted after each request that went through
+  const counted = () => { usage = { inputTokens: 12, outputTokens: 5, totalTokens: 17 }; update({ sessionUpdate: 'usage_update', used: 17, size: 1048576, _meta: { antigravity: { turnUsage: usage } } }); };
+  const say = (t) => { for (const w of t.match(/\S+\s*/g)) update({ sessionUpdate: 'agent_message_chunk', messageId: 'm' + turns, content: { type: 'text', text: w } }); counted(); };
   const call = async (c, needsAsk, work) => {
     const base = { toolCallId: 'k' + n++, kind: 'execute', ...c };
     update({ sessionUpdate: 'tool_call', ...base, status: 'in_progress' });
@@ -91,6 +106,12 @@ async function agyTurn(text) {
   turns++;
   if (/crash/.test(text)) process.exit(3);
   if (/fails/.test(text)) throw { code: -32603, message: 'Quota reached. Try again tomorrow.' };
+  // Its own errors come as a finished reply: one line with this sign, after which nothing is counted. The numbers at the end are those of the requests before.
+  const own = /quota/.test(text) ? 'You have exhausted your quota on this model.' : /noserver/.test(text) ? 'There was a network issue connecting to the server, please try again.'
+    : /overloaded/.test(text) ? 'agent executor error: generating and executing: Error 503, Message: The model is overloaded., Status: UNAVAILABLE, Details: []' : '';
+  if (own) { if (/before/.test(text)) say('Let me look first. '); update({ sessionUpdate: 'agent_message_chunk', messageId: 'step-' + turns, content: { type: 'text', text: `\n⚠ ${own}\n` } }); return { stopReason: 'end_turn', usage }; }
+  if (/careful/.test(text)) { update({ sessionUpdate: 'agent_message_chunk', messageId: 'c' + turns, content: { type: 'text', text: '\n⚠ This deletes the door.\n' } }); counted(); return { stopReason: 'end_turn', usage }; }
+  if (/plan/.test(text)) for (const status of ['pending', 'completed']) update({ sessionUpdate: 'plan', entries: [{ content: 'Add a door', priority: 'medium', status: 'completed' }, { content: 'Make it open', priority: 'medium', status: 'in_progress' }, { content: 'Add a sound', priority: 'low', status }] });
   if (/slow/.test(text)) { for (let i = 0; i < 200 && !stopped; i++) { say('word '); await wait(20); } if (stopped) return { stopReason: 'cancelled' }; }
   if (/write/.test(text)) {
     const p = /outside/.test(text) ? path.resolve(process.cwd(), '..', 'x.txt') : path.join(process.cwd(), 'hi.txt');
@@ -101,17 +122,18 @@ async function agyTurn(text) {
   if (/cube/.test(text)) await call({ name: 'call_mcp_tool', rawInput: { ServerName: /stranger/.test(text) ? 'other' : 'agenlink', ToolName: 'agen_create_gameobject', Arguments: { name: 'Cube' } } }, true, () => JSON.stringify({ instanceID: 7, name: 'Cube' }));
   if (/delete/.test(text)) await call({ name: 'call_mcp_tool', rawInput: { ServerName: 'agenlink', ToolName: 'agen_delete_gameobjects', Arguments: { targets: ['Cube'] } } }, true, () => JSON.stringify({ results: [{ ok: true, path: 'Cube' }] }));
   if (/odd/.test(text)) await call({ name: 'brand_new_tool', rawInput: { x: 1 } }, true, () => 'ok');
+  if (/broken/.test(text)) { const base = { toolCallId: 'k' + n++, kind: 'execute', name: 'run_command', rawInput: { CommandLine: 'type gone.txt' } }; update({ sessionUpdate: 'tool_call', ...base, status: 'in_progress' }); update({ sessionUpdate: 'tool_call_update', ...base, status: 'failed', rawOutput: 'The system cannot find the file.\nMore about it.' }); }
   say('Hello there friend');
-  return { stopReason: 'end_turn' };
+  return { stopReason: 'end_turn', usage };
 }
 const AGY = {
-  initialize: () => ({ protocolVersion: 1 }),
+  initialize: () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: true, embeddedContext: !state().noEmbed } } }),
   'session/new': (p) => { if (!state().loggedIn) throw { code: -32000, message: 'Authentication required' }; save({ thread: p }); return { sessionId: 's1', configOptions: options(), _meta: { antigravity: { tier: { name: 'Google AI Pro' } } } }; },
-  'session/resume': (p) => { save({ resumed: p.sessionId }); return { configOptions: options() }; },
+  'session/resume': (p) => { tried++; if (state().tellsOptions) { level = 'low'; note('session/update', { sessionId: p.sessionId, update: { sessionUpdate: 'config_option_update', configOptions: options() } }); } if (p.sessionId === state().gone || (state().busyOnce && tried === 1)) throw { code: -32603, message: `Failed to read session ${p.sessionId}; retry, or load it with session/load` }; save({ resumed: p.sessionId }); return { configOptions: options() }; },
   'session/set_config_option': (p) => { if (p.configId === 'thought_level') level = p.value; save({ [p.configId]: p.value }); return { configOptions: options() }; },
-  'session/prompt': (p) => { stopped = false; save({ turn: p }); return agyTurn(p.prompt[p.prompt.length - 1].text); },
+  'session/prompt': (p) => { stopped = false; save({ turn: p }); return agyTurn(words(p.prompt)); },
   authenticate: async () => { if (++logins !== state().loginWorksOn) await wait(60000); save({ loggedIn: true }); return {}; },
-  logout: () => { save({ loggedIn: false }); return {}; },
+  logout: () => { if (state().logoutFails) throw { code: -32000, message: 'no' }; save({ loggedIn: false }); return {}; },
 };
 
 let buf = '';

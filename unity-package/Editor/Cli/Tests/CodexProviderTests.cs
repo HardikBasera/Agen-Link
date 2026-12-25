@@ -15,11 +15,18 @@ public class CodexProviderTests
     private int _savedWait;
     private string _savedCodexPath;
     private int _savedPort;
+    private Func<bool> _savedNoMemory;
     private string _temp, _node;
 
     [SetUp]
     public void SetUp()
     {
+        // These tests are about Codex's start arguments without the personal memory. In a visible Editor the memory
+        // may be on, which adds a sentence to the instructions and remembers which AI was started; switch it out
+        // here, as in a batch-mode run. What the memory adds is tested in UserMemoryHostTests.
+        _savedNoMemory = AgenLink.UserMemory.UserMemoryHost.NoBackgroundWork;
+        AgenLink.UserMemory.UserMemoryHost.NoBackgroundWork = () => true;
+
         _savedSource = HelperStore.Source;
         _savedRoot = HelperStore.Root;
         _savedNodeRoot = HelperStore.NodeRoot;
@@ -61,6 +68,7 @@ public class CodexProviderTests
         BridgeSettings.Port = _savedPort;
         try { Directory.Delete(_temp, true); } catch { /* a locked temp folder is harmless */ }
         LaunchDiagnostics.McpFailure = null;
+        AgenLink.UserMemory.UserMemoryHost.NoBackgroundWork = _savedNoMemory;
     }
 
     private static CodexProvider Codex() => (CodexProvider)CliRegistry.Find("codex");

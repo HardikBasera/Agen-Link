@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Threading.Tasks;
+using AgenLink.Handover;
 using AgenLink.Setup;
 
 namespace AgenLink.Terminal
@@ -28,13 +29,14 @@ namespace AgenLink.Terminal
         /// <see cref="Start"/>, once Node's version is known. Right after Unity starts that check may still be running, and
         /// starting at once would fail for no real reason. <paramref name="done"/> gets null on success, or the reason.
         /// </summary>
-        public static void StartWhenReady(int cols, int rows, Action<string> done)
+        public static void StartWhenReady(int cols, int rows, Action<string> done, bool withoutHandover = false)
         {
-            HelperStore.WhenNodeKnown(() => done(Start(cols, rows, out string error) ? null : error));
+            HelperStore.WhenNodeKnown(() => done(Start(cols, rows, out string error, withoutHandover) ? null : error));
         }
 
         /// <summary>Start a new host. On success, port/token are stored in BridgeSettings (SessionState).</summary>
-        public static bool Start(int cols, int rows, out string error)
+        /// <param name="withoutHandover">"Restart without it": the AI is not told what the user did with other AIs.</param>
+        public static bool Start(int cols, int rows, out string error, bool withoutHandover = false)
         {
             error = null;
             if (WindowsBuild() < MinimumWindowsBuild) { error = "The terminal needs Windows 10 version 1903 or newer."; return false; }
@@ -54,7 +56,7 @@ namespace AgenLink.Terminal
             try
             {
                 cmd = cli.ResolveExe();
-                args.AddRange(cli.BuildArgs());
+                args.AddRange(cli.BuildArgs(Work.Terminal, TerminalHandover.Begin(cli.Id, withoutHandover)));
             }
             catch (Exception e) { error = e.Message; return false; }
 
@@ -80,6 +82,8 @@ namespace AgenLink.Terminal
             psi.EnvironmentVariables["UBPTY_PARENT_PID"] = Process.GetCurrentProcess().Id.ToString();
             psi.EnvironmentVariables["UBPTY_COLS"] = cols.ToString();
             psi.EnvironmentVariables["UBPTY_ROWS"] = rows.ToString();
+            // The helper keeps the time of this file current while the file is there, so Unity knows later until when this terminal ran.
+            psi.EnvironmentVariables["AGEN_LINK_LIVE"] = HandoverHost.LiveFile(HandoverHost.Current(Work.Terminal));
 
             Process proc;
             try { proc = Process.Start(psi); }
@@ -113,6 +117,7 @@ namespace AgenLink.Terminal
             BridgeSettings.TerminalHostPort = 0;
             BridgeSettings.TerminalHostToken = "";
             BridgeSettings.TerminalHostHelpers = "";
+            HandoverHost.End(Work.Terminal);
         }
 
         /// <summary>True when the running helper is from before an Agen-Link update; a restart picks up the new one.</summary>

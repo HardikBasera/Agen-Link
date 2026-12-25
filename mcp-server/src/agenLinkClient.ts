@@ -9,6 +9,18 @@ export interface AgenLinkResponse {
   error?: string;
 }
 
+/** The Editor answered, and its answer was a refusal. Every other failure means that no answer came at all. */
+export class BridgeRefusal extends Error {}
+/** The request reached the Editor and no answer came back (too slow, or the connection ended): it may have been carried out. */
+export class BridgeSilence extends Error {}
+
+export interface RequestOptions {
+  /** Extra top-level fields of the request line, beside id, command, params and project (the memory's token). */
+  top?: Record<string, unknown>;
+  /** How long a refused connection is retried (default 10 s). Short for a request that only rides on another tool. */
+  connectBudgetMs?: number;
+}
+
 const CONNECT_BUDGET_MS = 10000;
 const CONNECT_BACKOFFS_MS = [250, 500, 1000, 2000];
 
@@ -78,10 +90,11 @@ export function agenLinkRequest(
   command: string,
   params: Record<string, unknown> = {},
   timeoutMs = 15000,
+  options: RequestOptions = {},
 ): Promise<unknown> {
   const id = randomUUID();
 
-  return connectWithRetry(port).then(
+  return connectWithRetry(port, options.connectBudgetMs).then(
     (socket) =>
       new Promise<unknown>((resolve, reject) => {
         let buffer = "";
@@ -99,7 +112,7 @@ export function agenLinkRequest(
         const timer = setTimeout(() => {
           finish(() =>
             reject(
-              new Error(
+              new BridgeSilence(
                 `Agen-Link timed out after ${timeoutMs}ms on 127.0.0.1:${port}. The Unity Editor most likely ` +
                   `parked its main thread because its window is unfocused or has been idle — a backgrounded ` +
                   `Editor stops processing until it regains focus. Click the Unity Editor window once to wake ` +
@@ -122,13 +135,13 @@ export function agenLinkRequest(
             return;
           }
           if (resp.ok) finish(() => resolve(resp.data));
-          else finish(() => reject(new Error(resp.error ?? "Agen-Link returned an error")));
+          else finish(() => reject(new BridgeRefusal(resp.error ?? "Agen-Link returned an error")));
         });
 
         socket.on("error", (err: Error) => {
           finish(() =>
             reject(
-              new Error(
+              new BridgeSilence(
                 `Lost the Agen-Link connection on 127.0.0.1:${port} (${err.message}). ` +
                   `Open your Unity project and the Agen-Link window, then try again.`,
               ),
@@ -139,7 +152,7 @@ export function agenLinkRequest(
         socket.on("close", () => {
           finish(() =>
             reject(
-              new Error(
+              new BridgeSilence(
                 "Agen-Link closed the connection before responding — this usually means the Editor is doing a " +
                   "domain reload (a recompile after a script change). The bridge restarts within a few seconds; " +
                   "call the tool again — do not switch to another approach.",
@@ -149,7 +162,7 @@ export function agenLinkRequest(
         });
 
         // The project folder lets the Editor refuse a request meant for another open Unity project.
-        socket.write(JSON.stringify({ id, command, params, project: projectRoot() }) + "\n");
+        socket.write(JSON.stringify({ id, command, params, project: projectRoot(), ...options.top }) + "\n");
       }),
   );
 }

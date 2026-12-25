@@ -7,6 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-25
+
+### Added
+- **Switch the AI and go on working.** When you change from Claude to ChatGPT or Gemini, or back, the new AI is told
+  what you were doing: your last request and how far it got, what was changed or undone, what you did not allow, the
+  steps left if the AI had made a plan, which scene is open, and whether there are compile errors. It works in the Chat
+  and in the Terminal, from one to the other, after a restart of Unity, and when the old AI has reached its limit. Of
+  work in the Terminal it passes on your messages, the AI's answers and the files it edited. Agen-Link writes the
+  summary itself, without asking an AI. A line above the message box shows what is passed on and lets you leave it out;
+  **New chat** starts without it; **Settings** has a switch. The record stays on your PC, encrypted; a chat is deleted
+  30 days after its last message.
+- **Your chat is kept when you switch.** Go back to the first AI in the same Unity session, and its chat is there again,
+  unless you clicked **New chat** in between.
+- **A reached limit says so and offers the other AIs**, also for Gemini, whose used-up allowance used to look like a
+  normal answer.
+- **Your memory.** A private notebook the AI keeps about how you make games: your style, your way of working, and
+  mistakes with their fixes. It is shared by all your projects on this PC and by Claude, ChatGPT and Gemini. It lives
+  in `%APPDATA%\AgenLink\memory`, outside every project, encrypted and tied to your Windows account. No note is loaded
+  when a session starts. Keys, tokens and passwords are filtered out before a note is saved. Windows only.
+- **Memory tab.** See, search, edit, pin, approve and delete every note. What an AI saves stays unconfirmed until you
+  approve it here; the tab's name shows how many notes wait, for example **Memory (3)**. Deleted notes stay in the
+  Trash for 30 days.
+  Each project has its own switch (**Use and learn**, **Use only**, **Off**), and Settings has a main switch.
+- **Two tools for the AI:** `agen_recall` (search the memory, then read a few notes in full) and `agen_remember` (save
+  or correct a note, or report that one helped or was wrong). When a compile error or a Console error matches a trigger
+  of a saved note, the AI gets a one-line pointer to that note.
+- **Back up, restore and export.** **Back up…** writes the whole memory to one file protected by a passphrase you
+  choose. **Restore…** reads it back, on this PC or another one. **Export a readable copy…** writes plain Markdown
+  files.
+
+### Fixed
+- **A command of the old AI could go on after you switched the AI.** The old AI's running commands are now stopped with it.
+- After **Undo scene changes**, files named with `@` and commands with `/` in your next message to Claude work again, and so do
+  `/usage` and `/compact` to Gemini. The AI also learns of the undo when your next message couldn't be sent at first.
+- If an AI has lost the chat after **Restart** or **Stop**, the chat says so instead of going on as if nothing had happened.
+- A chat that comes back is no longer lost when the AI's program fails to start at that moment, and it keeps its title.
+- While the History tab read a chat, Claude could not write to it.
+- The chat no longer jumps to its beginning when you come back from another tab.
+
+### Changed
+- An approval card in the Chat names what it asks about, for example "Delete A.cs, B.cs, C.cs and 2 more?" or "Run a command:
+  Delete the old scripts?".
+- The `agen_memory_*` tools are now described as project notes, to keep them apart from the new personal memory.
+  Their search returns less text per call.
+
+### Security
+- Memory commands on the local bridge need a token that is new every time the bridge starts. Other bridge commands are
+  unchanged.
+- The project-notes tool (`agen_memory_append`) refuses text that holds a password or a key.
+- A guard keeps looked-up notes out of commits Agen-Link makes: before **Commit now**, **Initialize repo** and
+  **Push**, the GitHub tab checks the files for text from notes the AI looked up, names the file and asks first.
+  The project-notes tool refuses such text too.
+
 ## [0.5.2] - 2026-12-19
 
 ### Fixed
@@ -374,7 +427,8 @@ Initial public release.
 ### Security
 - All listeners bind to localhost only; terminal host uses per-session token authentication.
 
-[Unreleased]: https://github.com/HardikBasera/Agen-Link/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/HardikBasera/Agen-Link/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/HardikBasera/Agen-Link/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/HardikBasera/Agen-Link/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/HardikBasera/Agen-Link/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/HardikBasera/Agen-Link/compare/v0.4.5...v0.5.0

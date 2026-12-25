@@ -248,6 +248,9 @@ namespace AgenLink
                 DenyHandleInheritance(_listener.Server);
                 _activePort = port;
                 _running = true;
+                // Before the first request can arrive: the personal memory makes a new token for this bind and puts
+                // it where the AI's tool server reads it. Never throws.
+                UserMemory.UserMemoryHost.OnBridgeListening(port);
                 _acceptThread = new Thread(AcceptLoop) { IsBackground = true, Name = "AgenLink.Accept" };
                 _acceptThread.Start();
                 // Unity does not clear the Console on a domain reload, so a bind warning logged moments ago
@@ -266,6 +269,8 @@ namespace AgenLink
             {
                 _running = false;
                 _activePort = -1;
+                // Nothing listens, so no token may stay valid and no token file of ours may stay behind. Never throws.
+                UserMemory.UserMemoryHost.OnBridgeStopped();
                 // Setting ExclusiveAddressUse above already forced the underlying Socket into existence, so
                 // just dropping the reference abandons a live handle to the GC — on the one path that runs
                 // precisely when things are already going wrong, and that the watchdog retries every 3s.
@@ -390,6 +395,9 @@ namespace AgenLink
         {
             if (!_running && _listener == null) return;
             _running = false;
+            // First of all: the personal memory's token stops opening anything and its file goes (before a script
+            // reload, on "Restart bridge", on quit). The next bind makes a new one. Never throws.
+            UserMemory.UserMemoryHost.OnBridgeStopped();
 
             // Close the underlying socket as well as the listener. Stop() alone has been observed to leave
             // the accept thread parked in AcceptTcpClient; that thread then survives the domain reload (Unity

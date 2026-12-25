@@ -5,6 +5,7 @@ using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
 using AgenLink.Cli;
+using AgenLink.Handover;
 using AgenLink.Setup;
 using static AgenLink.Chat.ChatUi;
 
@@ -18,6 +19,8 @@ namespace AgenLink.Chat
         private readonly ChatModel _model = new ChatModel();
         private readonly ChatThread _thread;
         private readonly ChatComposer _composer;
+        private readonly ChatRecord _record; // what this chat is told of the work with another AI, and its own record
+        private readonly HandoverLine _line;
         private readonly ChatUpdate _upd; // "your AI is out of date", and an update while it runs
         private readonly VisualElement _head, _setup, _update, _pop, _drop;
         private readonly Label _title, _unity, _newer;
@@ -28,7 +31,8 @@ namespace AgenLink.Chat
         private string _setupShown, _theme;
         private readonly SetupView _needs; // what to install, while something required is missing
         private bool _wanted;              // the tab asked to start while something was missing
-        private HelperStart _move;         // a move to an updated helper that isn't ready yet
+        private HelperStart _move;         // what a new helper starts with (after an update, or back to an AI), until it is ready
+        private bool _here;                // the chat is in the window the user is working in
 
         public ChatView()
         {
@@ -36,17 +40,19 @@ namespace AgenLink.Chat
             var sheet = AssetDatabase.LoadAssetAtPath<StyleSheet>(StylePath);
             if (sheet != null) styleSheets.Add(sheet);
 
+            _record = new ChatRecord(_model);
             _title = Text("", "title");
             _unity = Text("", "hint conn");
             _account = Button("person", null, "btn icon-only", null, "Account");
             _account.clicked += () => Open(_account, true, m => ChatMenus.FillAccount(m, _model, Send, Close));
-            Add(_head = Box("head", _title, _newer = Text("", "hint conn"), _unity, _account, Button("pen", "New chat", "btn", () => Send(new JObject { ["t"] = "newChat" }))));
+            Add(_head = Box("head", _title, _newer = Text("", "hint conn"), _unity, _account, Button("pen", "New chat", "btn", () => { _record.NewChat(); Send(new JObject { ["t"] = "newChat" }); }, HandoverSays.NewChat)));
             Add(_setup = Box("setup"));
             Add(_needs = new SetupView(null));
-            Add(_thread = new ChatThread(_model, Send, text => _composer.SetDraft(text)));
+            Add(_thread = new ChatThread(_model, Send, text => _composer.SetDraft(text), () => _record.Message, SwitchAi));
             Add(_update = Box("setup inline", Text(UpdatedNotice, "card-detail wrap"), Box("buttons", Button(null, "Restart chat", "btn primary", RestartForUpdate))));
             Add(_upd = new ChatUpdate(_model, Send));
-            Add(_composer = new ChatComposer(_model, Send,
+            Add(_line = new HandoverLine(_model, _record));
+            Add(_composer = new ChatComposer(_model, SendMessage,
                 at => Open(at, false, m => ChatMenus.FillAdd(m, _model.Ai, _composer.Attach, Close)),
                 at => Open(at, false, m => ChatMenus.FillMode(m, _model, Send, Close)),
                 at => Open(at, false, FillModel)));
@@ -63,21 +69,26 @@ namespace AgenLink.Chat
             _pop.RegisterCallback<PointerDownEvent>(e => { if (e.target == _pop) Close(); });
             RegisterCallback<KeyDownEvent>(e => { if (e.keyCode == KeyCode.Escape && _pop.style.display == DisplayStyle.Flex) { Close(); e.StopPropagation(); } }, TrickleDown.TrickleDown);
 
-            _model.Reset = () => { KeepOrClearUndo(_model); _thread.Rebuild(); Refresh(); };
+            _record.Redraw = () => { _line.Draw(); _thread.RefreshEmpty(); };
+            _model.Reset = () => { KeepOrClearUndo(_model); _record.Opened(); _thread.Rebuild(); Refresh(); };
             _model.ItemChanged = (item, isNew) =>
             {
                 if (isNew && item.Kind == "user") ChatUndo.Begin(item.Id);
                 // Claude keeps transcripts that History reads; for the others, History gets a line of our own.
                 if (isNew && item.Kind == "user" && _model.Items.Count == 1 && _model.CliId != "claude") History.SessionLog.Append(ConfigBuilder.ProjectRoot(), _model.CliId);
                 if (isNew && item.Kind == "turn") ChatUndo.End();
+                if (isNew) _record.Item(item);
                 _thread.Changed(item, isNew);
             };
-            ChatUndo.Changed = _thread.RefreshChanges;
+            ChatUndo.Changed = () => { _thread.RefreshChanges(); _record.UndoChanged(); };
+            RegisterCallback<AttachToPanelEvent>(_ => HandoverHost.Changed += _record.Changed);
+            RegisterCallback<DetachFromPanelEvent>(_ => HandoverHost.Changed -= _record.Changed);
+            schedule.Execute(LookWhenBack).Every(500);
             schedule.Execute(ApplyTheme).Every(1000); // Unity's theme can be switched while the chat is open
             _model.SessionChanged = () => { _move = MoveStillPending(_move, _model.Phase); Refresh(); MoveToUpdatedHelper(); };
             schedule.Execute(CheckSetup).Every(500);
             schedule.Execute(() => { bool was = _upd.Busy; _upd.Refresh(_needs.style.display.value == DisplayStyle.None); ShowNewer(); if (was != _upd.Busy) Refresh(); }).Every(1000);
-            _model.Rejected = (why, command) => _composer.Restore(why, command);
+            _model.Rejected = (why, command) => { _record.Rejected(); _composer.Restore(why, command); };
             _thread.Rebuild();
             Refresh();
         }
@@ -135,6 +146,15 @@ namespace AgenLink.Chat
             return model.Conversation.Length > 0 ? UpdateStep.Continue : UpdateStep.AskFirst;
         }
 
+        /// <summary>Its tab was chosen, or another one.</summary>
+        public void Show(bool show)
+        {
+            bool hidden = style.display == DisplayStyle.None;
+            if (!show && !hidden) _thread.KeepPlace();
+            style.display = show ? DisplayStyle.Flex : DisplayStyle.None;
+            if (show && hidden) _thread.BackToPlace();
+        }
+
         /// <summary>Called whenever the tab is visible. Connects once, and not again after a failure until asked.</summary>
         public void EnsureStarted()
         {
@@ -151,8 +171,22 @@ namespace AgenLink.Chat
                 return;
             }
             _started = true;
-            if (!running) StartHelper(null);
+            if (!running) StartHelper(_move?.Conversation, _move?.Items);
             else Connect();
+        }
+
+        /// <summary>
+        /// Work may have been done elsewhere, in the Terminal for example, while the user was in another window or tab. Looked up
+        /// when they come back to the chat, not all the time.
+        /// </summary>
+        private void LookWhenBack()
+        {
+            VisualElement root = EditorWindow.focusedWindow == null ? null : EditorWindow.focusedWindow.rootVisualElement;
+            bool here = false;
+            if (root != null && style.display.value != DisplayStyle.None)
+                for (VisualElement e = this; e != null && !here; e = e.parent) here = e == root;
+            if (here && !_here && _started) _record.Look();
+            _here = here;
         }
 
         /// <summary>
@@ -228,7 +262,15 @@ namespace AgenLink.Chat
         {
             _model.Phase = "offline";
             _model.Error = error;
+            _record.Disconnected(ChatHostLauncher.Alive());
             Refresh();
+        }
+
+        /// <summary>The composer's commands; a message carries what waits for this AI.</summary>
+        private void SendMessage(JObject command)
+        {
+            if ((string)command["t"] == "send") _record.Sending(command);
+            Send(command);
         }
 
         private void Send(JObject command) => _client?.Send(command.ToString(Newtonsoft.Json.Formatting.None));
@@ -243,17 +285,22 @@ namespace AgenLink.Chat
             StartHelper(again?.Conversation, again?.Items);
         }
 
-        /// <summary>Starts a new chat with another AI. The helper runs one at a time, so the old one is let go.</summary>
+        /// <summary>
+        /// Another AI: the chat with it from earlier in this Editor session, else a new one. The helper runs one at a time, so the
+        /// old one is let go, with whatever it had started.
+        /// </summary>
         internal void SwitchAi(string id)
         {
             Close();
             if (id == _model.CliId) return;
+            _record.Leave();
             _move = null;
             _client?.Disconnect();
             ChatHostLauncher.Stop();
             BridgeSettings.ChatCli = id;
             _model.Phase = "starting";
             _model.Clear();
+            _move = _record.Back(id);
             Refresh();
             _started = false;
             EnsureStarted();
@@ -288,7 +335,7 @@ namespace AgenLink.Chat
             Show(_needs, needs);
             if (needs)
             {
-                foreach (VisualElement e in new[] { _setup, _thread, _composer, _update, _head }) Show(e, false);
+                foreach (VisualElement e in new VisualElement[] { _setup, _thread, _composer, _update, _head, _line }) Show(e, false);
                 _upd.Refresh(false);
                 _setupShown = null;
                 return;
@@ -308,6 +355,7 @@ namespace AgenLink.Chat
             _unity.EnableInClassList("bad", _model.Unity == "missing");
             _account.tooltip = _model.Email.Length > 0 ? "Signed in as " + _model.Email : "Account";
             _composer.Refresh();
+            _line.Draw();
             if (!talking) DrawSetup();
             else _setupShown = null;
         }

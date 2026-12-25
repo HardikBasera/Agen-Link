@@ -23,6 +23,7 @@ The Agen-Link window has these tabs:
   Terminal  -> the AI's own command line, inside Unity
   Analysis  -> one-click scene + asset optimization audit, with safe auto-fixes
   History   -> browse your past AI conversations for this project
+  Memory    -> a private notebook the AI keeps about how you make games
   GitHub    -> one-click whole-project backup (browser sign-in)
   Neuron    -> a live knowledge graph of your project
   Settings  -> Chat or Terminal view, which AI, font size, bridge port,
@@ -135,7 +136,7 @@ AGEN-LINK ITSELF
   - An open Terminal keeps running until you restart it ("Restart to finish
     updating"). The chat restarts its helper by itself when no reply is
     running, and keeps your conversation.
-  - A link that ends in a version, like ...Agen-Link.git#v0.5.2, stays on
+  - A link that ends in a version, like ...Agen-Link.git#v0.6.0, stays on
     that version. To get the newest, add the plain link again.
 
 
@@ -233,12 +234,102 @@ GITHUB  (optional, whole-project backup)
 - Claude, Antigravity and Codex paths: found by themselves; set one only if
   that program isn't found.
 
-SHARED MEMORY
+- Memory: the main switch for your memory (see YOUR MEMORY below).
+- Tell the next AI what you were doing: see SWITCHING AI below.
+
+SHARED PROJECT NOTES
   All three CLIs read/write one local project memory, so you don't re-explain
   the project when you switch. It lives in (gitignored): AGENTS.md (always
   loaded into context) + AgenLink~/memory/ (searched via the agen_memory_*
   tools). Tell one CLI to "remember" something and the others can recall it -
   none of them has to re-scan the project from scratch.
+  These notes belong to one project and live inside it. They are not the
+  private memory described below.
+
+SWITCHING AI
+  Change the AI whenever you like, in the Chat, in the Terminal, or from one
+  to the other. The new AI is told what you were doing, with your next
+  message (Chat) or when it answers for the first time (Terminal). A line
+  says so: "See it" shows the text, "Start without it" leaves it out. "New
+  chat" starts without it. In the Terminal the button is "Restart without
+  it", and "See it" appears once the AI has read the summary. It also works
+  when the old AI has reached its limit. A Terminal that is still open isn't
+  told what you did in the Chat meanwhile: write "look up what I did before"
+  there. The record stays on this PC, encrypted, in
+  %LOCALAPPDATA%\AgenLink\handover. A chat is deleted 30 days after its last
+  message, the next time you use Agen-Link. The switch in Settings turns it
+  off and deletes what was kept.
+
+
+============================================================
+ YOUR MEMORY (private, shared by all your projects)
+============================================================
+A private notebook the AI keeps about how you make games: your style, your
+way of working, and mistakes with their fixes. The AI looks things up when a
+task starts (the agen_recall tool) and saves a lesson when you correct it
+(the agen_remember tool). No note is loaded when a session starts. You see,
+search, edit, pin, approve and delete everything in the "Memory" tab.
+
+WHERE IT LIVES
+  %APPDATA%\AgenLink\memory
+  That is in your Windows profile, outside every project. The files are
+  encrypted and tied to your Windows account. Don't edit, rename or delete
+  them by hand: a changed file is refused and set aside.
+
+WHAT KEEPS IT AND WHAT LOSES IT
+  - Removing Agen-Link from a project and adding it again keeps it. So does
+    updating Agen-Link, another project, or another Unity version.
+  - Clearing %LOCALAPPDATA%\AgenLink (the helpers, the private Node.js, the
+    setup logs) does not touch it. The memory is in %APPDATA%, a different
+    folder.
+  - Another Windows account on the same PC has its own, separate memory.
+  - A Windows reinstall, "Reset this PC" (also with "Keep my files") or a
+    new PC loses it, unless you made a backup. A folder copied by hand to
+    another PC cannot be opened there.
+
+SWITCHES
+  - For one project, at the bottom of the Memory tab:
+      Use and learn   the AI looks notes up and saves new ones (default)
+      Use only        the AI looks notes up and saves nothing
+      Off             the AI gets no memory tools in this project
+  - For everything: the main memory switch in the Settings tab.
+  Switching off works at once. After switching on, start a new AI session.
+
+BACK IT UP
+  1. Open the Memory tab and click "Back up...".
+  2. Choose where the file goes. Keep it outside your projects and outside
+     your Windows user folder: another drive, a USB stick or another device.
+     Agen-Link refuses AppData and Temp, because Windows removes those when
+     it is reset.
+  3. Type a passphrase twice (at least 8 characters). Without it the backup
+     cannot be opened, and nobody can recover it for you.
+  Back up again from time to time: the file holds the notes you had when
+  you made it.
+
+RESTORE IT (same PC after a Windows reinstall, or another PC)
+  1. Install Agen-Link as in STEP 1 to STEP 3.
+  2. Open the Memory tab and click "Restore...".
+  3. Pick the backup file and type its passphrase. On another PC, or after
+     a Windows reinstall, tick "This is my own backup" to keep your approved
+     and pinned notes as they are. Without the tick every note comes in as
+     unconfirmed, and you approve them one by one.
+  4. Read the report: how many notes were added, updated, skipped or refused.
+  If the Memory tab says the memory is locked (for example because the old
+  folder was copied over by hand), choose "Restore a backup", or "Start a
+  new memory". Starting new keeps the old folder under a new name; nothing
+  is deleted.
+
+A READABLE COPY
+  "Export a readable copy..." in the Memory tab writes your notes as
+  Markdown files that any text editor can open. That copy is plain text,
+  not encrypted. It cannot be put inside a Unity project or a git
+  repository, and it is not a backup: use "Back up..." for that.
+
+WHAT IT CANNOT DO
+  A note the AI looked up is sent to that AI's provider and stays in that
+  AI's own history files on this PC. A program running under your Windows
+  account can read the memory. See "Your memory" in README.md for the full
+  list.
 
 
 ============================================================
@@ -276,6 +367,15 @@ Antigravity runs in the Terminal but doesn't see the Unity tools (agen_*)
     -> With two Unity projects open, only the one whose Terminal started
        last gets them (see KNOWN_ISSUES.md). Restart the session in the
        project you are working in. The Chat works in both.
+
+The Memory tab says the memory is locked
+    -> The notes are there but this Windows account cannot open them
+       (another account, another PC, or Windows was reinstalled). Choose
+       "Restore a backup", or "Start a new memory" (see YOUR MEMORY).
+
+The AI doesn't use the memory after you switched it on
+    -> An AI learns about its tools when a session starts. Restart the
+       Terminal session or start a new chat.
 
 Compile errors in the Console right after adding the package
     -> The C# only compiles inside Unity, so a new setup may show an issue.

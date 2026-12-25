@@ -4,10 +4,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { RpcSession, CLIENT, LOGIN_TIMEOUT } = require('./rpc');
+const { left } = require('./session');
 const { SERVER, inside } = require('./policy');
 
 const RULES = { enableTelemetry: false, permissions: { allow: [], ask: ['write_file(*)', 'command(*)', 'mcp(*)'], deny: [] } };
 const AUTH_NEEDED = -32000;
+const END = '[End of the handover]'; // the same words as HandoverText.End in Unity
 
 // Every text in the arguments, at any depth.
 const strings = (v, out = []) => {
@@ -36,7 +38,7 @@ function read(call) {
   if (call.kind === 'edit' || diffs.length) {
     const changes = diffs.length
       ? diffs.map((d) => ({ path: local(d.path), kind: d.oldText == null ? 'add' : 'update', diff: d.oldText == null ? d.newText || '' : [lines(d.oldText, '- '), lines(d.newText, '+ ')].filter(Boolean).join('\n') }))
-      : (at.length ? at : [a.Path].filter(Boolean)).map((p) => ({ path: p, kind: call.name === 'write_file' && !a.Overwrite && !fs.existsSync(p) ? 'add' : 'update', diff: a.Content || '' }));
+      : (at.length ? at : [a.Path].filter(Boolean)).map((p) => ({ path: p, kind: fs.existsSync(p) ? 'update' : 'add', diff: a.Content || '' }));
     return ['Patch', { changes }];
   }
   if (call.kind === 'read' && place) return ['Read', { file_path: place }];
@@ -52,6 +54,7 @@ class AntigravitySession extends RpcSession {
   async start(resume) {
     const run = (this.run = {});
     this.set({ phase: 'starting', error: '', login: null });
+    if (resume) this.sid = resume; // before anything can fail, see ChatSession.start
     const dir = path.join(this.cfg.home, 'antigravity-cli');
     try {
       fs.mkdirSync(dir, { recursive: true });
@@ -62,9 +65,12 @@ class AntigravitySession extends RpcSession {
     const hello = await this.request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: CLIENT });
     if (stale()) return undefined;
     if (hello.error) return this.noAnswer();
+    this.embeds = !!((hello.agentCapabilities || {}).promptCapabilities || {}).embeddedContext;
 
     const mcp = this.cfg.mcp, where = { cwd: this.cfg.cwd, ...(this.cfg.prompt ? { _meta: { antigravity: { systemPrompt: { append: this.cfg.prompt } } } } : {}), mcpServers: mcp ? [{ name: SERVER, command: mcp.command, args: mcp.args, env: Object.entries(mcp.env || {}).map(([name, value]) => ({ name, value })) }] : [] };
     let s = resume ? await this.request('session/resume', { sessionId: resume, ...where }) : { error: true };
+    if (stale()) return undefined;
+    if (resume && s.error) s = await this.request('session/resume', { sessionId: resume, ...where }); // "retry" is what it says itself
     if (stale()) return undefined;
     const resumed = !s.error;
     if (s.error) s = await this.request('session/new', where);
@@ -77,6 +83,7 @@ class AntigravitySession extends RpcSession {
     }
     this.signedIn = true;
     this.sid = resumed ? resume : s.sessionId;
+    if (!resumed) this.lose();
     const tier = (((s._meta || {}).antigravity || {}).tier || {}).name || this.session.account.plan;
     this.set({ account: { email: '', plan: tier || '', method: 'google' }, unity: mcp ? this.session.unity : 'missing' });
     const { model, effort } = this.session;
@@ -111,22 +118,31 @@ class AntigravitySession extends RpcSession {
     const r = await this.request('authenticate', { methodId: 'oauth-personal' }, LOGIN_TIMEOUT); // opens the browser itself
     if (this.login !== login) return undefined; // cancelled
     this.login = null;
-    if (!r.error) return this.fresh();
+    if (!r.error) return this.fresh('account');
     return this.set({ login: null, error: "Sign-in didn't finish. Please try again.", phase: this.signedIn ? 'ready' : 'signedOut' });
   }
   async signOut() {
-    if (this.turn) { this.closeAsks(); this.endTurn('stopped', 'Stopped.'); }
     const r = this.child ? await this.request('logout', {}) : { error: true };
     if (r.error) return this.set({ error: "Signing out didn't work. Please try again." });
-    this.clear();
+    if (this.turn) { this.closeAsks(); this.endTurn('stopped', 'Stopped.'); }
+    this.clear('account');
     return this.start();
   }
 
   // ---- talking ----
+  /** A document in the message. agy keeps it in the user's message, so the mark at its end is what a reader cuts it out by. */
+  async tell(content, text) {
+    if (/^\s*\/(usage|compact)\s*$/i.test(content.find((c) => c.type === 'text').text)) return ''; // agy carries these out itself, if nothing else is in the message
+    if (!this.embeds) return this.behind(content, text);
+    content.push({ type: 'told', text: text.endsWith('\n' + END) ? text : `${text}\n${END}` });
+    return 'resource';
+  }
   async deliver(content) {
+    this.warning = null;
     const prompt = content.map((c) => {
       if (c.type === 'image') return { type: 'image', mimeType: c.source.media_type, data: c.source.data };
       if (c.type === 'document') return { type: 'resource', resource: { uri: 'attachment:///' + encodeURIComponent(c.title), mimeType: c.source.media_type, blob: c.source.data } };
+      if (c.type === 'told') return { type: 'resource', resource: { uri: 'agen-link://handover', mimeType: 'text/markdown', text: c.text } };
       return { type: 'text', text: c.text };
     });
     const turn = this.turn;
@@ -135,6 +151,11 @@ class AntigravitySession extends RpcSession {
     if (this.stopping) return this.finishStop();
     this.closeAsks();
     if (r.error) return this.failTurn(r.error.message);
+    if (this.warning) { // agy's own error, which it sends like a reply: "⚠ You have exhausted your quota on this model."
+      const said = this.warning.text.replace(/^\s*⚠\s*/, '').trim();
+      this.warning = null;
+      return this.failTurn((/Message: (.+?), Status:/.exec(said) || [])[1] || said);
+    }
     const cut = { max_tokens: 'The reply was too long and was cut off. Ask it to carry on.', max_turn_requests: 'It stopped after a lot of steps. Ask it to carry on.', refusal: `${this.ai} can't help with that.` }[r.stopReason];
     this.endTurn(cut ? 'error' : 'ok', cut || '');
     return this.set({ phase: 'ready' });
@@ -143,13 +164,22 @@ class AntigravitySession extends RpcSession {
 
   onNote(method, p) {
     const u = p.update || {};
-    if (method !== 'session/update' || p.sessionId !== this.sid) return;
+    if (method !== 'session/update' || p.sessionId !== this.sid || this.session.phase === 'starting') return; // start() reads the options itself
     if (u.sessionUpdate === 'config_option_update') this.readOptions(u.configOptions);
     else if (!this.turn) { /* the tail of something that was stopped */ }
-    else if (u.sessionUpdate === 'agent_message_chunk' && u.content && u.content.type === 'text') this.stream(u.messageId || 'reply', u.content.text);
+    else if (u.sessionUpdate === 'agent_message_chunk' && u.content && u.content.type === 'text') {
+      const id = u.messageId || 'reply', { text } = u.content;
+      this.showWarning();
+      if (id !== this.liveId && /^\n⚠ [^]+\n$/.test(text)) this.warning = { id, text }; // an error of agy itself, unless something follows (see deliver)
+      else this.stream(id, text);
+    } else if (u.sessionUpdate === 'usage_update') this.showWarning(); // it counts the tokens of Gemini's words right after them, and none for its own
+    else if (u.sessionUpdate === 'plan') this.turn.open = left(u.entries, 'content');
     else if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') this.onTool(u);
   }
+  /** It was Gemini's own words after all. */
+  showWarning() { const w = this.warning; this.warning = null; if (w) this.stream(w.id, w.text); }
   onTool(u) {
+    this.showWarning();
     if (!this.tools.has(u.toolCallId)) {
       if (u.status === 'completed' || u.status === 'failed') { if (u.sessionUpdate === 'tool_call_update') return; } // already counted
       let [name, input] = read(u);

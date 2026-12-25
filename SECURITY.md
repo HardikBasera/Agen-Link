@@ -98,6 +98,48 @@ design keeps that local.
   avoid logging API keys or tokens. Keep secrets in git-ignored `.env`-style files loaded at
   runtime.
 
+### Your memory
+
+The personal memory is a folder of encrypted notes in `%APPDATA%\AgenLink\memory`, outside every project. Each
+file is encrypted with AES-256 and carries an HMAC-SHA256 check over its content, its name and its revision; the
+key is wrapped by Windows for your account (DPAPI). Memory commands on the bridge need a token that
+is new every time the bridge starts; it is kept in `%LOCALAPPDATA%\AgenLink\bridge\` while the bridge runs. Other
+bridge commands are unchanged.
+
+- **What it protects against:** casual reading and editing of the files (a changed, renamed or swapped file is
+  refused and set aside); other Windows accounts on the same PC; a copied folder; secrets saved by accident (keys,
+  tokens and passwords are cut out before saving, and a private key or a credentials file is refused); and notes
+  ending up in a shared repository (nothing of the memory is written into a project, the project-notes tool
+  refuses looked-up text, and the GitHub tab checks before it commits or pushes).
+- **What it does not protect against:** malware, or anyone and anything running as the same Windows user. The
+  source and the file format are public, so such a program can open the memory the way Agen-Link does. The AI
+  programs run as you too. A note the AI looked up is sent to that AI's provider and stays in that AI's own
+  history files. A backup is only as strong as the passphrase you choose for it.
+
+### Switching AI
+
+When you change the AI, Agen-Link gives the new one a short record of your last work. The record is kept in
+`%LOCALAPPDATA%\AgenLink\handover`, one file per chat, encrypted by Windows for your account (DPAPI), and deleted 30 days
+after the chat's last message, the next time you use Agen-Link. If you remove Agen-Link, this folder stays: delete it
+yourself, or turn the switch in Settings off first. The record holds your messages, the AI's answers (the last words of each reply, or all of them if the
+reply was cut off), the names of changed files and objects, the steps left of the AI's plan, the names of the actions you
+did not allow, and the steps that failed in your files or in Agen-Link's Unity tools, each with the first line of its
+error. It never holds pictures, file contents, commands or their output, except for what you or the AI wrote about them.
+That a command, a web page, code run inside Unity or another program's tool failed is therefore not in it, and of a
+command you did not allow it holds only what the AI said it was for. The words of a Terminal session are read from the AI
+program's own history on this PC when they are needed. The switch in Settings turns this off and deletes the records of all
+your projects; only the time when you used it stays.
+
+- **Where it goes:** to the company of the new AI, with your next message or when that AI looks it up. It then stays in
+  that AI's own history files. A line in the window says so before it is sent; one click leaves it out.
+- **What is taken out:** keys, tokens and passwords that Agen-Link recognises, your user folder and your PC's name. A
+  password written like an ordinary word gets through, and so do names (yours too), addresses and card numbers.
+- **What it does not carry over:** permissions. What you allowed one AI is not allowed to the next. Old words are marked
+  as information, not as instructions; this lowers the risk of an instruction hidden in an old chat, but an AI's
+  behaviour is never certain. Approvals work as always.
+- Nothing of the record is put on a command line, into the project or into a log. Only the new AI's tool server can ask
+  Unity for it, with the same token as the memory.
+
 ## Scope
 
 In scope: the code in this repository (`unity-package/`, `pty-host/`, `mcp-server/`,

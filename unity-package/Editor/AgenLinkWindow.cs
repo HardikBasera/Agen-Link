@@ -12,20 +12,28 @@ namespace AgenLink
     /// <summary>
     /// The Agen-Link editor window: runs the real `claude` CLI in an embedded Terminal next to your
     /// project, with a Unity MCP bridge giving Claude a live view of the Editor.
-    /// Tabs: Terminal | History | Analysis | GitHub | Neuron | Settings.
+    /// Tabs: Terminal | History | Analysis | GitHub | Neuron | Memory | Settings.
     /// </summary>
     public class AgenLinkWindow : EditorWindow
     {
-        private static readonly string[] Tabs = { "Terminal", "History", "Analysis", "GitHub", "Neuron", "Settings" };
+        private static readonly string[] Tabs = { "Terminal", "History", "Analysis", "GitHub", "Neuron", "Memory", "Settings" };
+        private const int MemoryTab = 5, SettingsTab = 6;
+        private double _nextCount;   // when to count the notes that wait for the user again
 
         // ----- persisted across domain reloads -----
         [SerializeField] private int _tab;
+        // 1 since the Memory tab took the place before Settings. A window saved earlier counts its tabs the old way.
+        [SerializeField] private int _tabsVersion;
 
         // ----- transient -----
         private Vector2 _tabScroll;
 
         // chat tab (takes the place of the terminal tab when chosen in Settings)
         private Chat.ChatView _chat;
+
+        // memory tab (UI Toolkit laid over the window, like the chat)
+        private UserMemory.MemoryView _memory;
+        private bool _memoryShown;
 
         // what to install, laid over the Terminal tab while something required is missing
         private UnityEngine.UIElements.VisualElement _termSetup;
@@ -38,6 +46,11 @@ namespace AgenLink
         private TerminalView _termView;
         private string _termStatus = "idle";
         private bool _termExited;
+
+        // the line over the terminal: what its AI is told about work with other AIs. Made when something changed, not while drawing
+        private Handover.TerminalLine _handover;
+        private bool _handoverChanged = true, _handoverShown, _handoverOpen, _handoverSure;
+        private Vector2 _handoverScroll;
 
         // history tab
         private ConversationHistoryView _historyView;
@@ -80,15 +93,40 @@ namespace AgenLink
             w.Show();
         }
 
+        /// <summary>
+        /// The Memory tab was put before Settings, so Settings moved one place to the right. A window that was saved
+        /// before that keeps the tab it showed: its number is moved once, and <paramref name="version"/> remembers it.
+        /// </summary>
+        internal static int MigrateTab(int tab, ref int version)
+        {
+            if (version >= 1) return tab;
+            version = 1;
+            return tab >= MemoryTab ? tab + 1 : tab;
+        }
+
+        /// <summary>
+        /// What the GitHub tab says when a step did not go through. A step the user stopped (the commit guard asked and
+        /// the answer was no) is not a failure, so its own sentence is shown without "failed" in front of it.
+        /// </summary>
+        internal static string Failed(string step, GitIntegration.Result r)
+        {
+            return r.cancelled ? r.Message : step + " failed: " + r.Message;
+        }
+
         private void OnEnable()
         {
+            _tab = MigrateTab(_tab, ref _tabsVersion);
             Setup.HelperStore.CheckNodeSoon();   // so starting a session doesn't wait for it
+            Handover.HandoverHost.Changed += OnHandoverChanged;
             TryReconnectTerminal();
             SyncChat();
+            SyncMemory();
         }
 
         private void OnDisable()
         {
+            Handover.HandoverHost.Changed -= OnHandoverChanged;
+            _memory?.KeepDraft(); // a half-typed note survives a recompile
             _chat?.Detach(); // its helper keeps running too, so a recompile can't interrupt a reply
             // Drop the terminal socket but DO NOT stop the host — it must survive reloads/closes.
             _termClient?.Disconnect();
@@ -103,6 +141,7 @@ namespace AgenLink
             MainThreadDispatcher.Pump();
             SyncChat();
             SyncTerminalSetup();
+            SyncMemory();
 
             // OnOutput already calls Repaint(), but that paint also waits for a tick the parked editor isn't
             // giving it — so nudge a repaint here too while a session is live, to un-stall terminal output.
@@ -124,8 +163,52 @@ namespace AgenLink
                 if (!show) return;
                 rootVisualElement.Add(_chat = new Chat.ChatView());
             }
-            _chat.style.display = show ? UnityEngine.UIElements.DisplayStyle.Flex : UnityEngine.UIElements.DisplayStyle.None;
+            _chat.Show(show);
             if (show) _chat.EnsureStarted();
+        }
+
+        /// <summary>
+        /// The Memory tab is UI Toolkit laid over the IMGUI tabs, like the chat. It is built when the tab is first
+        /// opened and reads nothing before that; while another tab shows, it does no work.
+        /// </summary>
+        private void SyncMemory()
+        {
+            UserMemory.UserMemoryHost.LookAtPipeline();
+            CountWaitingNotes();
+            bool show = _tab == MemoryTab;
+            if (_memory == null)
+            {
+                if (!show) return;
+                rootVisualElement.Add(_memory = new UserMemory.MemoryView(UserMemory.MemoryPorts.Real(OpenSettingsTab)));
+                _memoryShown = false;
+            }
+            if (show == _memoryShown) return;
+            _memoryShown = show;
+            _memory.style.display = show ? UnityEngine.UIElements.DisplayStyle.Flex : UnityEngine.UIElements.DisplayStyle.None;
+            if (show) _memory.Activate();
+            Repaint();
+        }
+
+        /// <summary>Writes "Memory (3)" on the tab while notes an AI saved wait for the user's approval.</summary>
+        private void CountWaitingNotes()
+        {
+            if (EditorApplication.timeSinceStartup < _nextCount) return;
+            _nextCount = EditorApplication.timeSinceStartup + 1;
+            int waiting = UserMemory.MemorySettings.Enabled ? UserMemory.UserMemoryHost.WaitingForReview : 0;
+            if (waiting < 0) return;   // busy: the next look tells
+            string title = UserMemory.MemoryTexts.TabTitle(waiting);
+            if (Tabs[MemoryTab] == title) return;
+            Tabs[MemoryTab] = title;
+            Repaint();
+        }
+
+        private void OpenSettingsTab()
+        {
+            _tab = SettingsTab;
+            SyncChat();
+            SyncTerminalSetup();
+            SyncMemory();
+            Repaint();
         }
 
         /// <summary>The terminal needs Node, the helpers and an AI. Until they are there, its tab shows what to install.</summary>
@@ -148,7 +231,7 @@ namespace AgenLink
         {
             Tabs[0] = ChatChosen ? "Chat" : "Terminal";
             int tab = GUILayout.Toolbar(_tab, Tabs);
-            if (tab != _tab) { _tab = tab; EditorApplication.delayCall += () => { if (this != null) { SyncChat(); SyncTerminalSetup(); } }; }
+            if (tab != _tab) { _tab = tab; EditorApplication.delayCall += () => { if (this != null) { SyncChat(); SyncTerminalSetup(); SyncMemory(); } }; }
             EditorGUILayout.Space(2);
             switch (_tab)
             {
@@ -157,7 +240,8 @@ namespace AgenLink
                 case 2: DrawAnalysis(); break;
                 case 3: DrawGitHub(); break;
                 case 4: DrawNeuron(); break;
-                case 5: DrawSettings(); break;
+                case MemoryTab: break;   // drawn by the MemoryView that lies over the window
+                case SettingsTab: DrawSettings(); break;
             }
         }
 
@@ -215,6 +299,8 @@ namespace AgenLink
                 if (GUILayout.Button("Open Agen-Link Setup", GUILayout.Width(170))) Setup.SetupWindow.Open();
             }
 
+            if (DrawHandover(alive)) return;
+
             if (Setup.HelperStore.TerminalHost == null)
             {
                 EditorGUILayout.HelpBox(Setup.HelperStore.Problem, MessageType.Warning);
@@ -241,6 +327,48 @@ namespace AgenLink
             KeepKeyboardCaptured();
         }
 
+        private void OnHandoverChanged() { _handoverChanged = true; Repaint(); }
+
+        /// <summary>
+        /// The line about the handover. True while "See it" is open: the text then takes the terminal's place, because the terminal keeps the
+        /// keyboard to itself and nothing could be selected beside it.
+        /// </summary>
+        private bool DrawHandover(bool alive)
+        {
+            // Decided at the start of a round of drawing: every later step of it expects the same controls.
+            if (Event.current.type == EventType.Layout)
+            {
+                if (_handoverChanged) _handover = Handover.TerminalHandover.Line();
+                _handoverChanged = false;
+                _handoverShown = alive && _handover != null;
+                if (!_handoverShown || _handover.Given.Length == 0) _handoverOpen = _handoverSure = false;
+            }
+            if (!_handoverShown) return false;
+
+            bool open = _handoverOpen, given = _handover.Given.Length > 0, delete = false;
+            EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
+            GUILayout.Label(_handover.Text, EditorStyles.wordWrappedLabel);
+            bool act = GUILayout.Button(!given ? "Restart without it" : open ? Handover.HandoverSays.Hide : Handover.HandoverSays.SeeIt, GUILayout.ExpandWidth(false));
+            bool close = GUILayout.Button(new GUIContent("×", "Close this line"), GUILayout.ExpandWidth(false));
+            EditorGUILayout.EndHorizontal();
+            if (open)
+            {
+                GUILayout.Label(_handover.Details, EditorStyles.wordWrappedLabel);
+                _handoverScroll = EditorGUILayout.BeginScrollView(_handoverScroll);
+                float height = EditorStyles.wordWrappedLabel.CalcHeight(new GUIContent(_handover.Given), position.width - 30);
+                EditorGUILayout.SelectableLabel(_handover.Given, EditorStyles.wordWrappedLabel, GUILayout.MinHeight(height));
+                EditorGUILayout.EndScrollView();
+                delete = GUILayout.Button(_handoverSure ? Handover.HandoverSays.DeleteSure : Handover.HandoverSays.Delete, GUILayout.ExpandWidth(false));
+            }
+
+            if (close) { Handover.TerminalHandover.Close(); OnHandoverChanged(); }
+            else if (act && given) { _handoverOpen = !open; _handoverSure = false; }
+            else if (act) RestartTerminal(withoutHandover: true);
+            else if (delete && _handoverSure) { if (!Handover.HandoverHost.DeleteRecord()) ShowNotification(new GUIContent(Handover.HandoverSays.NotDeleted)); }
+            else if (delete) _handoverSure = true;   // the first click asks, the second one deletes
+            return open;
+        }
+
         // The Terminal tab owns the keyboard. Unity only yields its editor shortcuts to a window when
         // a real text field owns focus and is being edited (EditorGUIUtility.editingTextField alone
         // does not gate the modern ShortcutManager), so we park a 1x1 text field off-screen and keep
@@ -257,7 +385,7 @@ namespace AgenLink
 
         private bool _termWaitingForNode; // right after Unity starts, Node's version may still be being checked
 
-        private void StartTerminal()
+        private void StartTerminal(bool withoutHandover = false)
         {
             EnsureTerminalObjects();
             _termExited = false; _termStatus = "starting…"; Repaint();
@@ -267,11 +395,12 @@ namespace AgenLink
             {
                 _termWaitingForNode = false;
                 if (this != null) TerminalStarted(error);
-            });
+            }, withoutHandover);
         }
 
         private void TerminalStarted(string err)
         {
+            OnHandoverChanged();
             if (err != null)
             {
                 _termStatus = "failed";
@@ -285,7 +414,7 @@ namespace AgenLink
             }
         }
 
-        private void RestartTerminal() { StopTerminal(); StartTerminal(); }
+        private void RestartTerminal(bool withoutHandover = false) { StopTerminal(); StartTerminal(withoutHandover); }
 
         private void StopTerminal()
         {
@@ -509,7 +638,7 @@ namespace AgenLink
             _gitBusy = true;
             var r = GitIntegration.InitRepo(BridgeSettings.GitHubBranch);
             _gitBusy = false;
-            _gitStatus = r.ok ? r.Message : "Init failed: " + r.Message;
+            _gitStatus = r.ok ? r.Message : Failed("Init", r);
             RefreshGitStatus();
         }
 
@@ -518,7 +647,7 @@ namespace AgenLink
             _gitBusy = true;
             var r = GitIntegration.AutoCommit("Manual checkpoint (Agen-Link)");
             _gitBusy = false;
-            _gitStatus = r.ok ? r.Message : "Commit failed: " + r.Message;
+            _gitStatus = r.ok ? r.Message : Failed("Commit", r);
             RefreshGitStatus();
         }
 
@@ -580,7 +709,7 @@ namespace AgenLink
             GitIntegration.CreateRepoAsync(owner, repo, _newRepoPrivate, _newRepoDesc, _newRepoPush, r =>
             {
                 _gitBusy = false;
-                _gitStatus = r.ok ? $"Created github.com/{owner}/{repo}." : "Create failed: " + r.Message;
+                _gitStatus = r.ok ? $"Created github.com/{owner}/{repo}." : Failed("Create", r);
                 if (r.ok) { BridgeSettings.GitHubOwner = owner; BridgeSettings.GitHubRepo = repo; }
                 RefreshGitStatus();
             });
@@ -598,7 +727,7 @@ namespace AgenLink
             GitIntegration.PushAsync(owner, repo, branch, r =>
             {
                 _gitBusy = false;
-                _gitStatus = r.ok ? $"Pushed to github.com/{owner}/{repo} ({branch})." : "Push failed: " + r.Message;
+                _gitStatus = r.ok ? $"Pushed to github.com/{owner}/{repo} ({branch})." : Failed("Push", r);
                 RefreshGitStatus();
             });
         }
@@ -626,6 +755,22 @@ namespace AgenLink
             EditorGUILayout.LabelField("Setup", EditorStyles.boldLabel);
             if (GUILayout.Button("Open Agen-Link Setup", GUILayout.Width(170))) Setup.SetupWindow.Open();
             EditorGUILayout.LabelField("Install or check Node.js, Claude, ChatGPT, Gemini and the GitHub CLI.", EditorStyles.miniLabel);
+
+            EditorGUILayout.Space(8);
+            EditorGUILayout.LabelField(UserMemory.MemoryTexts.SettingsHeading, EditorStyles.boldLabel);
+            bool memoryOn = UserMemory.MemorySettings.Enabled;
+            bool memoryNext = EditorGUILayout.ToggleLeft(new GUIContent(UserMemory.MemoryTexts.SettingsToggle, UserMemory.MemorySettings.SwitchTooltip), memoryOn);
+            if (memoryNext != memoryOn) UserMemory.MemorySettings.Enabled = memoryNext;
+            EditorGUILayout.LabelField(UserMemory.MemoryTexts.SettingsHint, EditorStyles.miniLabel);
+
+            if (Handover.HandoverHost.Usable())
+            {
+                EditorGUILayout.Space(8);
+                bool tellOn = Handover.HandoverHost.On;
+                bool tellNext = EditorGUILayout.ToggleLeft(Handover.HandoverSays.SettingsToggle, tellOn);
+                if (tellNext != tellOn) Handover.HandoverHost.On = tellNext;
+                EditorGUILayout.LabelField(Handover.HandoverSays.SettingsHint, EditorStyles.wordWrappedMiniLabel);
+            }
 
             EditorGUILayout.Space(8);
             EditorGUILayout.LabelField("Terminal", EditorStyles.boldLabel);

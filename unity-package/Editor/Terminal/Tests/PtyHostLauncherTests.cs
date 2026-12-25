@@ -4,10 +4,12 @@ using System.Collections.Generic;
 using System.IO;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using UnityEditor;
 using UnityEngine.TestTools;
 using AgenLink;
 using AgenLink.Chat;
 using AgenLink.Cli;
+using AgenLink.Handover;
 using AgenLink.Setup;
 using AgenLink.Terminal;
 
@@ -21,10 +23,21 @@ public class PtyHostLauncherTests
     private int _savedLimit, _savedWait, _savedTermPid, _savedTermPort, _savedChatPid, _savedChatPort;
     private string _savedCli, _savedCodexPath, _savedTermToken, _savedTermHelpers, _savedChatToken, _savedChatHelpers;
     private string _temp;
+    /// <summary>The conversations on screen, which a start replaces.</summary>
+    private static readonly string[] OnScreen = { "AgenLink.Handover.chat", "AgenLink.Handover.terminal", TerminalHandover.StartKey };
+    private string[] _savedOnScreen;
+    private Func<string> _savedRecords, _savedHome;
 
     [SetUp]
     public void SetUp()
     {
+        _savedOnScreen = Array.ConvertAll(OnScreen, key => SessionState.GetString(key, ""));
+        _savedRecords = HandoverHost.Root;
+        _savedHome = HandoverHost.Home;
+        HandoverHost.Root = () => null;   // these starts are not the user's work, so nothing is written down
+        HandoverHost.Home = () => _temp;
+        HandoverHost.Forget();
+
         _savedSource = HelperStore.Source;
         _savedRoot = HelperStore.Root;
         _savedNodeRoot = HelperStore.NodeRoot;
@@ -81,6 +94,10 @@ public class PtyHostLauncherTests
         HelperStore.Forget();
         PtyHostLauncher.WindowsBuild = _savedBuild;
         PtyHostLauncher.StartLimitMs = _savedLimit;
+        HandoverHost.Root = _savedRecords;
+        HandoverHost.Home = _savedHome;
+        for (int i = 0; i < OnScreen.Length; i++) SessionState.SetString(OnScreen[i], _savedOnScreen[i]);
+        HandoverHost.Forget();
         BridgeSettings.TerminalCli = _savedCli;
         BridgeSettings.CodexPath = _savedCodexPath;
         LaunchDiagnostics.McpFailure = null;
@@ -139,6 +156,39 @@ public class PtyHostLauncherTests
         Assert.IsFalse(PtyHostLauncher.Start(80, 24, out string error));
 
         Assert.AreEqual("The terminal needs Windows 10 version 1903 or newer.", error);
+    }
+
+    /// <summary>The helper gets the file whose time it keeps current, the AI only the names of the others.</summary>
+    [Test]
+    public void TerminalStart_AfterWorkWithAnotherAi()
+    {
+        string given = Path.Combine(_temp, "given.json").Replace('\\', '/');
+        FakeHelpers("require('fs').writeFileSync('" + given + "', JSON.stringify([process.env.AGEN_LINK_LIVE, process.env.UBPTY_ARGS])); " +
+                    "console.log('UBPTY_PORT=4325'); setInterval(() => {}, 1000);");
+        HandoverHost.Root = () => Path.Combine(_temp, "handover");
+        Work chat = HandoverHost.Begin("claude", Work.Chat);
+        chat.Turns.Add(new WorkTurn { At = HandoverHost.NextTime(), Asked = "make the purple door open" });
+        HandoverHost.Save(chat);
+
+        Assert.IsTrue(PtyHostLauncher.Start(80, 24, out string error), error);
+        JArray got = JArray.Parse(File.ReadAllText(given));
+        Assert.AreEqual(HandoverHost.LiveFile(HandoverHost.Current(Work.Terminal)), (string)got[0]);
+        Assert.IsTrue(File.Exists((string)got[0]), "it is there from the first moment");
+        StringAssert.Contains("developer_instructions=\\\"The user worked on this project with Claude and has now switched to you.", (string)got[1]);
+        StringAssert.DoesNotContain("purple", (string)got[1]);
+        PtyHostLauncher.Stop();
+
+        Assert.IsTrue(PtyHostLauncher.Start(80, 24, out error, withoutHandover: true), error);
+        StringAssert.DoesNotContain("switched to you", (string)JArray.Parse(File.ReadAllText(given))[1]);
+    }
+
+    [Test]
+    public void TerminalStart_WhereNothingIsKept_NamesNoFile()
+    {
+        string given = Path.Combine(_temp, "given.json").Replace('\\', '/');
+        FakeHelpers("require('fs').writeFileSync('" + given + "', JSON.stringify([process.env.AGEN_LINK_LIVE || ''])); console.log('UBPTY_PORT=4326'); setInterval(() => {}, 1000);");
+        Assert.IsTrue(PtyHostLauncher.Start(80, 24, out string error), error);
+        Assert.AreEqual("[\"\"]", File.ReadAllText(given));
     }
 
     /// <summary>
@@ -228,6 +278,9 @@ public class PtyHostLauncherTests
         string root = Path.Combine(_temp, "chat");
         Func<string> saved = ChatHostLauncher.RestoreRoot;
         ChatHostLauncher.RestoreRoot = () => root;
+        string left = Path.Combine(root, "left");   // by a helper that could not delete it
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(left).FullName, "items.json"), "[]");
+        Directory.SetCreationTimeUtc(left, DateTime.UtcNow.AddMinutes(-2));
         try
         {
             var items = JArray.Parse("[{\"id\":\"i1\",\"kind\":\"user\",\"text\":\"hi\"},{\"id\":\"i2\",\"kind\":\"changes\",\"turn\":\"i1\"}]");
@@ -236,6 +289,7 @@ public class PtyHostLauncherTests
 
             Assert.IsTrue(JToken.DeepEquals(items, JArray.Parse(File.ReadAllText(copy))));
             Assert.AreEqual(root, Path.GetDirectoryName(Path.GetDirectoryName(File.ReadAllText(where))));
+            Assert.IsFalse(Directory.Exists(left));
         }
         finally { ChatHostLauncher.RestoreRoot = saved; }
     }

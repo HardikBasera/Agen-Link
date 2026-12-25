@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
+using AgenLink.Handover;
 using AgenLink.History;
 using AgenLink.Setup;
 using AgenLink.Terminal;
@@ -52,11 +53,11 @@ namespace AgenLink.Cli
         /// is optional — agy still runs without it — but a failed config means zero agen_* tools, so
         /// surface it loudly rather than swallowing it.
         /// </summary>
-        public override List<string> BuildArgs()
+        public override List<string> BuildArgs(string view, string handover)
         {
             try
             {
-                if (ConfigBuilder.WriteAntigravityMcpConfig(out string problem)) LaunchDiagnostics.McpFailure = null;
+                if (ConfigBuilder.WriteAntigravityMcpConfig(out string problem, handover)) LaunchDiagnostics.McpFailure = null;
                 else TerminalConfigBuilder.ReportMcpFailure(problem);
             }
             catch (Exception e) { TerminalConfigBuilder.ReportMcpFailure(e.Message); }
@@ -71,21 +72,15 @@ namespace AgenLink.Cli
         {
             var config = new JObject
             {
-                ["prompt"] = ChatPrompt,
+                ["prompt"] = ChatPromptNow(out bool memory),
                 ["home"] = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgenLink", "antigravity"),
             };
             if (ConfigBuilder.FindMcpServer(out string node, out string server))
-                config["mcp"] = new JObject
-                {
-                    ["command"] = node,
-                    ["args"] = new JArray(server.Replace("\\", "/")),
-                    ["env"] = new JObject
-                    {
-                        ["AGEN_LINK_PORT"] = BridgeSettings.SessionPort.ToString(),
-                        ["AGEN_LINK_PROJECT_ROOT"] = ConfigBuilder.ProjectRoot().Replace("\\", "/"),
-                        ["AGEN_LINK_CLI"] = Id,
-                    },
-                };
+            {
+                // The chat prompt above already carries the personal-memory sentence, so the tool server must not send
+                // it a second time. (In the Terminal Gemini gets no prompt from us, and no mark: see BuildArgs.)
+                config["mcp"] = ConfigBuilder.ServerEntry(node, server, ConfigBuilder.ServerEnv(Id, Work.Chat, "", memory));
+            }
             return config;
         }
 
@@ -113,7 +108,7 @@ namespace AgenLink.Cli
                 if (!File.Exists(path)) return order;
 
                 string want = SessionLog.Norm(projectRoot);
-                foreach (string raw in File.ReadAllLines(path))
+                foreach (string raw in JsonLines.Forwards(path))
                 {
                     if (string.IsNullOrWhiteSpace(raw)) continue;
                     JObject o;

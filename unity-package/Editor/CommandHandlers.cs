@@ -184,7 +184,7 @@ namespace AgenLink
 
         /// <summary>
         /// Handle the commands that must answer WITHOUT the main thread, directly on the bridge's socket
-        /// thread. Today that is only "ping". It touches no Unity API, so it still replies while Unity's main
+        /// thread: "ping", and the personal memory's commands (answered by UserMemoryHost.TryHandle). Ping touches no Unity API, so it still replies while Unity's main
         /// thread is blocked — which is the whole point: it separates "the bridge is dead" from "Unity is
         /// busy". Every previous stall was misdiagnosed as the former because nothing could prove the latter.
         ///
@@ -193,7 +193,10 @@ namespace AgenLink
         public static bool TryHandleOffMainThread(string line, out string response)
         {
             response = null;
-            if (!Json.TryReadStringField(line, "command", out string command) || command != "ping") return false;
+            if (!Json.TryReadStringField(line, "command", out string command)) return false;
+            // The personal memory uses no Unity API either, so it answers here too: a busy Editor does not block it and
+            // the main thread's time limit (with its "reported as failed, done later") does not apply to a save.
+            if (command != "ping") return UserMemory.UserMemoryHost.TryHandle(command, line, out response);
             Json.TryReadStringField(line, "id", out string id);
 
             long idleMs = MainThreadDispatcher.MsSinceLastPump;
@@ -232,6 +235,7 @@ namespace AgenLink
                 case "modify_gameobject": return Ops.GameObjectOps.Modify(line);
                 case "set_component_properties": return Ops.PropertyEngine.Set(line);
                 case "manage_asset": return Ops.AssetOps.Handle(line);
+                case "handover_read": return Handover.HandoverCommands.Read(line);
                 default: return Handle(command, p);
             }
         }

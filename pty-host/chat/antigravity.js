@@ -149,13 +149,11 @@ class AntigravitySession extends RpcSession {
     if (this.stopping) return this.finishStop();
     this.closeAsks();
     if (r.error) return this.failTurn(r.error.message);
-    const own = this.warning;
-    if (own && !r.usage) { // agy's own error, which it sends like a reply: "⚠ You have exhausted your quota on this model."
+    if (this.warning) { // agy's own error, which it sends like a reply: "⚠ You have exhausted your quota on this model."
+      const said = this.warning.text.replace(/^\s*⚠\s*/, '').trim();
       this.warning = null;
-      const said = own.text.replace(/^\s*⚠\s*/, '').trim();
       return this.failTurn((/Message: (.+?), Status:/.exec(said) || [])[1] || said);
     }
-    this.showWarning();
     const cut = { max_tokens: 'The reply was too long and was cut off. Ask it to carry on.', max_turn_requests: 'It stopped after a lot of steps. Ask it to carry on.', refusal: `${this.ai} can't help with that.` }[r.stopReason];
     this.endTurn(cut ? 'error' : 'ok', cut || '');
     return this.set({ phase: 'ready' });
@@ -170,9 +168,10 @@ class AntigravitySession extends RpcSession {
     else if (u.sessionUpdate === 'agent_message_chunk' && u.content && u.content.type === 'text') {
       const id = u.messageId || 'reply', { text } = u.content;
       this.showWarning();
-      if (id !== this.liveId && /^\n⚠ [^]+\n$/.test(text)) this.warning = { id, text }; // maybe an error of agy itself: its end tells (see deliver)
+      if (id !== this.liveId && /^\n⚠ [^]+\n$/.test(text)) this.warning = { id, text }; // an error of agy itself, unless something follows (see deliver)
       else this.stream(id, text);
-    } else if (u.sessionUpdate === 'plan') this.turn.open = left(u.entries, 'content');
+    } else if (u.sessionUpdate === 'usage_update') this.showWarning(); // it counts the tokens of Gemini's words right after them, and none for its own
+    else if (u.sessionUpdate === 'plan') this.turn.open = left(u.entries, 'content');
     else if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') this.onTool(u);
   }
   /** It was Gemini's own words after all. */

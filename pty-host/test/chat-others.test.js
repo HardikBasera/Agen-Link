@@ -395,10 +395,15 @@ test('antigravity: its own errors come as a finished reply; they are shown as th
   c.say('quota'); await c.ended();
   assert.deepEqual(c.s.items.map((i) => i.kind), ['user', 'turn']);
   assert.deepEqual([c.find('turn')[0].status, c.find('turn')[0].why, c.find('turn')[0].message], ['error', 'limit', 'You have exhausted your quota on this model.']);
+  const end = () => { const { status, why, message } = c.find('turn').pop(); return [status, why, message]; };
+  // The usual moment: after some steps, whose tokens were counted.
   c.say('quota before'); await c.ended(2);
-  assert.deepEqual([c.find('text').map((t) => t.text), c.find('turn')[1].why], [['Let me look first. '], 'limit'], 'what it had said stays');
-  c.say('careful'); await c.ended(3);
-  assert.deepEqual([c.find('text')[1].text, c.find('turn')[2].status], ['\n⚠ This deletes the door.\n', 'ok'], 'a line that only looks like it is a reply');
+  assert.deepEqual(c.find('text').map((t) => t.text), ['Let me look first. '], 'what it had said stays');
+  assert.deepEqual(end(), ['error', 'limit', 'You have exhausted your quota on this model.']);
+  c.say('noserver before'); await c.ended(3); assert.deepEqual(end().slice(0, 2), ['error', 'offline']);
+  c.say('overloaded before'); await c.ended(4); assert.deepEqual(end(), ['error', undefined, 'The model is overloaded.']);
+  c.say('careful'); await c.ended(5);
+  assert.deepEqual([c.find('text').pop().text, end()[0]], ['\n⚠ This deletes the door.\n', 'ok'], 'a line that only looks like it is a reply');
 });
 test('antigravity: a conversation that could not be opened at once is tried again', async () => {
   const c = await chat('antigravity', { state: { busyOnce: true } });

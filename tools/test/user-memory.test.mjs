@@ -274,13 +274,22 @@ describe('the personal memory tools of the shipped MCP server', { concurrency: 6
     });
   });
 
-  test('the two tool entries take at most 2,400 characters of the tool list', async () => {
+  // ChatGPT (codex) asks the user before every call of a tool that does not say it only reads. A lookup has to come
+  // without a question; saving may ask.
+  test('only the lookup says that it reads and changes nothing', async () => {
+    await scene({}, async (w) => {
+      const hints = Object.fromEntries((await w.tools()).filter((t) => t.annotations).map((t) => [t.name, t.annotations]));
+      assert.deepEqual(hints, { agen_recall: { readOnlyHint: true } });
+    });
+  });
+
+  test('the two tool entries take at most 2,460 characters of the tool list', async () => {
     await scene({}, async (w) => {
       const tools = await w.tools();
       const others = tools.filter((t) => t.name !== 'agen_recall' && t.name !== 'agen_remember');
       assert.equal(tools.length - others.length, 2);
       const cost = JSON.stringify(tools).length - JSON.stringify(others).length; // the entries and the commas that join them
-      assert.ok(cost <= 2400, `agen_recall and agen_remember take ${cost} characters of tools/list; the budget is 2,400`);
+      assert.ok(cost <= 2460, `agen_recall and agen_remember take ${cost} characters of tools/list; the budget is 2,460`);
       const schema = (name) => tools.find((t) => t.name === name).inputSchema;
       assert.deepEqual(Object.keys(schema('agen_recall').properties), ['query', 'ids', 'type', 'limit']);
       assert.deepEqual(Object.keys(schema('agen_remember').properties),

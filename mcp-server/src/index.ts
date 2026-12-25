@@ -19,7 +19,8 @@ const server = new McpServer(
 );
 
 for (const tool of tools) {
-  server.tool(tool.name, tool.description, tool.schema, async (args: Record<string, unknown>) => {
+  const { description, schema: inputSchema, annotations } = tool;
+  server.registerTool(tool.name, { description, inputSchema, annotations }, async (args: Record<string, unknown>) => {
     try {
       const data = await tool.run(PORT, args ?? {});
       // A tool that answers in plain text (the personal memory) is passed on as it is, not as a quoted JSON string.

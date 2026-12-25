@@ -7,6 +7,8 @@ export interface ToolDef {
   name: string;
   description: string;
   schema: z.ZodRawShape;
+  /** MCP hints for the program that runs the AI. ChatGPT (codex) asks the user before a tool that does not say it only reads. */
+  annotations?: { readOnlyHint: boolean };
   run: (port: number, args: Record<string, unknown>) => Promise<unknown>;
 }
 

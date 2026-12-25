@@ -199,7 +199,7 @@ What you should know:
 
 - **It goes to the company of the new AI:** Anthropic (Claude), OpenAI (ChatGPT) or Google (Gemini). The summary is about one page. The AI can look up more of your earlier chat if it needs to.
 - **Passwords and keys that Agen-Link recognises are taken out.** Names, addresses and card numbers are not. Pictures and documents are only named, so add them again if the new AI needs them.
-- **It is kept on this PC only,** encrypted, in `%LOCALAPPDATA%\AgenLink\handover`, never in your project. It holds your messages, the AI's answers, the names of what was changed, what you did not allow and which steps failed. It holds no pictures, file contents or commands, and not what a command printed. A chat is deleted 30 days after its last message. What was said in the Terminal is read from the AI program's own history on your PC.
+- **It is kept on this PC only,** encrypted, in `%LOCALAPPDATA%\AgenLink\handover`, never in your project. It holds your messages, the AI's answers, the names of what was changed, what you did not allow, and steps that failed in your files or in Unity. It holds no pictures, file contents or commands, and not what a command printed. A chat is deleted 30 days after its last message. What was said in the Terminal is read from the AI program's own history on your PC.
 - **You can switch it off** in **Settings ▸ Tell the next AI what you were doing**. That also deletes what was kept, for all projects.
 
 ## Your memory

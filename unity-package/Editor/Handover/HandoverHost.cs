@@ -59,20 +59,40 @@ namespace AgenLink.Handover
         private static List<Work> _works;                                                          // every work of the project; the current ones are the same objects as in _current
         private static readonly Dictionary<string, Work> _current = new Dictionary<string, Work>();   // view -> the conversation on screen
         private static readonly Dictionary<string, DateTime> _readAt = new Dictionary<string, DateTime>(); // Terminal work -> when its words were read
+        private const string SwitchedKey = "AgenLink.Handover.Switched";   // the last use of the switch that this Editor has seen
 
         // ---- the switch and the record ----
 
         /// <summary>"Tell the next AI what you were doing". On unless switched off; switching it off deletes every record of every project.</summary>
         public static bool On
         {
-            get => Try(() => Usable() && !HandoverStore.IsOff(Root()), false);
+            get => Obey() && !HandoverStore.IsOff(Root());
             set
             {
-                Try(() => { if (Usable()) HandoverStore.SetOff(Root(), !value); return true; }, false);
-                if (!value) ChatRecord.ForgetWords(true);
-                Forget();
-                Raise();
+                Try(() => { if (Usable()) HandoverStore.SetOff(Root(), !value, NextTime()); return true; }, false);
+                Obey();
             }
+        }
+
+        /// <summary>
+        /// When the switch was used, here or in another open project, everything from before is forgotten: asked before anything is told or
+        /// kept. False where nothing is kept.
+        /// </summary>
+        private static bool Obey()
+        {
+            return Try(() =>
+            {
+                if (!Usable()) return false;
+                string switched = HandoverStore.SwitchedAt(Root()).Ticks.ToString(), known = SessionState.GetString(SwitchedKey, "");
+                if (switched == known) return true;
+                SessionState.SetString(SwitchedKey, switched);
+                if (known.Length == 0) return true;   // Unity has just started
+                ChatRecord.ForgetWords(true);
+                Forget();
+                Current(Work.Terminal);   // one that runs is on record again from here on
+                Raise();
+                return true;
+            }, false);
         }
 
         /// <summary>False where records cannot be protected (not Windows) or must not be kept (automatic runs).</summary>
@@ -94,7 +114,7 @@ namespace AgenLink.Handover
                 work.Started = now;   // what was said in it before is not recorded again
             }
             Works().RemoveAll(w => w != Current(Work.Chat) && w != Current(Work.Terminal));
-            foreach (Work work in Works()) Save(work);
+            foreach (Work work in Works()) Record(work);
             _readAt.Clear();
             Raise();
         }
@@ -115,13 +135,17 @@ namespace AgenLink.Handover
         public static Work Begin(string ai, string view)
         {
             var work = new Work { Id = Guid.NewGuid().ToString("N"), Ai = ai, View = view, Started = NextTime() };
-            Continue(work);
-            if (view == Work.Terminal)
-            {
-                Save(work);
-                Try(() => { if (On) File.WriteAllText(LiveFile(work), ""); return true; }, false);
-            }
+            Record(work);
             return work;
+        }
+
+        /// <summary>This conversation is on screen and on record from now on.</summary>
+        private static void Record(Work work)
+        {
+            Continue(work);
+            Save(work);
+            // The terminal host only renews the time of this file: while nothing is kept there is none.
+            if (work.View == Work.Terminal) Try(() => { if (On) File.WriteAllText(LiveFile(work), ""); return true; }, false);
         }
 
         /// <summary>An earlier conversation is on screen again.</summary>
@@ -130,7 +154,7 @@ namespace AgenLink.Handover
             Work before = Current(work.View);
             if (before != null && before != work && before.View == Work.Chat && Empty(before)) _works?.Remove(before);
             _current[work.View] = work;
-            SessionState.SetString(KeyOf(work.View), work.Id);
+            SessionState.SetString(KeyOf(work.View), work.Id + " " + work.Ai + " " + work.Started.Ticks);
             if (!Works().Contains(work)) Works().Add(work);
         }
 
@@ -148,11 +172,18 @@ namespace AgenLink.Handover
         /// <summary>The conversation on screen in that view, also after a recompile; null when there is none.</summary>
         public static Work Current(string view)
         {
+            Obey();
             Work work;
             if (_current.TryGetValue(view, out work)) return work;
-            string id = SessionState.GetString(KeyOf(view), "");
-            work = id.Length == 0 ? null : Works().FirstOrDefault(w => w.Id == id);
+            string[] kept = SessionState.GetString(KeyOf(view), "").Split(' ');
+            work = kept[0].Length == 0 ? null : Works().FirstOrDefault(w => w.Id == kept[0]);
             if (work != null) _current[view] = work;
+            else if (view == Work.Terminal && kept.Length == 3)
+            {
+                // The switch took its record away while it runs. What is said from then on is recorded.
+                DateTime switched = Try(() => HandoverStore.SwitchedAt(Root()), default);
+                if (switched.Ticks > long.Parse(kept[2])) Record(_current[view] = work = new Work { Id = kept[0], Ai = kept[1], View = view, Started = switched });
+            }
             return work;
         }
 
@@ -167,7 +198,7 @@ namespace AgenLink.Handover
         {
             Try(() =>
             {
-                if (!On) return false;
+                if (!On || !Works().Contains(work)) return false;   // a work from before the switch was used
                 // Only next to words that may hold those of a note. A Terminal's words are not in the work.
                 if (work.View == Work.Terminal || work.Turns.Count > 0 || work.Given.Length > 0)
                     foreach (string id in UserMemoryHost.RecalledIds)
@@ -184,8 +215,8 @@ namespace AgenLink.Handover
             if (On && !Try(() => Store().DrawLine(NextTime()), false)) DeleteRecord();
         }
 
-        /// <summary>The terminal host keeps this file's time current while the Terminal runs. Empty while nothing is kept.</summary>
-        public static string LiveFile(Work work) => Try(() => On ? Store().LiveFile(work.Id) : "", "");
+        /// <summary>The terminal host keeps this file's time current while the Terminal runs. It is there only while a record is kept.</summary>
+        public static string LiveFile(Work work) => Try(() => Store()?.LiveFile(work.Id) ?? "", "");
 
         // ---- telling ----
 
@@ -287,10 +318,11 @@ namespace AgenLink.Handover
 
         private static List<Work> Works()
         {
+            Obey();
             if (_works != null) return _works;
             _works = Try(() => On ? Store().Load() : new List<Work>(), new List<Work>());
             // A reply that was still running when Unity closed never got its end.
-            string onScreen = SessionState.GetString(KeyOf(Work.Chat), "");
+            string onScreen = SessionState.GetString(KeyOf(Work.Chat), "").Split(' ')[0];
             foreach (WorkTurn t in _works.Where(w => w.View == Work.Chat && w.Id != onScreen).SelectMany(w => w.Turns).Where(t => t.End == TurnEnd.Running))
             {
                 t.End = TurnEnd.CutOff;

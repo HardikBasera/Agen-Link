@@ -16,7 +16,7 @@ using UnityEditor;
 internal sealed class TerminalLab : IDisposable, IAiSessions
 {
     /// <summary>What Agen-Link keeps in SessionState about the conversations on screen.</summary>
-    private static readonly string[] Keys = { "AgenLink.Handover.chat", "AgenLink.Handover.terminal", TerminalHandover.StartKey };
+    private static readonly string[] Keys = { "AgenLink.Handover.chat", "AgenLink.Handover.terminal", "AgenLink.Handover.Switched", TerminalHandover.StartKey };
     private const int Port = 45733;
 
     private readonly string[] _keys = Keys.Select(k => SessionState.GetString(k, "")).ToArray();
@@ -122,10 +122,13 @@ internal sealed class TerminalLab : IDisposable, IAiSessions
     /// </summary>
     public void InTerminal(string asked)
     {
-        Work work = HandoverHost.Current(Work.Terminal);
-        Written.Add(new Work { Ai = work.Ai, View = Work.Terminal, Turns = { new WorkTurn { At = Later(), Asked = asked, Said = "Done." } } });
-        File.SetLastWriteTimeUtc(HandoverHost.LiveFile(work), Now);
+        Typed(asked);
+        File.SetLastWriteTimeUtc(HandoverHost.LiveFile(HandoverHost.Current(Work.Terminal)), Now);
     }
+
+    /// <summary>The same while nothing is kept: only the AI's own program writes.</summary>
+    public void Typed(string asked) =>
+        Written.Add(new Work { Ai = HandoverHost.Current(Work.Terminal)?.Ai ?? "claude", View = Work.Terminal, Turns = { new WorkTurn { At = Later(), Asked = asked, Said = "Done." } } });
 
     /// <summary>A minute goes by.</summary>
     public DateTime Later() => Now = Now.AddMinutes(1);

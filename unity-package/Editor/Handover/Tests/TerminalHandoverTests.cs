@@ -157,7 +157,7 @@ public class TerminalHandoverTests
         HandoverHost.On = false;
         CollectionAssert.DoesNotContain(Start("claude"), "--allowedTools");
         Assert.IsNull(TerminalHandover.Line());
-        Assert.AreEqual("", HandoverHost.LiveFile(HandoverHost.Current(Work.Terminal)));
+        Assert.IsFalse(File.Exists(HandoverHost.LiveFile(HandoverHost.Current(Work.Terminal))));
     }
 
     // ---- the Chat beside it ----

@@ -21,16 +21,17 @@ namespace AgenLink.Handover
         public const int KeepWorks = 50;
         public const int MaxTurns = 200, FirstTurnsKept = 5, MaxAsked = 4000, MaxSaid = 6000, MaxChanges = 200;
         private const int Format = 1;
-        private const string LineName = "line.bin", OffName = "off.flag";
+        private const string LineName = "line.bin", OffName = "off.flag", SwitchedName = "switched.flag";
 
         private readonly object _gate = new object();
-        private readonly string _folder;
+        private readonly string _root, _folder;
         private readonly long _made;
         private readonly IKeyProtector _protector;
 
         /// <param name="root">%LOCALAPPDATA%\AgenLink\handover; another folder in tests.</param>
         public HandoverStore(string root, string projectFolder, IKeyProtector protector)
         {
+            _root = root;
             _folder = Path.Combine(root, ProjectKey.Of(projectFolder));
             _made = MadeAt(projectFolder);
             _protector = protector;
@@ -71,11 +72,12 @@ namespace AgenLink.Handover
         /// <summary>New chat: draws the line under everything done up to <paramref name="at"/> (UTC).</summary>
         public bool DrawLine(DateTime at) => Write(LineName, new JObject { ["at"] = at.Ticks });
 
-        /// <summary>Time of the last New chat; the default value when there was none.</summary>
+        /// <summary>Nothing done up to here is told: the last New chat, or the last use of the switch. The default value when there was neither.</summary>
         public DateTime Line()
         {
             JObject o = Read(LineName);
-            return o == null ? default : Time(o, "at");
+            DateTime line = o == null ? default : Time(o, "at"), switched = SwitchedAt(_root);
+            return line > switched ? line : switched;
         }
 
         /// <summary>The file whose time the terminal host keeps current while that Terminal runs.</summary>
@@ -128,21 +130,31 @@ namespace AgenLink.Handover
             }
         }
 
-        /// <summary>The switch: off.flag in the root. Switching off deletes every record of every project.</summary>
+        /// <summary>The switch: off.flag in the root.</summary>
         public static bool IsOff(string root) => File.Exists(Path.Combine(root, OffName));
 
-        public static void SetOff(string root, bool off)
+        /// <summary>
+        /// When the switch was last used (UTC); the default value when it never was. It is the date of an empty file that stays: by it the
+        /// other open projects learn that they must forget too, also when they look only after it was switched on again.
+        /// </summary>
+        public static DateTime SwitchedAt(string root)
         {
-            string flag = Path.Combine(root, OffName);
-            if (!off)
-            {
-                File.Delete(flag);
-                return;
-            }
+            var file = new FileInfo(Path.Combine(root, SwitchedName));
+            return file.Exists ? file.LastWriteTimeUtc : default;
+        }
+
+        /// <summary>Uses the switch. Every record of every project goes, also when it goes on again: something may have been in use before.</summary>
+        public static void SetOff(string root, bool off, DateTime now)
+        {
+            string flag = Path.Combine(root, OffName), switched = Path.Combine(root, SwitchedName);
+            if (!off && !File.Exists(flag)) return;   // it is on
             Directory.CreateDirectory(root);
-            File.WriteAllText(flag, "");
+            if (off) File.WriteAllText(flag, "");
+            File.WriteAllText(switched, "");
+            File.SetLastWriteTimeUtc(switched, now);
             foreach (string folder in Folders(root))
                 foreach (string file in Files(folder)) TryDelete(file);
+            if (!off) File.Delete(flag);
         }
 
         // ---- files -------------------------------------------------------------------------------------------------

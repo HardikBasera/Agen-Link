@@ -82,7 +82,7 @@ namespace AgenLink.Terminal
             psi.EnvironmentVariables["UBPTY_PARENT_PID"] = Process.GetCurrentProcess().Id.ToString();
             psi.EnvironmentVariables["UBPTY_COLS"] = cols.ToString();
             psi.EnvironmentVariables["UBPTY_ROWS"] = rows.ToString();
-            // The helper keeps this file's time current, so Unity knows later until when this terminal ran. Empty: nothing is kept.
+            // The helper keeps the time of this file current while the file is there, so Unity knows later until when this terminal ran.
             psi.EnvironmentVariables["AGEN_LINK_LIVE"] = HandoverHost.LiveFile(HandoverHost.Current(Work.Terminal));
 
             Process proc;

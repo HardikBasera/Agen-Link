@@ -215,14 +215,19 @@ public class HandoverStoreTests
     [Test]
     public void SwitchedOff_EveryRecordIsGone()
     {
+        DateTime at = new DateTime(2026, 12, 25, 9, 0, 0, DateTimeKind.Utc);
         Store().Save(Example());
         Assert.IsFalse(HandoverStore.IsOff(_root));
-        HandoverStore.SetOff(_root, true);
+        HandoverStore.SetOff(_root, true, at);
+        Assert.AreEqual(at, HandoverStore.SwitchedAt(_root));
         Assert.IsTrue(HandoverStore.IsOff(_root));
         Assert.AreEqual(0, Directory.GetFiles(_root, "*.bin", SearchOption.AllDirectories).Length);
-        HandoverStore.SetOff(_root, false);
+        HandoverStore.SetOff(_root, false, at.AddHours(1));
         Assert.IsFalse(HandoverStore.IsOff(_root));
-        HandoverStore.SetOff(_root, false);
+        Assert.AreEqual(at.AddHours(1), HandoverStore.SwitchedAt(_root), "the other open projects may look only now");
+        Store().Save(Example());
+        HandoverStore.SetOff(_root, false, at.AddHours(2));
+        Assert.AreEqual(1, Store().Load().Count, "it was on: nothing goes");
     }
 
     [Test]

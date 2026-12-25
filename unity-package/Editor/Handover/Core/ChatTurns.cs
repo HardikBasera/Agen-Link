@@ -138,7 +138,7 @@ namespace AgenLink.Handover
         }
 
         /// <summary>A name in a sentence, so that a filter that takes a lone word for a password leaves "Cube1" alone.</summary>
-        private static string OneName(string name, Func<string, string> clean)
+        internal static string OneName(string name, Func<string, string> clean)
         {
             const string before = "the name ";
             string cleaned = clean(before + name.Replace('\n', ' ').Replace('\r', ' '));

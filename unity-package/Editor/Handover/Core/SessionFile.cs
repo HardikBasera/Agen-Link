@@ -131,6 +131,7 @@ namespace AgenLink.Handover
         {
             string name = InProject(path);
             if (string.IsNullOrEmpty(name)) return;
+            name = ChatTurns.OneName(name, AiSessions.WithoutSecrets);
             WorkChange known = _turn.Changes.Find(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
             if (known == null) _turn.Changes.Insert(0, new WorkChange { Verb = verb, Name = name });
             else if (verb == "created" && known.Verb == "changed") known.Verb = "created";   // first made, then changed

@@ -134,6 +134,34 @@ public class HandoverHostTests
         Assert.IsTrue(File.Exists(now), "its helper may just be reading it");
     }
 
+    /// <summary>"Last you asked" on the empty page: one line, never cut inside a character, and the end of a long request stays.</summary>
+    [Test]
+    public void TheLastRequestInOneLine_IsCutBetweenCharacters()
+    {
+        for (int shift = 0; shift < 8; shift++)
+        {
+            _lab.Chat("claude", new string('a', 60 + shift) + string.Concat(Enumerable.Repeat("\ud83d\udeaa", 60)) + " and paint it red");
+            _lab.Later();
+            string line = HandoverHost.For(HandoverHost.Begin("codex", Work.Chat)).LastAsked;
+            Assert.LessOrEqual(line.Length, 160);
+            StringAssert.EndsWith("paint it red", line);
+            Assert.AreEqual(0, line.Replace("\ud83d\udeaa", "").Count(char.IsSurrogate), line);
+        }
+    }
+
+    /// <summary>Its name in the record is not its real one, so nobody can look for it: then it is not called gone.</summary>
+    [Test]
+    public void AFileWhoseNameWasCleaned_IsNotCalledGone()
+    {
+        Work old = _lab.Chat("claude", "make a door");
+        old.Turns[0].Changes.Add(new WorkChange { Verb = "changed", Name = "Assets/[removed: key]/Door.cs" });
+        old.Turns[0].Changes.Add(new WorkChange { Verb = "changed", Name = "Assets/Roof.cs" });
+        HandoverHost.Save(old);
+        string told = Told("codex");
+        StringAssert.Contains("\"Assets/Roof.cs\" (changed, gone)", told);
+        StringAssert.Contains("\"Assets/[removed: key]/Door.cs\" (changed)", told);
+    }
+
     // ---- private notes whose words may be in the record ----
 
     private const string Note = "abcdefgh23";

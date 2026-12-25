@@ -566,6 +566,7 @@ namespace AgenLink.UserMemory
                 string[] before;
                 lock (IdsGate) before = KeptIds.ToArray();
                 service.RestoreRecalledIds(before);
+                service.NewlyHanded = () => MainThreadDispatcher.RunAsync(Handover.HandoverHost.KeepNotes);
                 _service = service;   // only now, so no request meets a service that does not know them
                 EmptyTrashOnce(store);
                 return true;

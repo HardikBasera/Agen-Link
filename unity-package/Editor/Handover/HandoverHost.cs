@@ -235,6 +235,16 @@ namespace AgenLink.Handover
         /// <summary>The terminal host keeps this file's time current while the Terminal runs. It is there only while a record is kept.</summary>
         public static string LiveFile(Work work) => Try(() => Store()?.LiveFile(work.Id) ?? "", "");
 
+        /// <summary>
+        /// An AI just got words of private notes. A Terminal's work learns it at once: its own words come from the AI's file, also after a
+        /// crash of Unity, and then nothing else says which notes may be in them.
+        /// </summary>
+        internal static void KeepNotes()
+        {
+            Work work = Current(Work.Terminal);
+            if (work != null) Save(work);
+        }
+
         // ---- telling ----
 
         /// <summary>What <paramref name="self"/> is to be told now.</summary>
@@ -294,9 +304,12 @@ namespace AgenLink.Handover
                 bool declined;
                 List<Work> works = HandoverRules.MayRead(Works(), Line(), self, out declined);
                 if (works.Count == 0) return !declined ? NothingSentence : view == Work.Terminal ? DeclinedInTerminal : DeclinedSentence;
-                if (page > 0) return HandoverText.Page(works, page, NameOf, Clock(), TimeZoneInfo.Local);
-                string text = HandoverText.Build(new HandoverPlan { Works = works }, self.Ai, NameOf, Live(), Clock(), TimeZoneInfo.Local);
-                Given(self, new HandoverMessage { Text = text, ReadAt = NextTime(), Notes = works.SelectMany(w => w.Notes).Distinct().ToList() });
+                string text = page > 0 ? HandoverText.Page(works, page, NameOf, Clock(), TimeZoneInfo.Local)
+                    : HandoverText.Build(new HandoverPlan { Works = works }, self.Ai, NameOf, Live(), Clock(), TimeZoneInfo.Local);
+                var message = new HandoverMessage { Text = text, ReadAt = NextTime(), Notes = works.SelectMany(w => w.Notes).Distinct().ToList() };
+                // Some AIs ask for page 1 straight away: then that is what it was given. Else a page is only more of it.
+                if (page == 0 || (page == 1 && self.Given.Length == 0)) Given(self, message);
+                else Guard(message);
                 return text;
             }, NothingSentence);
         }

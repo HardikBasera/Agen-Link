@@ -60,10 +60,12 @@ public class HandoverCommandsTests
     {
         JObject request = Request();
         request["params"]["page"] = 1;
-        StringAssert.Contains(Asked, TextOf(Send(request)));
-        Assert.AreEqual("", HandoverHost.Current(Work.Terminal).Given, "the short text is still to come");
+        string page = TextOf(Send(request));
+        StringAssert.Contains(Asked, page);
+        Assert.AreEqual(page, HandoverHost.Current(Work.Terminal).Given, "it asked for this first");
         request["params"]["page"] = 9007199254740991;
         TextOf(Send(request));
+        Assert.AreEqual(page, HandoverHost.Current(Work.Terminal).Given, "there is no such page");
     }
 
     [Test]

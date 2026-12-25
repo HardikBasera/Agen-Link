@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using AgenLink.Handover;
+using AgenLink.UserMemory;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -111,6 +112,38 @@ public class HandoverHostTests
         StringAssert.Contains("purple", message.Text);
         HandoverHost.Given(chat, message);
         StringAssert.DoesNotContain("purple", Kept(chat));
+    }
+
+    // ---- private notes whose words may be in the record ----
+
+    private const string Note = "abcdefgh23";
+
+    /// <summary>Some AIs ask for page 1 straight away.</summary>
+    [Test]
+    public void APageAskedForFirst_CountsAsGiven()
+    {
+        Work old = _lab.Chat("claude", "make a door");
+        old.Notes.Add(Note);
+        HandoverHost.Save(old);
+        TerminalHandover.Begin("codex", false);
+        string page = HandoverHost.Read(Work.Terminal, 1);
+        StringAssert.Contains("make a door", page);
+        CollectionAssert.Contains(UserMemoryHost.RecalledIds, Note, "the commit guard knows it");
+        Assert.AreEqual("ChatGPT has read what you did with Claude.", TerminalHandover.Line().Text);
+        Assert.AreEqual(page, TerminalHandover.Line().Given);
+        string text = HandoverHost.Read(Work.Terminal, 0);
+        HandoverHost.Read(Work.Terminal, 1);
+        Assert.AreEqual(text, TerminalHandover.Line().Given, "after the short record a page is only more of it");
+    }
+
+    /// <summary>The words come from the AI's own file, also after a crash of Unity: then the work must know the note already.</summary>
+    [Test]
+    public void ANoteLookedUpInTheTerminal_IsWrittenDownAtOnce()
+    {
+        TerminalHandover.Begin("claude", false);
+        UserMemoryHost.AddRecalledIds(new[] { Note });
+        HandoverHost.KeepNotes();
+        StringAssert.Contains(Note, Kept(HandoverHost.Current(Work.Terminal)));
     }
 
     // ---- files in use while something is deleted or left out ----

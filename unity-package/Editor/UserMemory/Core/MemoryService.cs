@@ -182,6 +182,8 @@ namespace AgenLink.UserMemory
 
         /// <summary>For tests only: runs after a call has read what it decides on and before it writes, where another caller or window could come in between.</summary>
         internal Action BetweenReadAndWrite;
+        /// <summary>An AI got words of a note that <see cref="RecalledIds"/> did not have yet. Called on the thread of the request.</summary>
+        internal Action NewlyHanded;
 
         private readonly object _gate = new object();
         /// <summary>Guarded by _gate. The ids of the notes an AI was given words of, in the order of their first time.</summary>
@@ -1108,16 +1110,19 @@ namespace AgenLink.UserMemory
         /// </summary>
         private void Handed(IEnumerable<string> ids)
         {
+            bool any = false;
             lock (_gate)
                 foreach (string id in ids)
                 {
                     if (id == null || !_recalledSet.Add(id)) continue;
+                    any = true;
                     _recalled.Add(id);
                     if (_recalled.Count <= MaxRecalledIds) continue;
                     // Never reached with a real memory (it holds fewer notes). The newest ids are the ones to keep.
                     _recalledSet.Remove(_recalled[0]);
                     _recalled.RemoveAt(0);
                 }
+            if (any) NewlyHanded?.Invoke();
         }
 
         /// <summary>Counts the use of the notes that went out in full. A counter that fails never costs the answer.</summary>

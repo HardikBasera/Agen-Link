@@ -911,6 +911,28 @@ public class MemoryBackupSafetyTests
     }
 
     [Test]
+    public void ANoteThatBelongsToNoProjectAnyMore_GoesThroughBackupRestoreAndExport()
+    {
+        // An AI changed this unapproved note from another project: the project key is gone, the label is not.
+        MemoryStore first = Open("first", 0x11);
+        Note note = Fixed(IdK, "Braces around every body", "Also around a single line.");
+        note.Status = NoteStatus.Candidate;
+        note.OriginProject = "";
+        note.OriginLabel = "SpaceGame";
+        Put(first, note);
+        first.Dispose();
+        first = Open("first", 0x11);
+        string stored = first.Read(IdK).ToJson();
+        IndexEntry listed = first.Entries()[0];
+        Assert.AreEqual("|candidate", listed.OriginProject + "|" + listed.Status, "read again from the files");
+
+        MemoryStore second = Open("second", 0x22);
+        Assert.AreEqual("added 1, updated 0, unchanged 0, refused 0, unconfirmed 0", Counts(MemoryBackup.Restore(second, BackupOf(first), Passphrase, true)));
+        Assert.AreEqual(stored, second.Read(IdK).ToJson(), "the user's own backup brings it back as it was");
+        Assert.AreEqual(1, MemoryBackup.ExportReadable(second, At("readable"), null).Written);
+    }
+
+    [Test]
     public void Restore_FromAnotherMemoryComesInUnconfirmed_UnlessTheUserSaysItIsTheirOwn()
     {
         MemoryStore first = Open("first", 0x11);

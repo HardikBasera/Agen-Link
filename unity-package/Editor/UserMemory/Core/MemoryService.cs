@@ -425,7 +425,7 @@ namespace AgenLink.UserMemory
                     string result = Cut(found.Empty && (beside.Count > 0 || known) ? NothingElse : found.Text, room);
                     // Words that nobody approved never stand there without the line that says what they are.
                     if (rules.Exists(rule => rule.Status != NoteStatus.Active) && !result.StartsWith(Header, StringComparison.Ordinal)) block = Header + "\n" + block;
-                    text =prefix + (block.Length == 0 ? result : found.Empty ? block + "\n\n" + result : result + "\n\n" + block);
+                    text = prefix + (block.Length == 0 ? result : found.Empty ? block + "\n\n" + result : result + "\n\n" + block);
                     fromMemory = found.FromMemory || above.Count > 0 || rules.Count > 0;
                     session.Pinned.UnionWith(above); // what stands in the prefix has been told as a rule
                     if (found.Ok)
@@ -1278,8 +1278,12 @@ namespace AgenLink.UserMemory
                 Links = Copy(request.Links),
                 Source = fromUser ? NoteSource.User : NoteSource.Agent,
                 Status = NoteStatus.Candidate,
+                OriginProject = KeyOf(context),
+                // The folder name of a project that others can see is not kept at all. The short hash stays.
+                OriginLabel = context.Shared ? "" : context.ProjectLabel ?? "",
+                OriginAi = context.Ai ?? "",
+                OriginUnity = context.UnityVersion ?? "",
             };
-            SavedHere(note, context);
             note.ConfirmSessions.Add("c:" + SessionOf(request.Session));
 
             ScrubResult scrub;
@@ -1287,16 +1291,6 @@ namespace AgenLink.UserMemory
             if (refusal != null) return Say(reply, false, refusal + NotElsewhere);
 
             lock (_saving) return SaveNew(note, request, scrub, actor, reply);
-        }
-
-        /// <summary>Writes down where the words of a note come from. Until the user approves it, it is told unasked only there.</summary>
-        private static void SavedHere(Note note, MemoryContext context)
-        {
-            note.OriginProject = KeyOf(context);
-            // The folder name of a project that others can see is not kept at all. The short hash stays.
-            note.OriginLabel = context.Shared ? "" : context.ProjectLabel ?? "";
-            note.OriginAi = context.Ai ?? "";
-            note.OriginUnity = context.UnityVersion ?? "";
         }
 
         /// <summary>Writes a note that passed the gates, unless it or one like it is there already. The caller holds _saving.</summary>
@@ -1379,15 +1373,9 @@ namespace AgenLink.UserMemory
             if (refusal != null) return Say(reply, false, refusal + NotElsewhere);
             if (string.Equals(note.ToJson(), before, StringComparison.Ordinal)) return Say(reply, true, "Nothing changed in [" + note.Id + "].");
 
-            // The words come from this project now. Without this an AI could be tricked here into rewriting a note that
-            // is told unasked in another project.
-            if (note.OriginProject != KeyOf(context))
-            {
-                SavedHere(note, context);
-                ScrubResult origin;
-                refusal = Gates(note, context, out origin);
-                if (refusal != null) return Say(reply, false, refusal + NotElsewhere);
-            }
+            // Its words come from two projects now, and neither may be told those of the other unasked. So it is told
+            // unasked in no project until the user approves it. Its label still says where it was saved first.
+            if (note.OriginProject != KeyOf(context)) note.OriginProject = "";
 
             // The note stays unconfirmed, and the session that rewrote it counts as one of its makers.
             string mark = "c:" + SessionOf(request.Session);

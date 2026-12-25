@@ -356,11 +356,17 @@ public partial class MemoryServiceTests
         Assert.AreEqual(found, _service.Recall(new RecallRequest { Query = "braces around a body", Session = "b2" }).Text);
         Assert.AreEqual(found, _service.Recall(new RecallRequest { Query = Nothing + ", C# style", Session = "b3" }).Text, "a question for the user's style");
 
+        Approve(id);
+        Assert.AreEqual(RulesStart + "\n" + line, LookUp("b4"), "once the user approved it, it is a rule in every project");
+    }
+
+    /// <summary>What the Memory tab does when the user presses Approve.</summary>
+    private void Approve(string id)
+    {
         Note note = _store.Read(id);
         note.Status = NoteStatus.Active;
         note.Confirmed = _now;
         _store.Save(note, "user");
-        Assert.AreEqual(RulesStart + "\n" + line, LookUp("b4"), "once the user approved it, it is a rule in every project");
     }
 
     [Test]
@@ -376,22 +382,38 @@ public partial class MemoryServiceTests
         CollectionAssert.AreEqual(new[] { said.Id, strange.Id }, Later("s3", Nothing + ", my conventions").Ids);
     }
 
-    [Test]
-    public void Unapproved_ANoteRewrittenInAnotherProjectBelongsToThatOne()
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Unapproved_ANoteChangedFromAnotherProjectIsToldUnaskedNowhere(bool newWords)
     {
         string id = SaveBraces();
         OpenProject("D:/Games/Another");
-        ServiceReply same = _service.Remember(new RememberRequest { Action = "update", Id = id, Body = "Also around a single line.", Session = "b1" });
-        Assert.IsFalse(same.Wrote, "nothing changed, so nothing moves");
-        Assert.AreEqual(MemoryService.NoMatch, LookUp("b2"));
+        Assert.IsFalse(_service.Remember(new RememberRequest { Action = "update", Id = id, Body = "Also around a single line.", Session = "b1" }).Wrote);
+        Assert.AreEqual(ProjectKey.Of(ProjectFolder), _store.Read(id).OriginProject, "nothing was changed");
 
-        ServiceReply changed = _service.Remember(new RememberRequest { Action = "update", Id = id, Body = "Words out of a file of this project.", Session = "b1" });
+        var change = new RememberRequest { Action = "update", Id = id, Session = "b1" };
+        if (newWords) change.Body = "Words out of a file of this project.";
+        else change.Tags = L("csharp");
+        ServiceReply changed = _service.Remember(change);
         Assert.IsTrue(changed.Wrote, changed.Text);
-        StringAssert.Contains("] Braces around every body: Words out of a file of this project.\n", LookUp("b3"));
-        Assert.AreEqual("Another", _store.Read(id).OriginLabel, "the tab says where the words come from");
 
+        // From now on its words come from two projects. Neither may get those of the other without asking.
+        Assert.AreEqual(MemoryService.NoMatch, LookUp("b2"));
+        CollectionAssert.AreEqual(new[] { id }, Search("braces around a body").Ids);
         OpenProject(ProjectFolder);
-        Assert.AreEqual(MemoryService.NoMatch, LookUp("a1"), "nobody saved these words here");
+        Assert.AreEqual(MemoryService.NoMatch, LookUp("a1"));
+        CollectionAssert.AreEqual(new[] { id }, Search("braces around a body").Ids);
+        Assert.IsTrue(_service.Remember(new RememberRequest { Action = "update", Id = id, Tags = L("formatting"), Session = "a2" }).Wrote);
+        Assert.AreEqual(MemoryService.NoMatch, LookUp("a3"), "it stays that way");
+        Note note = _store.Read(id);
+        Assert.AreEqual("", note.OriginProject);
+        Assert.AreEqual("SpaceMiner", note.OriginLabel, "the tab still says where it was saved first");
+
+        Approve(id);
+        string rule = RulesStart + "\n- [" + id + "] Braces around every body: " + note.Body + "\n\n" + NothingElse;
+        Assert.AreEqual(rule, LookUp("a4"));
+        OpenProject("D:/Games/Another");
+        Assert.AreEqual(rule, LookUp("b3"), "approved: in every project");
     }
 
     [Test]
@@ -407,9 +429,7 @@ public partial class MemoryServiceTests
         Assert.AreEqual(1, Recurrences(said.Id));
         CollectionAssert.AreEqual(new[] { said.Id }, Search("CS0104 Debug").Ids, "asked for, it is found");
 
-        said = _store.Read(said.Id);
-        said.Status = NoteStatus.Active;
-        _store.Save(said, "user");
+        Approve(said.Id);
         CollectionAssert.AreEqual(new[] { hint }, _service.Hints(L(Cs0104Error), null, 2).Lines, "approved: in every project");
     }
 

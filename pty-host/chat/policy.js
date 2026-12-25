@@ -42,6 +42,12 @@ function plainRemember(input) {
 }
 /** One line for a card: no line breaks or control characters, and never longer than a title may be. */
 const oneLine = (s, max) => String(s == null ? '' : s).replace(/[\p{Cc}\u2028\u2029\s]+/gu, ' ').trim().slice(0, max);
+/** What a title names: up to three, and how many more there are. Another assistant is told only the titles of what the user refused. */
+function some(names, all = names.length) {
+  const shown = names.slice(0, 3).map((n) => oneLine(n, 40));
+  if (all > shown.length) shown.push(`${all - shown.length} more`);
+  return shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}` : shown[0];
+}
 const NOTE_FIELDS = ['title', 'summary', 'body', 'type', 'tags', 'triggers', 'scope', 'links', 'source'];
 function describeRemember(input) {
   const id = oneLine(input.id, 40);
@@ -138,11 +144,11 @@ function describePatch(input, cwd) {
   const out = paths.filter((p) => !inside(cwd, p));
   const rel = (p) => (inside(cwd, p) ? relOf(cwd, p) : where(cwd, p));
   const verb = (c) => (c.kind === 'delete' ? 'Delete' : c.kind === 'add' ? 'Create' : 'Change');
-  const deletes = list.some((c) => c.kind === 'delete');
+  const deletes = list.some((c) => c.kind === 'delete'), same = list.every((c) => verb(c) === verb(list[0]));
   return {
     key: !out.length && !deletes && !paths.some((p) => dotted(rel(p))) ? 'files' : 'file:' + paths.map((p) => where(cwd, p).toLowerCase()).join('|') + (deletes ? ':delete' : ''),
-    title: list.length === 1 ? `${verb(list[0])} ${nameOf(cwd, paths[0])}?` : `Change ${list.length} files?`,
-    detail: out.length ? `wants to write outside your project: ${unique(out.map((p) => where(cwd, p))).join(' and ')}` : list.length === 1 ? `wants to ${verb(list[0]).toLowerCase()} ${rel(paths[0])}.` : `wants to change ${list.length} files in your project.`,
+    title: `${same ? verb(list[0]) : 'Change'} ${list.length === 1 ? nameOf(cwd, paths[0]) : some(list.map((c) => nameOf(cwd, c.path)))}?`,
+    detail: out.length ? `wants to write outside your project: ${unique(out.map((p) => where(cwd, p))).join(' and ')}` : list.length === 1 ? `wants to ${verb(list[0]).toLowerCase()} ${rel(paths[0])}.` : `wants to ${same ? verb(list[0]).toLowerCase() : 'change'} ${list.length} files in your project.`,
     code: clip(list.length === 1 ? list[0].diff : list.map((c) => `${verb(c)} ${rel(c.path)}\n${c.diff || ''}`).join('\n\n')),
   };
 }
@@ -160,7 +166,8 @@ function describe(tool, input, cwd) {
     return { key: JSON.stringify([tool, places, filters]), title: 'Look outside your project?', detail: `wants to look at ${places.map((p) => (plain(p) ? p : JSON.stringify(p))).join(' and ') || 'another folder'}.`, code: clip(filters.map((f) => (typeof f === 'string' ? f : JSON.stringify(f))).join('\n')) };
   }
   if (tool === 'Bash' || tool === 'PowerShell') {
-    return { key: 'cmd:' + input.command, title: 'Run a command?', detail: 'wants to run a command on your computer' + (input.description ? `: ${input.description}` : '.'), code: clip(input.command) };
+    const what = String(input.description || '').trim(), name = oneLine(what, 80).replace(/[.?!]+$/, '');
+    return { key: 'cmd:' + input.command, title: name ? `Run a command: ${name}?` : 'Run a command?', detail: 'wants to run a command on your computer' + (what.length > 80 ? `: ${what}` : '.'), code: clip(input.command) };
   }
   if (tool === 'WebFetch') {
     let host = '';
@@ -170,10 +177,11 @@ function describe(tool, input, cwd) {
   if (tool === 'WebSearch') return { key: 'websearch', title: 'Search the web?', detail: 'wants to look something up online.', code: clip(input.query) };
 
   if (mine === 'agen_delete_gameobjects') {
-    return { key: mine, title: targets.length === 1 ? 'Delete an object?' : `Delete ${targets.length} objects?`, detail: 'wants to remove this from your scene.', code: clip(targets.join('\n')) };
+    const names = targets.map((t) => t.split('/').pop()).filter((t) => t && !/^-?\d+$/.test(t));   // the number of an object says nothing to anybody
+    return { key: mine, title: names.length ? `Delete ${some(names, targets.length)}?` : targets.length === 1 ? 'Delete an object?' : `Delete ${targets.length} objects?`, detail: 'wants to remove this from your scene.', code: clip(targets.join('\n')) };
   }
   if (mine === 'agen_manage_scene') {
-    const title = { save: 'Save your scene?', create: 'Create a new scene?' }[input.action] || 'Open another scene?';
+    const title = { save: 'Save your scene?', create: 'Create a new scene?' }[input.action] || (input.path ? `Open ${oneLine(path.posix.basename(String(input.path)), 80)}?` : 'Open another scene?');
     return { key: `${mine}:${input.action}:${!!input.force}`, title, detail: input.force ? 'wants to do this and throw away unsaved changes.' : `wants to ${input.action} a scene.`, code: clip(input.path) };
   }
   if (mine === 'agen_manage_asset') {
@@ -182,7 +190,7 @@ function describe(tool, input, cwd) {
   }
   if (mine === 'agen_remember') return describeRemember(input);
   if (mine === 'agen_execute_code') return { key: 'code:' + input.code, title: 'Run code inside Unity?', detail: 'wants to run this code in your Editor.', code: clip(input.code) };
-  if (mine === 'agen_execute_menu_item') return { key: 'menu:' + input.menuPath, title: 'Use a Unity menu?', detail: 'wants to click this menu item.', code: clip(input.menuPath) };
+  if (mine === 'agen_execute_menu_item') return { key: 'menu:' + input.menuPath, title: input.menuPath ? `Use the menu ${oneLine(input.menuPath, 80)}?` : 'Use a Unity menu?', detail: 'wants to click this menu item.', code: clip(input.menuPath) };
   if (mine === 'agen_apply_fixes') {
     return { key: mine, title: 'Apply performance fixes?', detail: "Ctrl+Z can undo scene changes, but not changes to textures, sounds or models.", code: clip((input.fixes || []).map((f) => `${f.type}  ${f.target}`).join('\n')) };
   }

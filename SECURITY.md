@@ -122,10 +122,11 @@ When you change the AI, Agen-Link gives the new one a short record of your last 
 `%LOCALAPPDATA%\AgenLink\handover`, one file per chat, encrypted by Windows for your account (DPAPI), and deleted 30 days
 after the chat's last message. It holds your messages, the AI's answers (the last words of each reply, or all of them if the
 reply was cut off), the names of changed files and objects, the steps left of the AI's plan, the names of the actions you
-did not allow, and the steps that failed, each with the first line of its error. It never holds pictures, file contents,
-commands or their output, except for what you or the AI wrote about them. A command that failed is therefore not in the
-list of failed steps, and of one you did not allow only what the AI said it was for. The words of a Terminal session are
-read from the AI program's own history on this PC when they are needed.
+did not allow, and the steps that failed in your files or in Agen-Link's Unity tools, each with the first line of its
+error. It never holds pictures, file contents, commands or their output, except for what you or the AI wrote about them.
+That a command, a web page, code run inside Unity or another program's tool failed is therefore not in it, and of a
+command you did not allow it holds only what the AI said it was for. The words of a Terminal session are read from the AI
+program's own history on this PC when they are needed.
 
 - **Where it goes:** to the company of the new AI, with your next message or when that AI looks it up. It then stays in
   that AI's own history files. A line in the window says so before it is sent; one click leaves it out.

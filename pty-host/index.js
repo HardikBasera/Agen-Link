@@ -75,8 +75,7 @@ server.listen(0, '127.0.0.1', () => {
 function touchLive() {
   if (!LIVE) return;
   const now = new Date();
-  try { fs.utimesSync(LIVE, now, now); }
-  catch (_) { try { fs.writeFileSync(LIVE, ''); } catch (_) {} } // deleted with the record; it is written again
+  try { fs.utimesSync(LIVE, now, now); } catch (_) {} // deleted with the record, or because nothing may be kept: only Unity writes it
 }
 
 if (PARENT_PID) {

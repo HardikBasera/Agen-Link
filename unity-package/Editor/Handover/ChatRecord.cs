@@ -20,12 +20,11 @@ namespace AgenLink.Handover
     internal sealed class ChatRecord
     {
         // SessionState, because a reply that writes a script recompiles this class away. Memory of the Editor, never a file.
-        private const string SeenKey = "AgenLink.Handover.Seen", SentKey = "AgenLink.Handover.Sent", NewKey = "AgenLink.Handover.NewChat", AfterAllKey = "AgenLink.Handover.AfterAll", KeptKey = "AgenLink.Chat.Kept.";
+        private const string SeenKey = "AgenLink.Handover.Seen", SentKey = "AgenLink.Handover.Sent", NewKey = "AgenLink.Handover.NewChat", AfterAllKey = "AgenLink.Handover.AfterAll", StoppedKey = "AgenLink.Handover.Stopped", KeptKey = "AgenLink.Chat.Kept.";
         private const int MostKept = 8 * 1024 * 1024;
 
         private readonly ChatModel _model;
         private Dictionary<string, DateTime> _seen; // user item id -> when it was seen first, so that a deleted record isn't written again
-        private double _stoppedAt = -1000;
 
         /// <summary>What the next message will carry; empty when nothing waits.</summary>
         public HandoverMessage Message { get; private set; } = HandoverMessage.Nothing;
@@ -85,7 +84,7 @@ namespace AgenLink.Handover
             else if (item.Kind == "handover") Delivered();
             else if (item.Kind == "turn" && item.Str("turn").Length > 0)
             {
-                if (item.Str("status") == "stopped") _stoppedAt = EditorApplication.timeSinceStartup;
+                if (item.Str("status") == "stopped") SessionState.SetInt(StoppedKey, (int)EditorApplication.timeSinceStartup);
                 Save();
                 LookForDelivery();
                 Look();
@@ -204,14 +203,14 @@ namespace AgenLink.Handover
             Save();
             Work work = Now;
             WorkTurn last = work?.Turns.LastOrDefault();
-            if (last != null && last.End == TurnEnd.Stopped && EditorApplication.timeSinceStartup - _stoppedAt < 60)
+            if (last != null && last.End == TurnEnd.Stopped && EditorApplication.timeSinceStartup - SessionState.GetInt(StoppedKey, -1000) < 60)
             {
                 // The menu asks to stop the reply before switching, so this stop was the switch.
                 last.End = TurnEnd.CutOff;
                 last.EndNote = "the user switched AI";
                 HandoverHost.Save(work);
             }
-            _stoppedAt = -1000;
+            SessionState.EraseInt(StoppedKey);
             Sent = null;
             if (!HasMessages(_model)) return;   // also a kept chat whose helper never started: it stays kept
             SessionState.EraseString(KeptKey + _model.CliId);

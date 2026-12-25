@@ -108,7 +108,7 @@ namespace AgenLink.Cli
                 if (!File.Exists(path)) return order;
 
                 string want = SessionLog.Norm(projectRoot);
-                foreach (string raw in File.ReadAllLines(path))
+                foreach (string raw in JsonLines.Forwards(path))
                 {
                     if (string.IsNullOrWhiteSpace(raw)) continue;
                     JObject o;

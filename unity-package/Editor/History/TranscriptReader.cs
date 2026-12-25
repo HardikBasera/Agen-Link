@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using AgenLink.Handover;
 using Newtonsoft.Json.Linq;
 
 namespace AgenLink.History
@@ -36,7 +37,7 @@ namespace AgenLink.History
             {
                 try
                 {
-                    var conv = ParseConversation(File.ReadLines(file));
+                    var conv = ParseConversation(JsonLines.Forwards(file));
                     if (conv.Turns.Count == 0) continue;
                     conv.FilePath = file;
                     if (conv.StartedAt == DateTime.MinValue) conv.StartedAt = File.GetLastWriteTime(file);
@@ -108,7 +109,7 @@ namespace AgenLink.History
             if (content == null) return null;
             if (content.Type == JTokenType.String)
             {
-                string s = ((string)content).Trim();
+                string s = HandoverText.WithoutOurs((string)content).Trim();
                 return s.Length == 0 ? null : s;
             }
             if (content is JArray arr)
@@ -118,7 +119,7 @@ namespace AgenLink.History
                 {
                     string bt = (string)b["type"];
                     if (bt == "tool_result") return null;       // result echo, not a typed prompt
-                    if (bt == "text") sb.AppendLine((string)b["text"]);
+                    if (bt == "text") sb.AppendLine(HandoverText.WithoutOurs((string)b["text"] ?? ""));
                 }
                 string s = sb.ToString().Trim();
                 return s.Length == 0 ? null : s;
